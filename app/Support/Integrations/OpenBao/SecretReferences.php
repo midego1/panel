@@ -163,10 +163,11 @@ final class SecretReferences
      * the deploy job's `secrets`, or null when there are none.
      *
      * @param  array<array-key, mixed>  $env
-     * @return array{env: array<array-key, mixed>, secrets: array<string, mixed>|null, read?: array{integration: int, account: string, secrets: list<string>, settings: list<string>}}
+     * @return array{env: array<array-key, mixed>, secrets: array<string, mixed>|null, read?: array{integration: int, account: string, secrets: list<string>, settings: list<string>, versions: array<string, int|null>}}
      *
      * `read` says what was asked for, for the activity log: the account, the
-     * secrets' paths and the settings' names, never a value or a token.
+     * secrets' paths, the settings' names and, on a version 2 mount, each
+     * secret's version at that moment. Never a value or a token.
      *
      * @throws RuntimeException in words for the person deploying
      */
@@ -192,22 +193,23 @@ final class SecretReferences
             $bySecret[self::apiPath($mount, $kv, $reference['path'])][$name] = $reference['key'];
         }
 
-        // Asked once, briefly, and all within OpenBaoClient::DEADLINE: the person deploying is waiting on this.
-        $client = (new OpenBaoClient($address, '', $namespace))->quick();
-        $roleId = $integration->credential('role_id');
         $wraps = [];
+        $versions = [];
         try {
-            $client = $roleId !== ''
-                ? $client->withToken($client->login($roleId, $integration->credential('secret'), $integration->credential('auth_mount') ?: OpenBaoProvider::DEFAULT_AUTH_MOUNT)['token'])
-                : $client->withToken($integration->credential('secret'));
+            // Asked once, briefly, and all within OpenBaoClient::DEADLINE: the person deploying is waiting on this.
+            [$client, $signedIn] = self::signIn($integration, quick: true);
             try {
                 foreach ($bySecret as $path => $settings) {
+                    // The version first: one written between the two reads is then newer than the one noted, so it's noticed, never missed.
+                    if ($kv === 2) {
+                        $versions[self::secretPath($mount, $kv, $path)] = self::versionOf($client, $mount, $path);
+                    }
                     $wrap = $this->wrap($client, $path, array_keys($settings));
                     $wraps[] = array_filter(['token' => $wrap['token'], 'expires_at' => $wrap['expires_at'], 'env' => $settings], fn (mixed $value) => $value !== null);
                 }
             } finally {
                 // A wrapping token doesn't hang off the one that asked for it, so giving that back keeps them.
-                if ($roleId !== '') {
+                if ($signedIn) {
                     $client->revokeSelf();
                 }
             }
@@ -221,8 +223,9 @@ final class SecretReferences
             'read' => [
                 'integration' => $integration->id,
                 'account' => $integration->label,
-                'secrets' => array_values(array_unique(array_column($references, 'path'))),
+                'secrets' => array_values(array_unique(array_map(fn (string $path) => self::secretPath($mount, $kv, $path), array_keys($bySecret)))),
                 'settings' => array_keys($references),
+                'versions' => $versions,
             ],
         ];
     }
@@ -308,6 +311,67 @@ final class SecretReferences
             'host' => is_string($data['host'] ?? null) ? mb_substr($data['host'], 0, 255) : null,
             'settings' => array_slice($settings, 0, 50),
         ]);
+    }
+
+    /**
+     * A client signed in as the account, and whether its token was made for
+     * this (an AppRole login) and should be given back when done. $quick
+     * asks once with a short timeout (OpenBaoClient::quick()), for a deploy.
+     *
+     * @return array{0: OpenBaoClient, 1: bool}
+     *
+     * @throws IntegrationFailed
+     */
+    public static function signIn(Integration $integration, bool $quick = false): array
+    {
+        $meta = $integration->meta ?? [];
+        $namespace = is_string($meta['namespace'] ?? null) && $meta['namespace'] !== '' ? $meta['namespace'] : null;
+        $client = new OpenBaoClient((string) ($meta['address'] ?? $integration->credential('url')), '', $namespace);
+        if ($quick) {
+            $client = $client->quick();
+        }
+        $roleId = $integration->credential('role_id');
+        if ($roleId === '') {
+            return [$client->withToken($integration->credential('secret')), false];
+        }
+        $login = $client->login($roleId, $integration->credential('secret'), $integration->credential('auth_mount') ?: OpenBaoProvider::DEFAULT_AUTH_MOUNT);
+
+        return [$client->withToken($login['token']), true];
+    }
+
+    /**
+     * A secret's path as people write it, from its API path: on a version 2
+     * mount secret/data/shop is secret/shop, and the secret data/x, at
+     * secret/data/data/x, is secret/data/data/x, so apiPath() takes either
+     * back to where it came from.
+     */
+    public static function secretPath(string $mount, int $kv, string $apiPath): string
+    {
+        $secret = substr($apiPath, strlen($mount) + 1);
+        if ($kv === 2 && str_starts_with($secret, 'data/')) {
+            $secret = substr($secret, 5);
+            if (str_starts_with($secret, 'data/')) {
+                $secret = 'data/'.$secret;
+            }
+        }
+
+        return $mount.'/'.$secret;
+    }
+
+    /**
+     * A secret's newest version on a version 2 mount, or null when it can't
+     * be told (the sign-in can't read metadata, or OpenBao didn't answer):
+     * knowing it is never worth failing a deploy for.
+     *
+     * @param  string  $path  the secret as people write it or its API path
+     */
+    public static function versionOf(OpenBaoClient $client, string $mount, string $path): ?int
+    {
+        try {
+            return $client->version($mount.'/metadata/'.substr(self::apiPath($mount, 2, $path), strlen($mount) + 6));
+        } catch (IntegrationFailed) {
+            return null;
+        }
     }
 
     /** @param  array<string, string>  $replace */

@@ -26,6 +26,7 @@ use App\Support\Health\JobAlerts;
 use App\Support\Images\ImageUpdates;
 use App\Support\Integrations\GitLab\GitLabHooks;
 use App\Support\Integrations\OpenBao\SecretReferences;
+use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Integrations\Sentry\SentryReleases;
 use App\Support\Integrations\Slack\SlackChat;
 use App\Support\Logs\LogIngest;
@@ -314,6 +315,7 @@ class DaemonGatewayController extends Controller
                         if ($job->kind === 'image_update') {
                             ImageUpdates::finished($job);
                         }
+                        SecretRotation::deployed($job);
                         if ($job->kind === SshAccess::KIND) {
                             SshAccess::finished($job);
                         }
