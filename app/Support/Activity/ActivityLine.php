@@ -4,6 +4,7 @@ namespace App\Support\Activity;
 
 use App\Models\Activity;
 use App\Support\Audit\AuditContext;
+use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Monitors\MonitorAlerts;
 use Illuminate\Support\Carbon;
 
@@ -351,6 +352,8 @@ final class ActivityLine
                 isset($meta['push_branch']) => $set('changed the branch that deploys', $t('to :branch', ['branch' => (string) $meta['push_branch']])),
                 ($meta['push_only_newest'] ?? null) === true => $set('set only the newest push to build for'),
                 ($meta['push_only_newest'] ?? null) === false => $set('set every push to build for'),
+                ($meta['redeploy_on_secret_change'] ?? null) === true => $set('turned on deploying again when a secret changes for'),
+                ($meta['redeploy_on_secret_change'] ?? null) === false => $set('turned off deploying again when a secret changes for', null, 'warn'),
                 ($meta['snapshot_before'] ?? null) === true => $set('turned on the snapshot before each deploy of'),
                 ($meta['snapshot_before'] ?? null) === false => $set('turned off the snapshot before each deploy of', null, 'warn'),
                 default => $set('changed which database is snapshotted before deploys of'),
@@ -406,9 +409,14 @@ final class ActivityLine
                 'settings' => implode(', ', array_map('strval', (array) ($meta['settings'] ?? []))),
                 'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
             ]).(isset($meta['account']) ? ' '.$t('(OpenBao at :account)', ['account' => (string) $meta['account']]) : ''))),
-            'secret.changed' => $set('noticed a secret changed in OpenBao for', $t('(:secrets). Deploy it again to pick it up.', [
-                'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
-            ]), 'warn'),
+            'secret.changed' => $set('noticed a secret changed in OpenBao for', match ($meta['redeploy'] ?? null) {
+                null => $t('(:secrets). Deploy it again to pick it up.', ['secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? [])))]),
+                'started' => $t('(:secrets), and deployed it again.', ['secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? [])))]),
+                default => $t('(:secrets). It wasn’t deployed again: :reason. Deploy it again to pick it up.', [
+                    'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
+                    'reason' => $t(SecretRotation::REASONS[(string) $meta['redeploy']] ?? (string) $meta['redeploy']),
+                ]),
+            }, ($meta['redeploy'] ?? null) === 'started' ? 'neutral' : 'warn'),
             'integration.connect' => $set('connected', isset($meta['provider']) ? $t('(:provider)', ['provider' => (string) $meta['provider']]) : null, 'good'),
             'integration.reconnect' => $set('connected', isset($meta['provider']) ? $t('again (:provider)', ['provider' => (string) $meta['provider']]) : 'again', 'good'),
             'integration.rename' => $set('renamed an account to', isset($meta['from']) ? $t('(was :name)', ['name' => (string) $meta['from']]) : null),
