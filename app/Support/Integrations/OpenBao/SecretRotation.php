@@ -6,7 +6,12 @@ use App\Models\Activity;
 use App\Models\DaemonJob;
 use App\Models\Integration;
 use App\Models\Machine;
+use App\Support\DaemonJobQueue;
+use App\Support\Deploys\AppDeploys;
+use App\Support\Deploys\AppNodes;
+use App\Support\Deploys\DeployOnPush;
 use App\Support\Integrations\IntegrationFailed;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -22,10 +27,30 @@ use Throwable;
  * since, each with the newest version seen. Every write to `apps` happens
  * with the account's row locked, reading it again first.
  *
+ * An app with "deploy again when a secret changes" on (its
+ * `redeploy_on_secret_change` setting) has its live deploy sent again each
+ * time a secret's version grows, once per new version, so a deploy that
+ * fails isn't retried every check. Only the deploy that is still live is
+ * sent again: never an older one after a newer deploy or a rollback.
+ *
  * @phpstan-type App array{machine: int, service: string, job: string|null, versions: array<string, int>, newer: array<string, int>}
  */
 final class SecretRotation
 {
+    public const string TRIGGER = 'secret';
+
+    /**
+     * Why a changed secret wasn't deployed again, by the key the activity
+     * entry keeps; the line is translated when it's shown.
+     */
+    public const array REASONS = [
+        'not_retryable' => 'its live deploy can’t be sent again',
+        'deploying' => 'it was deploying already',
+        'newer_live' => 'a newer deploy is live',
+        'rolled_back' => 'it was rolled back since',
+        'no_one' => 'no one in the workspace can deploy it',
+    ];
+
     /**
      * A deploy finished. When it succeeded it's what the app runs now: the
      * account it read its secrets from keeps their versions, and every other
@@ -148,7 +173,11 @@ final class SecretRotation
         // `newer` is kept already, so a change one app can't say is reported, never left to stop the others'.
         foreach ($changed as [$machine, $app, $grown]) {
             try {
-                Activity::system($integration->workspace_id, 'secret.changed', $app['service'], $machine, ['integration' => $integration->id, 'account' => $integration->label, 'secrets' => $grown]);
+                $meta = ['integration' => $integration->id, 'account' => $integration->label, 'secrets' => $grown];
+                if (self::automatic($machine, $app['service'])) {
+                    $meta['redeploy'] = self::redeploy($machine, $app);
+                }
+                Activity::system($integration->workspace_id, 'secret.changed', $app['service'], $machine, $meta);
             } catch (Throwable $e) {
                 report($e);
             }
@@ -172,6 +201,81 @@ final class SecretRotation
         }
 
         return $out;
+    }
+
+    /**
+     * What the app's page says about its secrets: the ones newer in OpenBao
+     * than it was deployed with, and whether it deploys again by itself.
+     * Null for an app with no setting that points at OpenBao.
+     *
+     * @param  array<array-key, mixed>  $env  the live deploy's settings
+     * @return array{newer: list<string>, account: string|null, automatic: bool}|null
+     */
+    public static function forApp(Machine $machine, string $service, array $env): ?array
+    {
+        try {
+            if (SecretReferences::in($env) === []) {
+                return null;
+            }
+        } catch (RuntimeException) {
+            return null;
+        }
+        $newer = [];
+        $account = null;
+        $accounts = Integration::query()->where('workspace_id', $machine->workspace_id)->where('provider', 'openbao')->orderBy('id')->get();
+        foreach ($accounts as $integration) {
+            $app = self::apps($integration)[$machine->id.':'.$service] ?? null;
+            if ($app !== null) {
+                $newer = array_keys($app['newer']);
+                $account = $integration->label;
+            }
+        }
+
+        return ['newer' => $newer, 'account' => $account, 'automatic' => self::automatic($machine, $service)];
+    }
+
+    public static function automatic(Machine $machine, string $service): bool
+    {
+        return (bool) ($machine->app_settings[$service]['redeploy_on_secret_change'] ?? false);
+    }
+
+    /**
+     * Sends the app's live deploy again, as whoever turned the setting on
+     * (the workspace's owner once they can't deploy). Says `started`, or
+     * why it wasn't: a key of REASONS, or the queue's own words.
+     *
+     * @param  App  $app
+     */
+    private static function redeploy(Machine $machine, array $app): string
+    {
+        $job = $app['job'] === null ? null : DaemonJob::query()->where('machine_id', $machine->id)->find($app['job']);
+        if ($job === null || ! $job->isRetryable()) {
+            return 'not_retryable';
+        }
+        if (AppDeploys::busy($machine, $app['service']) !== null) {
+            return 'deploying';
+        }
+        // Only what's live now: sending an older deploy again would undo a newer one or a rollback.
+        $live = AppNodes::liveJob($machine, $app['service']);
+        if ($live?->id !== $job->id) {
+            return $live?->kind === 'rollback' ? 'rolled_back' : 'newer_live';
+        }
+        $queue = app(DaemonJobQueue::class);
+        if (($reason = $queue->unavailable($machine, 'deploy')) !== null) {
+            return $reason;
+        }
+        $id = $machine->app_settings[$app['service']]['secret_user_id'] ?? null;
+        $user = DeployOnPush::actorFor($machine, is_int($id) ? $id : null);
+        if ($user === null) {
+            return 'no_one';
+        }
+        try {
+            $queue->retry($job, $user, self::TRIGGER);
+        } catch (RuntimeException $e) {
+            return $e->getMessage();
+        }
+
+        return 'started';
     }
 
     /**
