@@ -59,7 +59,7 @@ final class OpenBaoProvider extends Provider
             new ConnectField(
                 key: 'secret',
                 label: self::t('AppRole secret ID or token'),
-                help: self::t('The AppRole’s secret ID, or a token. Give it a policy that only reads the mount below. A root token is refused.'),
+                help: self::t('The AppRole’s secret ID, or a token. Give it the default policy and one that only reads the mount below. A root token is refused. Each check uses the secret ID once.'),
                 link: 'https://openbao.org/docs/auth/approle/',
                 linkLabel: self::t('How AppRole works'),
                 placeholder: self::t('Paste the secret ID or token'),
@@ -101,7 +101,13 @@ final class OpenBaoProvider extends Provider
         $secret = (string) ($credentials['secret'] ?? '');
 
         $client = new OpenBaoClient($address, '', $namespace === '' ? null : $namespace);
-        $health = $client->health();
+        try {
+            $health = $client->health();
+        } catch (IntegrationFailed $e) {
+            throw $e->status !== null && $e->status < 500
+                ? new IntegrationFailed(self::t('That address answered, but not the way OpenBao does. Check it’s your OpenBao’s API address.'), IntegrationFailed::INVALID, $e->status, 'url')
+                : new IntegrationFailed($e->getMessage(), $e->reason, $e->status, 'url');
+        }
         $version = $health['version'] ?? null;
         if (! is_string($version) || $version === '') {
             throw new IntegrationFailed(self::t('That address answered, but not the way OpenBao does. Check it’s your OpenBao’s API address.'), field: 'url');
@@ -199,11 +205,14 @@ final class OpenBaoProvider extends Provider
                 default => $e,
             };
         }
+        if ($found['path'] !== '' && $found['path'] !== $mount) {
+            throw new IntegrationFailed(self::t(':mount is inside the mount :path. Use :path.', ['mount' => $mount, 'path' => $found['path']]), field: 'mount');
+        }
         if ($found['type'] !== 'kv') {
             throw new IntegrationFailed(self::t(':mount isn’t a key-value mount. Use the mount your secrets are in.', ['mount' => $mount]), field: 'mount');
         }
 
-        return $found['version'] === 2 ? 2 : 1;
+        return $found['version'];
     }
 
     /** A mount or namespace path without its slashes, $default when empty, null when it isn't one. */

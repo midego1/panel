@@ -102,7 +102,7 @@ test('a sign-in OpenBao turns down is never saved', function (array $credentials
 
     expect(Integration::query()->count())->toBe(0);
 })->with([
-    'a wrong token' => [['secret' => 's.not-the-right-token'], 'OpenBao turned the token down. Check it’s copied in full and hasn’t expired.'],
+    'a wrong token' => [['secret' => 's.not-the-right-token'], 'OpenBao turned the token down. Check it’s copied in full, hasn’t expired and has the default policy.'],
     'a wrong secret ID' => [['role_id' => FakeOpenBao::ROLE_ID, 'secret' => 'not-the-secret-id'], 'OpenBao turned the role ID and secret ID down. Check both are copied in full and the secret ID hasn’t expired.'],
 ]);
 
@@ -125,7 +125,9 @@ test('the mount has to be a key-value mount the sign-in can see', function () {
 
     openBaoConnect($workspace, ['mount' => 'other'])->assertSessionHasErrors(['credentials.mount' => 'That sign-in can’t read anything in other. Give its policy read on that mount, or check the mount’s path.']);
     openBaoConnect($workspace, ['mount' => 'pki'])->assertSessionHasErrors(['credentials.mount' => 'pki isn’t a key-value mount. Use the mount your secrets are in.']);
+    openBaoConnect($workspace, ['mount' => 'secret/data'])->assertSessionHasErrors(['credentials.mount' => 'secret/data is inside the mount secret. Use secret.']);
     openBaoConnect($workspace, ['mount' => '../sys'])->assertSessionHasErrors(['credentials.mount' => 'Use the mount’s path, like secret or apps/kv.']);
+    openBaoConnect($workspace, ['namespace' => 'team a'])->assertSessionHasErrors(['credentials.namespace' => 'Use the namespace’s path, like team-a or team-a/prod.']);
 
     expect(Integration::query()->count())->toBe(0);
 });
@@ -172,7 +174,7 @@ test('a self-hosted panel can reach its own OpenBao on a private address when it
         ->and($bao->calls[0]['host'])->toBe('10.0.0.7');
 });
 
-test('only people who manage settings connect OpenBao, and Check again marks a revoked token as failing', function () {
+test('only people who manage settings connect OpenBao, and Check again marks an account that lost its mount as failing', function () {
     $bao = FakeOpenBao::install();
     $workspace = Workspace::factory()->create();
 

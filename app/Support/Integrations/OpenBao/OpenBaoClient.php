@@ -9,7 +9,7 @@ use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 
 /**
- * OpenBao's HTTP API (openbao.org/api-docs), signed in with a token in
+ * OpenBao's HTTP API (openbao.org/docs/api), signed in with a token in
  * X-Vault-Token, in a namespace when one is given. The address is pinned for
  * every request (PinnedAddress).
  */
@@ -29,15 +29,13 @@ final class OpenBaoClient extends ProviderClient
 
     /**
      * Whether the server is set up and unsealed, and its version. It needs no
-     * token, and answers 200 whatever state the server is in.
+     * token, and answers 200 when it's a standby, sealed or new.
      *
      * @return array<string, mixed>
      */
     public function health(): array
     {
-        return (new self($this->address))->get('sys/health', [
-            'standbyok' => 'true', 'perfstandbyok' => 'true', 'sealedcode' => 200, 'uninitcode' => 200, 'drsecondarycode' => 200,
-        ]);
+        return (new self($this->address))->get('sys/health', ['standbyok' => 'true', 'sealedcode' => 200, 'uninitcode' => 200]);
     }
 
     /**
@@ -52,9 +50,11 @@ final class OpenBaoClient extends ProviderClient
         try {
             $auth = (new self($this->address, '', $this->namespace))->post('auth/approle/login', ['role_id' => $roleId, 'secret_id' => $secretId])['auth'] ?? null;
         } catch (IntegrationFailed $e) {
-            throw in_array($e->status, [400, 403], true)
-                ? new IntegrationFailed($this->t('OpenBao turned the role ID and secret ID down. Check both are copied in full and the secret ID hasn’t expired.'), IntegrationFailed::CREDENTIALS, $e->status)
-                : $e;
+            throw match (true) {
+                $e->status === 404 || str_contains(strtolower($e->getMessage()), 'missing client token') => new IntegrationFailed($this->t('OpenBao has no AppRole sign-in at auth/approle. Turn it on there, or check the namespace.'), IntegrationFailed::NOT_FOUND, $e->status, 'role_id'),
+                in_array($e->status, [400, 403], true) => new IntegrationFailed($this->t('OpenBao turned the role ID and secret ID down. Check both are copied in full and the secret ID hasn’t expired.'), IntegrationFailed::CREDENTIALS, $e->status),
+                default => $e,
+            };
         }
         $auth = is_array($auth) ? $auth : [];
         $token = $auth['client_token'] ?? null;
@@ -62,7 +62,7 @@ final class OpenBaoClient extends ProviderClient
             throw new IntegrationFailed($this->t('OpenBao didn’t give a token for that AppRole.'), IntegrationFailed::UNAVAILABLE);
         }
 
-        return ['token' => $token, 'policies' => self::strings($auth['policies'] ?? [])];
+        return ['token' => $token, 'policies' => array_values(array_unique([...self::strings($auth['token_policies'] ?? []), ...self::strings($auth['policies'] ?? [])]))];
     }
 
     /**
@@ -78,21 +78,22 @@ final class OpenBaoClient extends ProviderClient
             $data = $this->get('auth/token/lookup-self')['data'] ?? [];
         } catch (IntegrationFailed $e) {
             throw $e->status === 403
-                ? new IntegrationFailed($this->t('OpenBao turned the token down. Check it’s copied in full and hasn’t expired.'), IntegrationFailed::CREDENTIALS, 403)
+                ? new IntegrationFailed($this->t('OpenBao turned the token down. Check it’s copied in full, hasn’t expired and has the default policy.'), IntegrationFailed::CREDENTIALS, 403)
                 : $e;
         }
         $data = is_array($data) ? $data : [];
 
         return [
             'policies' => self::strings($data['policies'] ?? []),
-            'expires' => is_string($data['expire_time'] ?? null) && $data['expire_time'] !== '' ? $data['expire_time'] : null,
+            'expires' => is_string($expires = $data['expire_time'] ?? null) && strtotime($expires) !== false ? $expires : null,
         ];
     }
 
     /**
-     * A mount as this token sees it: its type and, for a key-value mount, its version.
+     * The mount a path is in, as this token sees it: its own path, its type
+     * and, for a key-value mount, its version.
      *
-     * @return array{type: string, version: int}
+     * @return array{path: string, type: string, version: int}
      *
      * @throws IntegrationFailed
      */
@@ -102,7 +103,11 @@ final class OpenBaoClient extends ProviderClient
         $data = is_array($data) ? $data : [];
         $options = is_array($data['options'] ?? null) ? $data['options'] : [];
 
-        return ['type' => (string) ($data['type'] ?? ''), 'version' => (int) ($options['version'] ?? 1)];
+        return [
+            'path' => trim(is_string($data['path'] ?? null) ? $data['path'] : '', '/'),
+            'type' => is_string($data['type'] ?? null) ? $data['type'] : '',
+            'version' => (int) ($options['version'] ?? 1) === 2 ? 2 : 1,
+        ];
     }
 
     /** Gives back a token login() made, so checks don't leave tokens behind. */

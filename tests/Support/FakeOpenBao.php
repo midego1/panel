@@ -75,19 +75,42 @@ final class FakeOpenBao
         $known = in_array($token, [self::TOKEN, self::LOGIN_TOKEN], true);
 
         return match (true) {
-            $method === 'GET' && $path === 'sys/health' => Http::response([
-                'initialized' => $this->initialized, 'sealed' => $this->sealed, 'standby' => false, 'version' => '2.4.1', 'cluster_name' => 'bao-prod',
-            ]),
+            $method === 'GET' && $path === 'sys/health' => $this->health((string) ($url['query'] ?? '')),
             $method === 'POST' && $path === 'auth/approle/login' => ($body['role_id'] ?? null) === self::ROLE_ID && ($body['secret_id'] ?? null) === self::SECRET_ID
-                ? Http::response(['auth' => ['client_token' => self::LOGIN_TOKEN, 'policies' => $this->policies, 'lease_duration' => 3600]])
+                ? Http::response(['auth' => ['client_token' => self::LOGIN_TOKEN, 'token_policies' => $this->policies, 'policies' => $this->policies, 'lease_duration' => 3600]])
                 : Http::response(['errors' => ['invalid role or secret ID']], 400),
             ! $known => Http::response(['errors' => ['permission denied']], 403),
             $method === 'GET' && $path === 'auth/token/lookup-self' => Http::response(['data' => ['policies' => $this->policies, 'expire_time' => $this->expires]]),
             $method === 'POST' && $path === 'auth/token/revoke-self' => Http::response(null, 204),
-            $method === 'GET' && str_starts_with($path, 'sys/internal/ui/mounts/') => isset($this->mounts[$mount = substr($path, strlen('sys/internal/ui/mounts/'))])
-                ? Http::response(['data' => $this->mounts[$mount]])
-                : Http::response(['errors' => ['preflight capability check returned 403, please ensure client’s policies grant access to path "'.$mount.'/"']], 403),
+            $method === 'GET' && str_starts_with($path, 'sys/internal/ui/mounts/') => $this->mount(substr($path, strlen('sys/internal/ui/mounts/'))),
             default => Http::response(['errors' => ['unsupported path']], 404),
         };
+    }
+
+    /** Like OpenBao, 503 when sealed and 501 when new, unless the query asks for another code. */
+    private function health(string $query): PromiseInterface
+    {
+        parse_str($query, $asked);
+        $status = match (true) {
+            ! $this->initialized => (int) ($asked['uninitcode'] ?? 501),
+            $this->sealed => (int) ($asked['sealedcode'] ?? 503),
+            default => 200,
+        };
+
+        return Http::response([
+            'initialized' => $this->initialized, 'sealed' => $this->sealed, 'standby' => false, 'version' => '2.4.1', 'cluster_name' => 'bao-prod',
+        ], $status);
+    }
+
+    /** Like OpenBao, it answers for any path inside a mount, with the mount's own path. */
+    private function mount(string $path): PromiseInterface
+    {
+        foreach ($this->mounts as $mount => $details) {
+            if ($path === $mount || str_starts_with($path, $mount.'/')) {
+                return Http::response(['data' => [...$details, 'path' => $mount.'/']]);
+            }
+        }
+
+        return Http::response(['errors' => ['preflight capability check returned 403, please ensure client’s policies grant access to path "'.$path.'/"']], 403);
     }
 }
