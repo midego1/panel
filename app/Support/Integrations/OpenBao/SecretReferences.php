@@ -169,7 +169,10 @@ final class SecretReferences
      * the deploy job's `secrets`, or null when there are none.
      *
      * @param  array<array-key, mixed>  $env
-     * @return array{env: array<array-key, mixed>, secrets: array<string, mixed>|null}
+     * @return array{env: array<array-key, mixed>, secrets: array<string, mixed>|null, read?: array{integration: int, account: string, secrets: list<string>, settings: list<string>}}
+     *
+     * `read` says what was asked for, for the activity log: the account, the
+     * secrets' paths and the settings' names, never a value or a token.
      *
      * @throws RuntimeException in words for the person deploying
      */
@@ -227,6 +230,12 @@ final class SecretReferences
         return [
             'env' => array_diff_key($env, $references),
             'secrets' => array_filter(['address' => $address, 'namespace' => $namespace, 'kv' => $kv, 'wraps' => $wraps], fn (mixed $value) => $value !== null),
+            'read' => [
+                'integration' => $integration->id,
+                'account' => $integration->label,
+                'secrets' => array_values(array_unique(array_column($references, 'path'))),
+                'settings' => array_keys($references),
+            ],
         ];
     }
 
