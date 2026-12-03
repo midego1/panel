@@ -516,7 +516,7 @@ class DaemonJobQueue
      *
      * @throws RuntimeException
      */
-    private function withSecrets(Machine $machine, array $command): array
+    private function withSecrets(Machine $machine, DaemonJob $record, array $command): array
     {
         $env = (array) ($command['job']['env'] ?? []);
         if (($command['job']['type'] ?? null) !== 'deploy' || SecretReferences::in($env) === []) {
@@ -525,9 +525,19 @@ class DaemonJobQueue
         if (! self::canFetchSecrets($machine)) {
             throw new RuntimeException('This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.');
         }
-        ['env' => $env, 'secrets' => $secrets] = (new SecretReferences)->forDeploy($machine->workspace, $env);
-        $command['job']['env'] = $env;
-        $command['job']['secrets'] = $secrets;
+        $fetched = (new SecretReferences)->forDeploy($machine->workspace, $env);
+        $command['job']['env'] = $fetched['env'];
+        $command['job']['secrets'] = $fetched['secrets'];
+        // Who was handed which secret, and when: OpenBao's own audit log
+        // has the other half, the machine unwrapping it.
+        if (isset($fetched['read'])) {
+            $meta = [...$fetched['read'], 'job' => $record->id];
+            if ($record->user === null) {
+                Activity::system($machine->workspace_id, 'secret.read', $record->service, $machine, $meta);
+            } else {
+                Activity::record($machine->workspace_id, 'secret.read', $record->service, $machine, $record->user, $meta);
+            }
+        }
 
         return $command;
     }
@@ -771,7 +781,7 @@ class DaemonJobQueue
         }
 
         try {
-            $command = $this->withSecrets($machine, $command);
+            $command = $this->withSecrets($machine, $record, $command);
             $this->gateway->dispatch($machine, $record->id, $this->withRegistryLogins($machine, $this->withRepoToken($machine, self::withMaps($command))));
         } catch (RuntimeException $e) {
             $record->forceFill([
