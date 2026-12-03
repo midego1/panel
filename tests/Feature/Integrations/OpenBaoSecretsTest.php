@@ -1,0 +1,218 @@
+<?php
+
+use App\Enums\Plan;
+use App\Models\Activity;
+use App\Models\DaemonJob;
+use App\Models\Integration;
+use App\Models\Machine;
+use App\Models\Workspace;
+use App\Support\DaemonJobQueue;
+use App\Support\Integrations\OpenBao\SecretReferences;
+use App\Support\Monitors\HostResolver;
+use Illuminate\Http\Client\Request as HttpRequest;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
+use Illuminate\Support\Str;
+use Tests\Support\FakeOpenBao;
+
+beforeEach(function () {
+    Sleep::fake();
+    config()->set('daemon.commands_enabled', true);
+    config()->set('daemon.gateway_internal_url', 'http://127.0.0.1:8090');
+    config()->set('daemon.gateway_secret', 'test-gateway-secret');
+    config()->set('daemon.secrets_since', '0.2.0');
+
+    app()->instance(HostResolver::class, new class extends HostResolver
+    {
+        protected function addresses(string $host): array
+        {
+            return ['93.184.215.14'];
+        }
+    });
+});
+
+/** A fake OpenBao holding one secret with a value that must never reach the panel, and the gateway. */
+function secretsBao(): FakeOpenBao
+{
+    $bao = FakeOpenBao::install();
+    $bao->secrets = ['secret/data/shop' => ['DB_PASSWORD' => 'value-the-panel-never-sees', 'stripe' => 'sk_value-the-panel-never-sees']];
+    Http::fake(['127.0.0.1:8090/*' => Http::response(['queued' => true], 202)]);
+
+    return $bao;
+}
+
+/** @param  array<string, string>  $credentials */
+function secretsAccount(Workspace $workspace, array $credentials = [], string $mount = 'secret', int $kv = 2): Integration
+{
+    $credentials = ['url' => 'https://bao.example.com:8200', 'secret' => FakeOpenBao::TOKEN, 'mount' => $mount, 'namespace' => '', ...$credentials];
+
+    return Integration::query()->create([
+        'workspace_id' => $workspace->id,
+        'provider' => 'openbao',
+        'label' => 'bao.example.com',
+        'fingerprint' => Integration::fingerprintOf('openbao', $credentials),
+        'credentials' => $credentials,
+        'meta' => ['address' => $credentials['url'], 'mount' => $mount, 'kv' => $kv, 'namespace' => $credentials['namespace'] === '' ? null : $credentials['namespace'], 'auth' => isset($credentials['role_id']) ? 'approle' : 'token'],
+        'status' => Integration::CONNECTED,
+    ]);
+}
+
+function secretsMachine(Workspace $workspace, string $version = '0.2.0'): Machine
+{
+    $machine = Machine::factory()->for($workspace)->create(['name' => 'web-1']);
+    $machine->forceFill(['uid' => (string) Str::uuid(), 'last_seen_at' => now(), 'daemon_version' => $version])->save();
+
+    return $machine;
+}
+
+/** @param  array<string, string>  $env */
+function secretsDeploy(Machine $machine, array $env): DaemonJob
+{
+    return app(DaemonJobQueue::class)->deploy($machine, $machine->workspace->owner, [
+        'type' => 'deploy', 'service' => 'shop', 'repo' => 'https://example.com/acme/shop.git', 'commit' => str_repeat('a', 40), 'env' => $env,
+    ]);
+}
+
+/** @return list<array<string, mixed>> the jobs the gateway was handed */
+function secretsSent(): array
+{
+    return collect(Http::recorded())
+        ->map(fn (array $pair) => $pair[0])
+        ->filter(fn (HttpRequest $request) => str_ends_with($request->url(), '/commands'))
+        ->map(fn (HttpRequest $request) => json_decode($request->body(), true)['command']['job'])
+        ->values()
+        ->all();
+}
+
+test('a setting that points at a secret is sent as a one-time token, and neither the value nor the token is kept', function () {
+    $bao = secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+
+    $job = secretsDeploy($machine, [
+        'APP_ENV' => 'production',
+        'DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD',
+        'STRIPE_KEY' => 'bao://secret/data/shop#stripe',
+    ]);
+
+    [$sent] = secretsSent();
+    expect($sent['env'])->toBe(['APP_ENV' => 'production'])
+        ->and($sent['secrets'])->toBe([
+            'address' => 'https://bao.example.com:8200',
+            'kv' => 2,
+            'wraps' => [['token' => 's.wrap-1', 'env' => ['DB_PASSWORD' => 'DB_PASSWORD', 'STRIPE_KEY' => 'stripe']]],
+        ])
+        // One wrapped read for the one secret, with the account's token.
+        ->and($bao->called())->toBe(['GET secret/data/shop'])
+        ->and($bao->calls[0])->toMatchArray(['token' => FakeOpenBao::TOKEN, 'wrap' => (string) SecretReferences::WRAP_TTL])
+        ->and($bao->wrapped)->toHaveCount(1);
+
+    // The job keeps the references, as written. Nothing kept holds a token or a value.
+    $kept = json_encode([DaemonJob::query()->get()->map->toArray(), Activity::query()->pluck('meta')]);
+    expect($job->fresh()->command['job']['env']['DB_PASSWORD'])->toBe('bao://secret/shop#DB_PASSWORD')
+        ->and($job->fresh()->command['job'])->not->toHaveKey('secrets')
+        ->and($kept)->not->toContain('s.wrap-1')->not->toContain('value-the-panel-never-sees');
+    // And no answer from OpenBao carried a value: every read was asked for wrapped.
+    expect(collect($bao->calls)->where('method', 'GET')->pluck('wrap')->contains(null))->toBeFalse();
+});
+
+test('an AppRole account signs in for the wrapped reads in its namespace, then gives its token back', function () {
+    $bao = secretsBao();
+    $bao->secrets = ['apps/shop/db' => ['password' => 'value-the-panel-never-sees'], 'apps/shop/mail' => ['key' => 'value-the-panel-never-sees']];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace, ['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID, 'namespace' => 'team-a', 'auth_mount' => 'approle'], mount: 'apps', kv: 1);
+
+    secretsDeploy(secretsMachine($workspace), ['DB_PASSWORD' => 'bao://apps/shop/db#password', 'MAIL_KEY' => 'bao://apps/shop/mail#key']);
+
+    [$sent] = secretsSent();
+    expect($sent['secrets'])->toBe([
+        'address' => 'https://bao.example.com:8200',
+        'namespace' => 'team-a',
+        'kv' => 1,
+        'wraps' => [['token' => 's.wrap-1', 'env' => ['DB_PASSWORD' => 'password']], ['token' => 's.wrap-2', 'env' => ['MAIL_KEY' => 'key']]],
+    ])
+        ->and($bao->called())->toBe(['POST auth/approle/login', 'GET apps/shop/db', 'GET apps/shop/mail', 'POST auth/token/revoke-self'])
+        ->and($bao->calls[1])->toMatchArray(['token' => FakeOpenBao::LOGIN_TOKEN, 'namespace' => 'team-a', 'wrap' => '600'])
+        ->and(json_encode($sent))->not->toContain(FakeOpenBao::LOGIN_TOKEN)->not->toContain(FakeOpenBao::SECRET_ID);
+});
+
+test('a deploy without references is sent as before, and OpenBao isn’t asked anything', function () {
+    $bao = secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+
+    secretsDeploy(secretsMachine($workspace, '0.1.1-pre.46'), ['APP_ENV' => 'production', 'DOCS' => 'see bao://secret/shop#KEY']);
+
+    [$sent] = secretsSent();
+    expect($sent['env'])->toBe(['APP_ENV' => 'production', 'DOCS' => 'see bao://secret/shop#KEY'])
+        ->and($sent)->not->toHaveKey('secrets')
+        ->and($bao->calls)->toBe([]);
+});
+
+test('a deploy that can’t get its secrets is refused with the reason, and nothing is sent', function (Closure $arrange, array $env, string $message) {
+    $bao = secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $arranged = $arrange($workspace, $bao);
+    $machine = $arranged instanceof Machine ? $arranged : secretsMachine($workspace);
+
+    expect(fn () => secretsDeploy($machine, $env))->toThrow(RuntimeException::class, $message);
+
+    $job = DaemonJob::query()->sole();
+    expect($job->state)->toBe('refused')
+        ->and($job->error['message'])->toBe($message)
+        ->and(secretsSent())->toBe([]);
+})->with([
+    'a daemon that can’t fetch secrets yet' => [
+        fn (Workspace $w) => tap(secretsMachine($w, '0.1.1-pre.52'), fn () => secretsAccount($w)),
+        ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
+        'This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.',
+    ],
+    'no OpenBao connected' => [
+        fn () => null,
+        ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
+        'DB_PASSWORD points at a secret in OpenBao, but this workspace has no OpenBao connected. Connect one in Integrations.',
+    ],
+    'a reference outside the connected mount' => [
+        fn (Workspace $w) => secretsAccount($w),
+        ['DB_PASSWORD' => 'bao://kv/shop#DB_PASSWORD'],
+        'DB_PASSWORD points at kv/shop, which isn’t in the mount of a connected OpenBao. Start it with the mount, like bao://secret/shop#KEY.',
+    ],
+    'a reference that isn’t one' => [
+        fn (Workspace $w) => secretsAccount($w),
+        ['DB_PASSWORD' => 'bao://secret/shop'],
+        'DB_PASSWORD isn’t a secret reference ServerOS can read. Write it like bao://secret/shop#DB_PASSWORD: the mount, the secret, then the key.',
+    ],
+    'a secret OpenBao doesn’t have' => [
+        fn (Workspace $w) => secretsAccount($w),
+        ['API_KEY' => 'bao://secret/missing#key'],
+        'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). It has no secret at secret/data/missing, which API_KEY points at.',
+    ],
+    'a secret the sign-in can’t read' => [
+        function (Workspace $w, FakeOpenBao $bao) {
+            secretsAccount($w);
+            $bao->unreadable = ['secret/data/shop'];
+        },
+        ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
+        'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). Its sign-in can’t read the secret for DB_PASSWORD. Give its policy read on secret/data/shop.',
+    ],
+    'an OpenBao machines can’t reach over https' => [
+        fn (Workspace $w) => secretsAccount($w, ['url' => 'https://bao.example.com:8200/bao']),
+        ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
+        'Machines fetch secrets from OpenBao over https at its own address, and https://bao.example.com:8200/bao isn’t one. Connect it at an address like https://bao.example.com:8200.',
+    ],
+]);
+
+test('a retried deploy asks for fresh tokens', function () {
+    $bao = secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $job = secretsDeploy(secretsMachine($workspace), ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $job->forceFill(['state' => 'failed', 'finished_at' => now()])->save();
+
+    app(DaemonJobQueue::class)->retry($job, $workspace->owner);
+
+    expect(array_column(array_column(array_column(secretsSent(), 'secrets'), 'wraps'), 0))
+        ->toBe([['token' => 's.wrap-1', 'env' => ['DB_PASSWORD' => 'DB_PASSWORD']], ['token' => 's.wrap-2', 'env' => ['DB_PASSWORD' => 'DB_PASSWORD']]])
+        ->and($bao->wrapped)->toHaveCount(2);
+});

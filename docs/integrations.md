@@ -126,6 +126,16 @@ Providers that ServerOS sends things to implement `Incidents\DeliversEvents`; on
 - **What's kept.** The address, role ID, AppRole path, secret ID or token, mount and namespace are the account's encrypted credentials. `meta` has the version, cluster name, how it signs in (and the AppRole path), the mount, the policy names and when a token runs out, never a token.
 - **Permission.** Connecting, checking and disconnecting need `manageSettings`, not `manageMachines`: the account can read the workspace's secrets.
 
+### Settings that point at a secret
+
+Step 3 of [#158](https://github.com/serveroshq/panel/issues/158). An app's setting can hold a reference instead of a value: `bao://secret/shop#DB_PASSWORD` is the key `DB_PASSWORD` of the secret `shop` in the mount `secret`. On a version 2 mount `bao://secret/data/shop#DB_PASSWORD` means the same secret. Only the reference is stored, in the deploy job like any setting. ServerOS never reads the value (`OpenBao\SecretReferences`).
+
+- **At send time.** `DaemonJobQueue::send()` takes the references out of a deploy's `env`. For each secret it reads `GET {mount}/data/{path}` (or `{mount}/{path}` on version 1) with `X-Vault-Wrap-TTL`, so OpenBao answers with a single-use [response-wrapping](https://openbao.org/docs/concepts/response-wrapping/) token instead of the keys. The job goes out with `secrets`: the address, the namespace, the mount's version, and per secret its token and which settings take which key. Like the repository token it's added as the job is sent and never stored, so a retried or held deploy asks for fresh tokens. An AppRole account signs in for this and gives its token back afterwards.
+- **On the machine.** The daemon unwraps each token (`POST sys/wrapping/unwrap`) before anything is built, adds the values to the deploy's settings and scrubs every one from the log ([daemon docs](https://github.com/serveroshq/daemon/blob/main/docs/deploys.md)). A token lasts `SecretReferences::WRAP_TTL` seconds and works once.
+- **Which OpenBao.** The connected account whose mount the reference starts with. An app reads its secrets from one account. Its address has to be a plain `https://host[:port]`, since the machine calls it too.
+- **Refused, not sent.** A deploy is refused with the reason, and nothing reaches the machine, when the daemon is older than `daemon.secrets_since` (`DAEMON_SECRETS_SINCE`, unset until a daemon release carries this), no account has the mount, the reference isn't one, OpenBao has no such secret, or the sign-in can't read it. A key the secret doesn't have is only known on the machine: the deploy fails there in its `secrets` phase, naming the setting and the key.
+- **Not yet.** Nothing shows in the app's Settings that a value is a reference, a restart reuses the last deploy's values, and a changed secret isn't noticed until the next deploy (step 4).
+
 ## Adding a provider
 
 1. **Catalogue.** Make sure `IntegrationCatalogue::all()` has the row and its `logo` exists in `BrandLogo`. Its key is your provider's `key()`.
