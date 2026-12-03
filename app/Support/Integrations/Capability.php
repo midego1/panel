@@ -35,6 +35,7 @@ enum Capability: string
     case SlashCommand = 'slash_command';
     case ChatCommands = 'chat_commands';
     case SecretsMount = 'secrets_mount';
+    case SecretSettings = 'secret_settings';
 
     public function label(): string
     {
@@ -70,6 +71,7 @@ enum Capability: string
             self::SlashCommand => 'The /serveros command',
             self::ChatCommands => 'Slash commands',
             self::SecretsMount => 'Check the secrets mount',
+            self::SecretSettings => 'Settings from secrets',
         });
     }
 
@@ -107,6 +109,7 @@ enum Capability: string
             self::SlashCommand => 'Shows what’s up and down, one machine, and deploys an app’s latest code after you confirm.',
             self::ChatCommands => '/status, /machine, /checknow and /mute in the chat: anyone who sees the alerts can read, and changes need a linked account whose role can manage machines.',
             self::SecretsMount => 'Signs in with an AppRole or a token and checks it can see the key-value mount your secrets are in.',
+            self::SecretSettings => 'An app’s setting can point at a secret instead of holding its value, like bao://secret/shop#DB_PASSWORD. The machine fetches it when the app deploys. ServerOS never sees the value.',
         });
     }
 

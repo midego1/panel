@@ -98,7 +98,7 @@ final class OpenBaoProvider extends Provider
 
     public function capabilities(): array
     {
-        return [Capability::SecretsMount];
+        return [Capability::SecretsMount, Capability::SecretSettings];
     }
 
     public function verify(array $credentials): ConnectedAccount
