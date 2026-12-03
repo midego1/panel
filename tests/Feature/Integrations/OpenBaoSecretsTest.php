@@ -5,6 +5,7 @@ use App\Models\Activity;
 use App\Models\DaemonJob;
 use App\Models\Integration;
 use App\Models\Machine;
+use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Activity\ActivityLine;
 use App\Support\DaemonJobQueue;
@@ -16,6 +17,7 @@ use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
+use Inertia\Testing\AssertableInertia as Assert;
 use Tests\Support\FakeOpenBao;
 
 beforeEach(function () {
@@ -157,9 +159,9 @@ test('a secret that changes after a deploy is noticed once, and deploying again 
         return $job;
     };
 
-    $deploy();
+    $first = $deploy();
     expect(Activity::query()->where('action', 'secret.read')->sole()->meta['versions'])->toBe(['secret/shop' => 3])
-        ->and($account->refresh()->setting('apps'))->toBe([$machine->id.':shop' => ['machine' => $machine->id, 'service' => 'shop', 'versions' => ['secret/shop' => 3], 'newer' => []]]);
+        ->and($account->refresh()->setting('apps'))->toBe([$machine->id.':shop' => ['machine' => $machine->id, 'service' => 'shop', 'job' => $first->id, 'versions' => ['secret/shop' => 3], 'newer' => []]]);
 
     // Nothing changed: nothing to say.
     $this->artisan('secrets:check')->assertSuccessful();
@@ -313,3 +315,94 @@ test('a retried deploy asks for fresh tokens', function () {
         ->toBe([['token' => 's.wrap-1', 'env' => ['DB_PASSWORD' => 'DB_PASSWORD']], ['token' => 's.wrap-2', 'env' => ['DB_PASSWORD' => 'DB_PASSWORD']]])
         ->and($bao->wrapped)->toHaveCount(2);
 });
+
+/** A deployed app reading DB_PASSWORD from OpenBao at version 3, live. */
+function rotatingApp(): array
+{
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $live = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $live->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($live);
+
+    return [$bao, $workspace, $account, $machine, $live];
+}
+
+test('the app’s page says which secret changed, and whether it deploys again by itself', function () {
+    [$bao, $workspace, , $machine] = rotatingApp();
+    $machine->forceFill(['inventory' => ['scanned_at' => now()->getTimestamp(), 'complete' => true, 'listeners' => [], 'services' => [
+        ['key' => 'docker:shop00000001', 'name' => 'serveros-shop-0123456789ab', 'kind' => 'container', 'manager' => 'docker', 'status' => 'running', 'ports' => [], 'confidence' => 90, 'details' => ['managed' => 'true']],
+    ]]])->save();
+    $this->withoutVite();
+    $page = fn () => $this->actingAs($workspace->owner)->get($workspace->url()."/machines/{$machine->id}/services/app:shop")->assertOk();
+
+    $page()->assertInertia(fn (Assert $p) => $p->component('workspace/ServiceShow')
+        ->where('app.secrets', ['newer' => [], 'account' => 'bao.example.com', 'automatic' => false]));
+
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+    $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets.newer', ['secret/shop']));
+
+    // An app without a bao:// setting has nothing to say, and can't turn it on.
+    $plain = secretsDeploy($machine, ['APP_ENV' => 'production']);
+    $plain->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets', null));
+    $this->actingAs($workspace->owner)->putJson($workspace->url()."/machines/{$machine->id}/apps/shop/settings", ['redeploy_on_secret_change' => true])
+        ->assertUnprocessable()->assertJsonValidationErrors(['redeploy_on_secret_change' => 'None of this app’s settings point at a secret in OpenBao.']);
+});
+
+test('with deploying again on, a changed secret sends the live deploy again once, as whoever turned it on', function () {
+    [$bao, $workspace, , $machine, $live] = rotatingApp();
+    $admin = User::factory()->create();
+    $workspace->members()->attach($admin, ['role' => 'admin']);
+
+    $this->actingAs($admin)->putJson($workspace->url()."/machines/{$machine->id}/apps/shop/settings", ['redeploy_on_secret_change' => true])->assertOk();
+    expect($machine->refresh()->app_settings['shop'])->toMatchArray(['redeploy_on_secret_change' => true, 'secret_user_id' => $admin->id])
+        ->and(ActivityLine::describe(Activity::query()->where('action', 'app.settings')->sole(), true)['verb'])->toBe('turned on deploying again when a secret changes for');
+
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    $again = DaemonJob::query()->whereKeyNot($live->id)->where('kind', 'deploy')->sole();
+    expect($again)->trigger->toBe(SecretRotation::TRIGGER)->user_id->toBe($admin->id)->service->toBe('shop')
+        ->and($again->command['job']['env'])->toBe(['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'])
+        // The same deploy, with fresh tokens.
+        ->and(secretsSent())->toHaveCount(2)
+        ->and(secretsSent()[1]['commit'])->toBe($live->command['job']['commit'])
+        ->and($bao->wrapped)->toHaveCount(2);
+    $changed = Activity::query()->where('action', 'secret.changed')->sole();
+    expect($changed->meta['redeploy'])->toBe('started')
+        ->and(ActivityLine::describe($changed, true))->toMatchArray(['after' => '(secret/shop), and deployed it again.', 'tone' => 'neutral']);
+
+    // Once that deploy is live, nothing is waiting.
+    $again->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($again);
+    expect(SecretRotation::forApp($machine, 'shop', $again->command['job']['env'])['newer'])->toBe([]);
+});
+
+test('a changed secret isn’t deployed again while the app is deploying, or once it was rolled back, and the log says so', function (string $state, string $reason) {
+    [$bao, $workspace, , $machine, $live] = rotatingApp();
+    $machine->forceFill(['app_settings' => ['shop' => ['redeploy_on_secret_change' => true]]])->save();
+    DaemonJob::query()->create([
+        'id' => (string) Str::uuid(), 'machine_id' => $machine->id, 'user_id' => $workspace->owner_id, 'service' => 'shop', 'log' => [],
+        'kind' => $state === 'running' ? 'deploy' : 'rollback', 'state' => $state, 'command' => $live->command, 'created_at' => now()->addSecond(),
+    ]);
+
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    expect(secretsSent())->toHaveCount(1);
+    $changed = Activity::query()->where('action', 'secret.changed')->sole();
+    expect($changed->meta['redeploy'])->toBe($reason)
+        ->and(ActivityLine::describe($changed, true))->toMatchArray([
+            'after' => "(secret/shop). It wasn’t deployed again: {$reason}. Deploy it again to pick it up.",
+            'tone' => 'warn',
+        ]);
+})->with([
+    'deploying' => ['running', 'it was deploying already'],
+    'rolled back' => ['succeeded', 'it was rolled back since'],
+]);
