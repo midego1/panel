@@ -12,7 +12,7 @@ OpenBao starts sealed after every restart of the app or the machine. Unseal it a
 
 ## 2. A mount, a policy and an AppRole
 
-Run these once with the `bao` command, signed in with the root token: on any computer with `bao` installed and `BAO_ADDR` set to the address above, or inside the app's container, where `BAO_ADDR` is `http://127.0.0.1:8200`.
+Run these once with the `bao` command, signed in with the root token (`bao login` asks for it): on any computer with `bao` installed and `BAO_ADDR` set to the address above, or inside the app's container after `export BAO_ADDR=http://127.0.0.1:8200`. Inside the container OpenBao has no TLS, and without `BAO_ADDR` the command tries `https://127.0.0.1:8200` and fails.
 
 ```sh
 # A key-value mount for your secrets, version 2 (it keeps versions).
@@ -51,4 +51,4 @@ ServerOS signs in, checks it can see the mount, and gives the sign-in's token ba
 ## Good to know
 
 - The catalog app keeps its data in a Docker volume. Back the app up like any other, and keep the unseal keys apart from the backup.
-- One node with file storage suits a small setup. For several nodes or automatic unsealing, run OpenBao yourself and connect that one: an account doesn't care where its OpenBao runs.
+- One node suits a small setup. For several nodes or automatic unsealing, run OpenBao yourself and connect that one: an account doesn't care where its OpenBao runs.
