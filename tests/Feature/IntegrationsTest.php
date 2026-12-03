@@ -100,7 +100,7 @@ test('integrations nobody has connected are never shown as connected and offer C
 
     $items = integrationsByKey($workspace);
 
-    foreach (['hetzner', 'digitalocean', 'vultr', 'aws', 'ovhcloud', 'proxmox', 'gitlab', 'sentry', 'pagerduty', 'linear', 'tailscale', 'backblaze', 'r2', 'n8n', 'grafana', 'teams'] as $key) {
+    foreach (['hetzner', 'digitalocean', 'vultr', 'aws', 'ovhcloud', 'proxmox', 'gitlab', 'sentry', 'pagerduty', 'linear', 'tailscale', 'backblaze', 'r2', 'n8n', 'grafana', 'teams', 'openbao'] as $key) {
         expect($items[$key]['connected'])->toBeFalse($key)
             ->and($items[$key]['action'])->toBe(['label' => 'Connect', 'connect' => $key], $key);
     }
