@@ -27,6 +27,7 @@ final class OpenBaoClient extends ProviderClient
         private readonly string $address,
         #[\SensitiveParameter] private readonly string $token = '',
         private readonly ?string $namespace = null,
+        private readonly int $wrapTtl = 0,
     ) {}
 
     /** The address as it's kept, from what was typed (a /v1 on the end is dropped). */
@@ -145,6 +146,27 @@ final class OpenBaoClient extends ProviderClient
         return new self($this->address, $token, $this->namespace);
     }
 
+    /**
+     * Reads a secret wrapped: OpenBao keeps the answer and gives a
+     * single-use token for it that runs out after $ttl seconds, so the
+     * values never come here. Whoever unwraps the token gets them, once.
+     *
+     * @param  string  $path  the API path, like secret/data/shop
+     *
+     * @throws IntegrationFailed
+     */
+    public function wrapped(string $path, int $ttl): string
+    {
+        $answer = (new self($this->address, $this->token, $this->namespace, max(1, $ttl)))->get($path);
+        $info = $answer['wrap_info'] ?? null;
+        $token = is_array($info) ? ($info['token'] ?? null) : null;
+        if (! is_string($token) || $token === '') {
+            throw new IntegrationFailed($this->t('OpenBao answered without a one-time token for the secret. Check nothing between ServerOS and OpenBao drops the X-Vault-Wrap-TTL header.'), IntegrationFailed::UNAVAILABLE);
+        }
+
+        return $token;
+    }
+
     protected function baseUrl(): string
     {
         return $this->address.'/v1';
@@ -161,6 +183,7 @@ final class OpenBaoClient extends ProviderClient
             'User-Agent' => 'ServerOS',
             'X-Vault-Token' => $this->token,
             'X-Vault-Namespace' => (string) $this->namespace,
+            'X-Vault-Wrap-TTL' => $this->wrapTtl > 0 ? (string) $this->wrapTtl : '',
         ], fn (string $value) => $value !== '');
     }
 

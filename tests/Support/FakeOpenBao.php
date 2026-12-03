@@ -55,7 +55,16 @@ final class FakeOpenBao
     /** @var array<string, array{type: string, options: array<string, string>|null}> the mounts the token's policy reaches */
     public array $mounts = ['secret' => ['type' => 'kv', 'options' => ['version' => '2']]];
 
-    /** @var list<array{method: string, host: string, path: string, token: string|null, namespace: string|null, body: array<string, mixed>}> */
+    /** @var array<string, array<string, mixed>> secrets by API path (secret/data/shop), the keys a read returns */
+    public array $secrets = [];
+
+    /** @var list<string> API paths the token's policy can't read */
+    public array $unreadable = [];
+
+    /** @var list<array{token: string, path: string, ttl: string}> the wrapping tokens handed out */
+    public array $wrapped = [];
+
+    /** @var list<array{method: string, host: string, path: string, token: string|null, namespace: string|null, wrap: string|null, body: array<string, mixed>}> */
     public array $calls = [];
 
     /** @param  list<string>  $hosts */
@@ -91,6 +100,7 @@ final class FakeOpenBao
             'path' => $path,
             'token' => $token,
             'namespace' => $request->header('X-Vault-Namespace')[0] ?? null,
+            'wrap' => $request->header('X-Vault-Wrap-TTL')[0] ?? null,
             'body' => is_array($body) ? $body : [],
         ];
         $known = in_array($token, [self::TOKEN, self::LOGIN_TOKEN], true);
@@ -105,8 +115,22 @@ final class FakeOpenBao
             $method === 'GET' && $path === 'auth/token/lookup-self' => Http::response(['data' => ['policies' => $this->policies, 'expire_time' => $this->expires]]),
             $method === 'POST' && $path === 'auth/token/revoke-self' => Http::response(null, 204),
             $method === 'GET' && str_starts_with($path, 'sys/internal/ui/mounts/') => $this->mount(substr($path, strlen('sys/internal/ui/mounts/'))),
+            $method === 'GET' && in_array($path, $this->unreadable, true) => Http::response(['errors' => ['1 error occurred:\n\t* permission denied\n\n']], 403),
+            $method === 'GET' && isset($this->secrets[$path]) => $this->secret($path, end($this->calls)['wrap']),
             default => Http::response(['errors' => ['unsupported path']], 404),
         };
+    }
+
+    /** A read of a secret: its keys, or, asked for wrapped, only a single-use token for them. */
+    private function secret(string $path, ?string $wrapTtl): PromiseInterface
+    {
+        $data = str_contains($path, '/data/') ? ['data' => $this->secrets[$path], 'metadata' => ['version' => 1]] : $this->secrets[$path];
+        if ($wrapTtl === null) {
+            return Http::response(['data' => $data]);
+        }
+        $this->wrapped[] = ['token' => 's.wrap-'.(count($this->wrapped) + 1), 'path' => $path, 'ttl' => $wrapTtl];
+
+        return Http::response(['data' => null, 'wrap_info' => ['token' => end($this->wrapped)['token'], 'ttl' => (int) $wrapTtl, 'creation_path' => $path]]);
     }
 
     /** @param  array<string, mixed>  $body */
