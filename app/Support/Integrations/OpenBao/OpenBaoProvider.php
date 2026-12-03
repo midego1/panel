@@ -2,6 +2,7 @@
 
 namespace App\Support\Integrations\OpenBao;
 
+use App\Models\Activity;
 use App\Models\Integration;
 use App\Support\Integrations\Capability;
 use App\Support\Integrations\ConnectedAccount;
@@ -178,6 +179,27 @@ final class OpenBaoProvider extends Provider
             'mount' => (string) ($integration->meta['mount'] ?? self::DEFAULT_MOUNT),
             'host' => PinnedAddress::host((string) ($integration->meta['address'] ?? $integration->credential('url'))),
         ]);
+    }
+
+    public function usage(Integration $integration): array
+    {
+        $reads = Activity::query()->where('workspace_id', $integration->workspace_id)->where('action', 'secret.read')->where('meta->integration', $integration->id);
+        $last = (clone $reads)->latest('id')->first();
+        if ($last === null) {
+            return [self::t('No app reads its settings from it yet. Point one at a secret, like bao://:mount/shop#DB_PASSWORD.', ['mount' => (string) ($integration->meta['mount'] ?? self::DEFAULT_MOUNT)])];
+        }
+        $apps = (clone $reads)->where('created_at', '>=', now()->subDays(30))->distinct()->count('subject');
+
+        return [
+            $apps === 1
+                ? self::t('1 app read its settings from it in the last 30 days.')
+                : self::t(':count apps read their settings from it in the last 30 days.', ['count' => $apps]),
+            self::t('Last: :app on :machine, :when. The activity log has every read, and OpenBao’s own audit log shows the machine unwrapping it.', [
+                'app' => (string) $last->subject,
+                'machine' => (string) ($last->machine->name ?? self::t('a machine')),
+                'when' => $last->created_at->diffForHumans(),
+            ]),
+        ];
     }
 
     public function facts(Integration $integration): array
