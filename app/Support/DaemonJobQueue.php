@@ -511,8 +511,11 @@ class DaemonJobQueue
      * for as the job is sent and never stored. The machine unwraps them, so
      * the values never pass through here.
      *
+     * Also says what was asked for, for the activity log once the job is
+     * on its way (null when nothing was).
+     *
      * @param  array<string, mixed>  $command
-     * @return array<string, mixed>
+     * @return array{0: array<string, mixed>, 1: array<string, mixed>|null}
      *
      * @throws RuntimeException
      */
@@ -520,16 +523,32 @@ class DaemonJobQueue
     {
         $env = (array) ($command['job']['env'] ?? []);
         if (($command['job']['type'] ?? null) !== 'deploy' || SecretReferences::in($env) === []) {
-            return $command;
+            return [$command, null];
         }
         if (! self::canFetchSecrets($machine)) {
             throw new RuntimeException('This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.');
         }
-        ['env' => $env, 'secrets' => $secrets] = (new SecretReferences)->forDeploy($machine->workspace, $env);
-        $command['job']['env'] = $env;
-        $command['job']['secrets'] = $secrets;
+        $fetched = (new SecretReferences)->forDeploy($machine->workspace, $env);
+        $command['job']['env'] = $fetched['env'];
+        $command['job']['secrets'] = $fetched['secrets'];
 
-        return $command;
+        return [$command, $fetched['read'] ?? null];
+    }
+
+    /**
+     * Who was handed which secret, and when, once the gateway took the job:
+     * OpenBao's own audit log has the other half, the machine unwrapping it.
+     *
+     * @param  array<string, mixed>  $read
+     */
+    private static function recordSecretRead(Machine $machine, DaemonJob $record, array $read): void
+    {
+        $meta = [...$read, 'job' => $record->id];
+        if ($record->user === null) {
+            Activity::system($machine->workspace_id, 'secret.read', $record->service, $machine, $meta);
+        } else {
+            Activity::record($machine->workspace_id, 'secret.read', $record->service, $machine, $record->user, $meta);
+        }
     }
 
     /** Whether the daemon fetches a deploy's secret settings from OpenBao itself. */
@@ -771,7 +790,7 @@ class DaemonJobQueue
         }
 
         try {
-            $command = $this->withSecrets($machine, $command);
+            [$command, $read] = $this->withSecrets($machine, $command);
             $this->gateway->dispatch($machine, $record->id, $this->withRegistryLogins($machine, $this->withRepoToken($machine, self::withMaps($command))));
         } catch (RuntimeException $e) {
             $record->forceFill([
@@ -781,6 +800,10 @@ class DaemonJobQueue
             ])->save();
 
             throw $e;
+        }
+        // Only a job the gateway took was handed its tokens.
+        if ($read !== null) {
+            self::recordSecretRead($machine, $record, $read);
         }
     }
 }

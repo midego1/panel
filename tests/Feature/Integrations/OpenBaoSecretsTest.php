@@ -6,7 +6,9 @@ use App\Models\DaemonJob;
 use App\Models\Integration;
 use App\Models\Machine;
 use App\Models\Workspace;
+use App\Support\Activity\ActivityLine;
 use App\Support\DaemonJobQueue;
+use App\Support\Integrations\OpenBao\OpenBaoProvider;
 use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Monitors\HostResolver;
 use Illuminate\Http\Client\Request as HttpRequest;
@@ -115,6 +117,51 @@ test('a setting that points at a secret is sent as a one-time token, and neither
         ->and($kept)->not->toContain('s.wrap-1')->not->toContain('value-the-panel-never-sees');
     // And no answer from OpenBao carried a value: every read was asked for wrapped.
     expect(collect($bao->calls)->where('method', 'GET')->pluck('wrap')->contains(null))->toBeFalse();
+});
+
+test('every hand-off is in the activity log by app, machine and secret, and on the account’s page', function () {
+    secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $provider = new OpenBaoProvider;
+
+    expect($provider->usage($account))->toBe(['No app reads its settings from it yet. Point one at a secret, like bao://secret/shop#DB_PASSWORD.']);
+
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD', 'STRIPE_KEY' => 'bao://secret/shop#stripe']);
+
+    $read = Activity::query()->where('action', 'secret.read')->sole();
+    expect($read)->subject->toBe('shop')->machine_id->toBe($machine->id)->user_id->toBe($workspace->owner->id)
+        ->and($read->meta)->toMatchArray(['integration' => $account->id, 'account' => 'bao.example.com', 'secrets' => ['secret/shop'], 'settings' => ['DB_PASSWORD', 'STRIPE_KEY'], 'job' => $job->id])
+        ->and(ActivityLine::describe($read, true))->toMatchArray([
+            'verb' => 'sent one-time tokens for secrets to',
+            'subject' => 'shop',
+            'after' => 'DB_PASSWORD, STRIPE_KEY from secret/shop (OpenBao at bao.example.com)',
+        ])
+        ->and($provider->usage($account)[0])->toBe('1 app read its settings from it in the last 30 days.')
+        ->and($provider->usage($account)[1])->toStartWith('Last: shop on web-1, ');
+});
+
+test('a deploy that is refused leaves no read in the activity log', function () {
+    secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+
+    expect(fn () => secretsDeploy(secretsMachine($workspace), ['API_KEY' => 'bao://secret/missing#key']))->toThrow(RuntimeException::class);
+
+    expect(Activity::query()->where('action', 'secret.read')->exists())->toBeFalse();
+});
+
+test('a deploy the gateway turns down leaves no read in the activity log', function () {
+    FakeOpenBao::install()->secrets = ['secret/data/shop' => ['DB_PASSWORD' => 'value-the-panel-never-sees']];
+    Http::fake(['127.0.0.1:8090/*/control' => Http::response(['ok' => true]), '127.0.0.1:8090/*/commands' => Http::response(['error' => 'busy'], 500)]);
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+
+    expect(fn () => secretsDeploy(secretsMachine($workspace), ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))->toThrow(RuntimeException::class, 'The gateway could not queue the deploy job.');
+
+    expect(DaemonJob::query()->sole()->state)->toBe('refused')
+        ->and(Activity::query()->where('action', 'secret.read')->exists())->toBeFalse();
 });
 
 test('an AppRole account signs in for the wrapped reads in its namespace, then gives its token back', function () {
