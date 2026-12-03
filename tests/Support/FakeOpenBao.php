@@ -31,6 +31,9 @@ final class FakeOpenBao
 
     public ?string $expires = '2027-01-15T10:00:00Z';
 
+    /** Where AppRole is turned on, under auth/. */
+    public string $approle = 'approle';
+
     /** @var array<string, array{type: string, options: array<string, string>|null}> the mounts the token's policy reaches */
     public array $mounts = ['secret' => ['type' => 'kv', 'options' => ['version' => '2']]];
 
@@ -76,7 +79,7 @@ final class FakeOpenBao
 
         return match (true) {
             $method === 'GET' && $path === 'sys/health' => $this->health((string) ($url['query'] ?? '')),
-            $method === 'POST' && $path === 'auth/approle/login' => ($body['role_id'] ?? null) === self::ROLE_ID && ($body['secret_id'] ?? null) === self::SECRET_ID
+            $method === 'POST' && $path === "auth/{$this->approle}/login" => ($body['role_id'] ?? null) === self::ROLE_ID && ($body['secret_id'] ?? null) === self::SECRET_ID
                 ? Http::response(['auth' => ['client_token' => self::LOGIN_TOKEN, 'token_policies' => $this->policies, 'policies' => $this->policies, 'lease_duration' => 3600]])
                 : Http::response(['errors' => ['invalid role or secret ID']], 400),
             ! $known => Http::response(['errors' => ['permission denied']], 403),

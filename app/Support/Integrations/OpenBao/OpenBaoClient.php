@@ -15,6 +15,8 @@ use Illuminate\Http\Client\Response;
  */
 final class OpenBaoClient extends ProviderClient
 {
+    public const string APPROLE = 'approle';
+
     public function __construct(
         private readonly string $address,
         #[\SensitiveParameter] private readonly string $token = '',
@@ -39,20 +41,23 @@ final class OpenBaoClient extends ProviderClient
     }
 
     /**
-     * Swaps an AppRole's role ID and secret ID for a short-lived token.
+     * Swaps an AppRole's role ID and secret ID for a short-lived token, at
+     * the path AppRole is turned on at (auth/approle unless it was moved).
      *
      * @return array{token: string, policies: list<string>}
      *
      * @throws IntegrationFailed
      */
-    public function login(string $roleId, #[\SensitiveParameter] string $secretId): array
+    public function login(string $roleId, #[\SensitiveParameter] string $secretId, string $path = self::APPROLE): array
     {
         try {
-            $auth = (new self($this->address, '', $this->namespace))->post('auth/approle/login', ['role_id' => $roleId, 'secret_id' => $secretId])['auth'] ?? null;
+            $auth = (new self($this->address, '', $this->namespace))->post("auth/{$path}/login", ['role_id' => $roleId, 'secret_id' => $secretId])['auth'] ?? null;
         } catch (IntegrationFailed $e) {
+            // Wrong credentials are a 400. A path with no AppRole on it is
+            // most often a 403, as for anything a request has no token for.
             throw match (true) {
-                $e->status === 404 || str_contains(strtolower($e->getMessage()), 'missing client token') => new IntegrationFailed($this->t('OpenBao has no AppRole sign-in at auth/approle. Turn it on there, or check the namespace.'), IntegrationFailed::NOT_FOUND, $e->status, 'role_id'),
-                in_array($e->status, [400, 403], true) => new IntegrationFailed($this->t('OpenBao turned the role ID and secret ID down. Check both are copied in full and the secret ID hasn’t expired.'), IntegrationFailed::CREDENTIALS, $e->status),
+                in_array($e->status, [403, 404], true) || str_contains(strtolower($e->getMessage()), 'missing client token') => new IntegrationFailed($this->t('OpenBao has no AppRole sign-in at auth/:path. Turn it on there, or check the AppRole path and the namespace.', ['path' => $path]), IntegrationFailed::NOT_FOUND, $e->status, 'auth_path'),
+                $e->status === 400 => new IntegrationFailed($this->t('OpenBao turned the role ID and secret ID down. Check both are copied in full and the secret ID hasn’t expired.'), IntegrationFailed::CREDENTIALS, 400),
                 default => $e,
             };
         }

@@ -94,6 +94,24 @@ test('an AppRole signs in for a short-lived token, in its namespace, and gives i
         ->and(json_encode($integration->meta))->not->toContain(FakeOpenBao::LOGIN_TOKEN);
 });
 
+test('an AppRole turned on at another path signs in there, and a path with no AppRole on it says so', function () {
+    $bao = FakeOpenBao::install();
+    $bao->approle = 'team-a/approle';
+    $workspace = Workspace::factory()->create();
+    $appRole = ['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID];
+
+    openBaoConnect($workspace, $appRole)->assertSessionHasErrors(['credentials.auth_path' => 'OpenBao has no AppRole sign-in at auth/approle. Turn it on there, or check the AppRole path and the namespace.']);
+    openBaoConnect($workspace, [...$appRole, 'auth_path' => 'auth/../sys'])->assertSessionHasErrors(['credentials.auth_path' => 'Use the path AppRole is turned on at, like approle or team-a/approle.']);
+    expect(Integration::query()->count())->toBe(0);
+
+    openBaoConnect($workspace, [...$appRole, 'auth_path' => '/auth/team-a/approle/'])->assertSessionHasNoErrors();
+
+    $integration = Integration::query()->sole();
+    expect($integration->credential('auth_path'))->toBe('team-a/approle')
+        ->and($integration->meta)->toMatchArray(['auth' => 'approle', 'auth_path' => 'team-a/approle'])
+        ->and(array_slice($bao->called(), -4))->toBe(['GET sys/health', 'POST auth/team-a/approle/login', 'GET sys/internal/ui/mounts/secret', 'POST auth/token/revoke-self']);
+});
+
 test('a sign-in OpenBao turns down is never saved', function (array $credentials, string $message) {
     FakeOpenBao::install();
     $workspace = Workspace::factory()->create();

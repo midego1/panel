@@ -81,6 +81,14 @@ final class OpenBaoProvider extends Provider
                 help: self::t('Only if you use namespaces. Leave it empty for the root namespace.'),
                 rules: ['nullable', 'string', 'max:200'],
             ),
+            new ConnectField(
+                key: 'auth_path',
+                label: self::t('AppRole path'),
+                secret: false,
+                help: self::t('Only if AppRole is turned on somewhere other than auth/approle.'),
+                placeholder: OpenBaoClient::APPROLE,
+                rules: ['nullable', 'string', 'max:100'],
+            ),
         ];
     }
 
@@ -97,6 +105,8 @@ final class OpenBaoProvider extends Provider
             ?? throw new IntegrationFailed(self::t('Use the mount’s path, like secret or apps/kv.'), field: 'mount');
         $namespace = self::path($credentials['namespace'] ?? null, '')
             ?? throw new IntegrationFailed(self::t('Use the namespace’s path, like team-a or team-a/prod.'), field: 'namespace');
+        $authPath = self::path(preg_replace('#^/*auth/#', '', trim((string) ($credentials['auth_path'] ?? ''))), OpenBaoClient::APPROLE)
+            ?? throw new IntegrationFailed(self::t('Use the path AppRole is turned on at, like approle or team-a/approle.'), field: 'auth_path');
         $roleId = trim((string) ($credentials['role_id'] ?? ''));
         $secret = (string) ($credentials['secret'] ?? '');
 
@@ -121,7 +131,7 @@ final class OpenBaoProvider extends Provider
 
         $expires = null;
         if ($roleId !== '') {
-            $login = $client->login($roleId, $secret);
+            $login = $client->login($roleId, $secret, $authPath);
             $client = $client->withToken($login['token']);
             $policies = $login['policies'];
         } else {
@@ -147,13 +157,14 @@ final class OpenBaoProvider extends Provider
                 'version' => $version,
                 'cluster' => is_string($health['cluster_name'] ?? null) ? $health['cluster_name'] : null,
                 'auth' => $roleId !== '' ? 'approle' : 'token',
+                'auth_path' => $roleId !== '' ? $authPath : null,
                 'mount' => $mount,
                 'kv' => $kv,
                 'namespace' => $namespace === '' ? null : $namespace,
                 'policies' => implode(', ', $policies),
                 'expires' => $expires,
             ],
-            ['url' => $address, 'mount' => $mount, 'namespace' => $namespace],
+            ['url' => $address, 'mount' => $mount, 'namespace' => $namespace, 'auth_path' => $roleId !== '' ? $authPath : ''],
         );
     }
 
@@ -171,7 +182,11 @@ final class OpenBaoProvider extends Provider
         $facts = [
             ['label' => self::t('Address'), 'value' => PinnedAddress::host((string) ($meta['address'] ?? $integration->credential('url')))],
             ['label' => self::t('Version'), 'value' => (string) ($meta['version'] ?? '')],
-            ['label' => self::t('Signs in with'), 'value' => ($meta['auth'] ?? '') === 'approle' ? 'AppRole' : self::t('Access token')],
+            ['label' => self::t('Signs in with'), 'value' => match (true) {
+                ($meta['auth'] ?? '') !== 'approle' => self::t('Access token'),
+                is_string($meta['auth_path'] ?? null) && $meta['auth_path'] !== OpenBaoClient::APPROLE => self::t('AppRole at auth/:path', ['path' => $meta['auth_path']]),
+                default => 'AppRole',
+            }],
             ['label' => self::t('Secrets mount'), 'value' => self::t(':mount (key-value version :version)', ['mount' => (string) ($meta['mount'] ?? ''), 'version' => (int) ($meta['kv'] ?? 2)])],
         ];
         $namespace = $meta['namespace'] ?? null;
