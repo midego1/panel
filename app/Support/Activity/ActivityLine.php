@@ -421,6 +421,9 @@ final class ActivityLine
                 self::deployCause($meta['trigger'] ?? null, $t),
                 ($meta['held'] ?? false) ? $t('once the deploy before it finished') : null,
             ]))),
+            'secret.changed' => $set('noticed a secret changed in OpenBao for', $t('(:secrets). Deploy it again to pick it up.', [
+                'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
+            ]), 'warn'),
             'integration.connect' => $set('connected', isset($meta['provider']) ? $t('(:provider)', ['provider' => (string) $meta['provider']]) : null, 'good'),
             'integration.reconnect' => $set('connected', isset($meta['provider']) ? $t('again (:provider)', ['provider' => (string) $meta['provider']]) : 'again', 'good'),
             'integration.rename' => $set('renamed an account to', isset($meta['from']) ? $t('(was :name)', ['name' => (string) $meta['from']]) : null),
