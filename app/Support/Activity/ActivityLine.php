@@ -408,6 +408,10 @@ final class ActivityLine
                 'settings' => implode(', ', array_map('strval', (array) ($meta['settings'] ?? []))),
                 'host' => (string) ($meta['host'] ?? ''),
             ]), 'bad'),
+            'secret.read' => $set('sent one-time tokens for secrets to', trim($t(':settings from :secrets', [
+                'settings' => implode(', ', array_map('strval', (array) ($meta['settings'] ?? []))),
+                'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
+            ]).(isset($meta['account']) ? ' '.$t('(OpenBao at :account)', ['account' => (string) $meta['account']]) : ''))),
             'integration.connect' => $set('connected', isset($meta['provider']) ? $t('(:provider)', ['provider' => (string) $meta['provider']]) : null, 'good'),
             'integration.reconnect' => $set('connected', isset($meta['provider']) ? $t('again (:provider)', ['provider' => (string) $meta['provider']]) : 'again', 'good'),
             'integration.rename' => $set('renamed an account to', isset($meta['from']) ? $t('(was :name)', ['name' => (string) $meta['from']]) : null),
