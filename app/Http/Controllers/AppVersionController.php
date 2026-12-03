@@ -22,6 +22,7 @@ use App\Support\Deploys\ServiceLabels;
 use App\Support\Integrations\GitLab\GitLabHooks;
 use App\Support\Integrations\GitLab\GitLabRepositories;
 use App\Support\Integrations\IntegrationFailed;
+use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Projects\AppSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -164,6 +165,7 @@ class AppVersionController extends Controller
             'deploy_on_push' => ['sometimes', 'boolean'],
             'push_branch' => ['sometimes', 'string', 'max:200', 'regex:'.DeployOnPush::BRANCH_PATTERN],
             'push_only_newest' => ['sometimes', 'boolean'],
+            'redeploy_on_secret_change' => ['sometimes', 'boolean'],
         ], ['database.in' => 'That database isn’t on this machine.', 'push_branch.regex' => 'That isn’t a branch name.']);
 
         $repo = is_string($spec['repo'] ?? null) ? $spec['repo'] : null;
@@ -178,11 +180,19 @@ class AppVersionController extends Controller
             return response()->json(['message' => $problem, 'errors' => ['deploy_on_push' => [$problem]]], 422);
         }
 
+        if (($data['redeploy_on_secret_change'] ?? false) && SecretRotation::forApp($machine, $service, (array) ($spec['env'] ?? [])) === null) {
+            throw ValidationException::withMessages(['redeploy_on_secret_change' => 'None of this app’s settings point at a secret in OpenBao.']);
+        }
+
         $settings = $machine->app_settings ?? [];
         $before = $settings[$service] ?? [];
-        $settings[$service] = [...$before, ...array_intersect_key($data, array_flip(['snapshot_before', 'database', 'deploy_on_push', 'push_branch', 'push_only_newest']))];
+        $settings[$service] = [...$before, ...array_intersect_key($data, array_flip(['snapshot_before', 'database', 'deploy_on_push', 'push_branch', 'push_only_newest', 'redeploy_on_secret_change']))];
         if ($data['deploy_on_push'] ?? false) {
             $settings[$service]['push_user_id'] = $request->user()->id;
+        }
+        // Who a deploy after a secret changes runs as.
+        if ($data['redeploy_on_secret_change'] ?? false) {
+            $settings[$service]['secret_user_id'] = $request->user()->id;
         }
         $machine->forceFill(['app_settings' => $settings])->save();
 
@@ -190,7 +200,7 @@ class AppVersionController extends Controller
             $hooks->sync($workspace);
         }
 
-        $changed = array_diff_key(array_filter($settings[$service], fn ($value, $key) => ($before[$key] ?? null) !== $value, ARRAY_FILTER_USE_BOTH), ['push_user_id' => true]);
+        $changed = array_diff_key(array_filter($settings[$service], fn ($value, $key) => ($before[$key] ?? null) !== $value, ARRAY_FILTER_USE_BOTH), ['push_user_id' => true, 'secret_user_id' => true]);
         if ($changed !== []) {
             Activity::record($workspace, 'app.settings', $service, $machine, meta: $changed);
         } else {

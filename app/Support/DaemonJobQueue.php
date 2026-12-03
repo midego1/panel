@@ -400,7 +400,7 @@ class DaemonJobQueue
         }
     }
 
-    public function retry(DaemonJob $job, User $user): DaemonJob
+    public function retry(DaemonJob $job, User $user, ?string $trigger = null): DaemonJob
     {
         $command = $job->command ?? throw new RuntimeException('This deploy can’t be retried.');
         if (($reason = self::needsPlan($job->machine, $job->kind, (array) ($command['job'] ?? []))) !== null
@@ -425,10 +425,11 @@ class DaemonJobQueue
             'state' => 'queued',
             'log' => [],
             'mcp_call_id' => self::callId(),
+            'trigger' => $trigger,
         ]);
 
         $this->send($job->machine, $record, $command);
-        $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, ['retry' => true]);
+        $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, ['retry' => true, ...($trigger === null ? [] : ['trigger' => $trigger])]);
 
         return $record;
     }

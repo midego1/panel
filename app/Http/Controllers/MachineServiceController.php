@@ -34,6 +34,7 @@ use App\Support\Deploys\SiteSwitches;
 use App\Support\Files\FileJobs;
 use App\Support\Integrations\Cloudflare\CloudflareDns;
 use App\Support\Integrations\DockerHub\DockerHubApps;
+use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Integrations\Sentry\SentryReleases;
 use App\Support\Logs\LogStore;
 use App\Support\Machines\MachinePolicies;
@@ -156,6 +157,7 @@ class MachineServiceController extends Controller
                 'site' => SiteSwitches::props($machine, (string) $deploy->service, (array) ($deploy->command['job']['domains'] ?? [])),
                 'traffic' => SiteTraffic::state($machine, (string) $deploy->service, (array) ($deploy->command['job']['domains'] ?? [])),
                 'limits' => AppVersionController::limitsProps($machine, $deploy),
+                'secrets' => SecretRotation::forApp($machine, (string) $deploy->service, (array) ($deploy->command['job']['env'] ?? [])),
                 'versions' => array_map(fn (array $v) => [
                     'id' => $v['job']->id,
                     'commit' => $v['commit'],
