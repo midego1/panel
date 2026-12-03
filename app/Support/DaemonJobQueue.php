@@ -24,6 +24,7 @@ use App\Support\Deploys\HostControl;
 use App\Support\Deploys\SettingNames;
 use App\Support\GitHub\GitHubApp;
 use App\Support\Integrations\GitLab\GitLabRepositories;
+use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Integrations\Sentry\SentryReleases;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -540,6 +541,41 @@ class DaemonJobQueue
         return $command;
     }
 
+    /**
+     * A deploy's settings that point at a secret in OpenBao (bao://…) leave
+     * its env and go as `secrets`: one single-use token per secret, asked
+     * for as the job is sent and never stored. The machine unwraps them, so
+     * the values never pass through here.
+     *
+     * @param  array<string, mixed>  $command
+     * @return array<string, mixed>
+     *
+     * @throws RuntimeException
+     */
+    private function withSecrets(Machine $machine, array $command): array
+    {
+        $env = (array) ($command['job']['env'] ?? []);
+        if (($command['job']['type'] ?? null) !== 'deploy' || SecretReferences::in($env) === []) {
+            return $command;
+        }
+        if (! self::canFetchSecrets($machine)) {
+            throw new RuntimeException('This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.');
+        }
+        ['env' => $env, 'secrets' => $secrets] = (new SecretReferences)->forDeploy($machine->workspace, $env);
+        $command['job']['env'] = $env;
+        $command['job']['secrets'] = $secrets;
+
+        return $command;
+    }
+
+    /** Whether the daemon fetches a deploy's secret settings from OpenBao itself. */
+    public static function canFetchSecrets(Machine $machine): bool
+    {
+        $since = config('daemon.secrets_since');
+
+        return is_string($since) && $since !== '' && self::atLeast($machine, $since);
+    }
+
     public static function canFetchPrivate(Machine $machine): bool
     {
         return self::atLeast($machine, (string) config('daemon.repo_token_since'));
@@ -775,6 +811,7 @@ class DaemonJobQueue
         }
 
         try {
+            $command = $this->withSecrets($machine, $command);
             $this->gateway->dispatch($machine, $record->id, $this->withRegistryLogins($machine, $this->withRepoToken($machine, self::withMaps($command))));
         } catch (RuntimeException $e) {
             $record->forceFill([
