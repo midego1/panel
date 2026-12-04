@@ -10,6 +10,7 @@ use App\Models\BackupDestination;
 use App\Models\DaemonJob;
 use App\Models\LogEntry;
 use App\Models\Machine;
+use App\Models\McpToken;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Logs\LogIngest;
@@ -145,8 +146,23 @@ test('update_backup_settings sets how many backups the machine keeps, once its d
         ->and($result['data']['changed'])->toBeTrue()
         ->and($result['data']['machine'])->toMatchArray(['schedule' => 'daily', 'keep' => 14, 'canChooseKeep' => true])
         ->and($machine->fresh()->backup_keep)->toBe(14)
-        ->and(Activity::query()->where('action', 'backups.schedule')->sole()->meta)->toMatchArray(['keep' => 14, 'via' => 'mcp'])
-        ->and(mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 14])['data']['changed'])->toBeFalse();
+        ->and(Activity::query()->where('action', 'backups.schedule')->sole()->meta)->toMatchArray(['keep' => 14, 'keptBefore' => 7, 'via' => 'mcp'])
+        ->and(mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 14])['data']['changed'])->toBeFalse()
+        ->and(mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 1])['text'])->toContain('Invalid arguments');
+
+    [, $apiKey] = McpToken::issueKey($workspace, $workspace->owner, 'CI', Scopes::ALL, McpToken::API);
+    $this->withToken($apiKey)->patchJson("/api/v1/machines/{$machine->id}/backup-settings", ['keep' => 30])
+        ->assertOk()
+        ->assertJsonPath('data.machine.keep', 30)
+        ->assertJsonPath('data.changed', true);
+    expect($machine->fresh()->backup_keep)->toBe(30);
+
+    $viewer = User::factory()->create();
+    $workspace->members()->attach($viewer, ['role' => 'viewer']);
+    [, $viewerKey] = McpToken::issueKey($workspace, $viewer, 'viewer', Scopes::ALL, McpToken::API);
+    $this->withToken($viewerKey)->patchJson("/api/v1/machines/{$machine->id}/backup-settings", ['keep' => 3])->assertForbidden();
+    expect(mcpCall($workspace, backupLogViewer($workspace), 'update_backup_settings', ['machine' => 'game-box', 'keep' => 3])['error'])->toBeTrue()
+        ->and($machine->fresh()->backup_keep)->toBe(30);
 });
 
 test('list_backup_destinations shows where backups go, never the keys', function () {

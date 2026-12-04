@@ -19,6 +19,8 @@ class BackupRunner
     /** What a machine keeps of each service when nobody chose, and what daemons that can't be told keep. */
     public const int KEPT_ON_MACHINE = 7;
 
+    public const int FEWEST_KEPT = 2;
+
     public const int MOST_KEPT = 90;
 
     public const int PRE_DEPLOYS_KEPT = 3;
@@ -29,8 +31,37 @@ class BackupRunner
     public static function keeps(Machine $machine): int
     {
         return DaemonJobQueue::canChooseBackupKeep($machine)
-            ? max(1, min(self::MOST_KEPT, (int) ($machine->backup_keep ?? self::KEPT_ON_MACHINE)))
+            ? max(self::FEWEST_KEPT, min(self::MOST_KEPT, (int) ($machine->backup_keep ?? self::KEPT_ON_MACHINE)))
             : self::KEPT_ON_MACHINE;
+    }
+
+    /**
+     * How many of the newest backups of a service can be restored. A daemon
+     * that always keeps 7 takes its pre-restore snapshot before it reads the
+     * backup, and that snapshot prunes the oldest one kept: restoring it
+     * would delete it first. A daemon that can be told how many to keep
+     * leaves the backup being restored alone.
+     */
+    public static function restorable(Machine $machine): int
+    {
+        return DaemonJobQueue::canChooseBackupKeep($machine) ? self::keeps($machine) : self::KEPT_ON_MACHINE - 1;
+    }
+
+    /**
+     * Whether the backup can't be restored because it's no longer on the
+     * machine, or is the oldest one there: the reason, or null.
+     *
+     * @param  list<int>  $kept  the service's backups on the machine, newest first
+     */
+    private static function notRestorable(Backup $backup, array $kept): ?string
+    {
+        $restorable = $backup->trigger === 'pre-deploy' ? $kept : array_slice($kept, 0, self::restorable($backup->machine));
+
+        return match (true) {
+            in_array($backup->id, $restorable, true) => null,
+            in_array($backup->id, $kept, true) => "It’s the oldest backup {$backup->machine->name} keeps of this service, and the snapshot taken just before a restore would remove it first. Restore a newer one.",
+            default => self::notKept($backup),
+        };
     }
 
     /**
@@ -153,8 +184,8 @@ class BackupRunner
             $backup->state !== 'succeeded' || $backup->snapshot === null => 'Only a backup that finished can be restored.',
             DaemonJob::query()->where('machine_id', $backup->machine_id)->where('kind', 'restore')->where('service', $backup->service)
                 ->whereIn('state', ['queued', 'running'])->exists() => "{$backup->service_name} is being restored now. Wait for it to finish.",
-            ! in_array($backup->id, self::keptOnMachine($backup->machine_id, $backup->service, $backup->trigger === 'pre-deploy', self::keeps($machine)), true) => self::notKept($backup),
-            default => $this->queue->unavailable($machine),
+            default => self::notRestorable($backup, self::keptOnMachine($backup->machine_id, $backup->service, $backup->trigger === 'pre-deploy', self::keeps($machine)))
+                ?? $this->queue->unavailable($machine),
         };
     }
 
@@ -181,7 +212,7 @@ class BackupRunner
 
             $reasons[$backup->id] = match (true) {
                 in_array($key, $busy, true) => "{$backup->service_name} is being restored now. Wait for it to finish.",
-                ! in_array($backup->id, $kept[$group], true) => self::notKept($backup),
+                ($notKept = self::notRestorable($backup, $kept[$group])) !== null => $notKept,
                 $offline[$backup->machine_id] !== false => $offline[$backup->machine_id],
                 default => null,
             };

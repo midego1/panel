@@ -262,7 +262,7 @@ class BackupController extends Controller
         $data = $request->validate([
             'destination_id' => ['nullable', 'integer', Rule::exists('backup_destinations', 'id')->where('workspace_id', $workspace->id)],
             'schedule' => ['required', Rule::in(self::SCHEDULES)],
-            'keep' => ['sometimes', 'integer', 'between:1,'.BackupRunner::MOST_KEPT],
+            'keep' => ['sometimes', 'integer', 'between:'.BackupRunner::FEWEST_KEPT.','.BackupRunner::MOST_KEPT],
         ]);
 
         $destination = isset($data['destination_id']) ? BackupDestination::query()->whereKey($data['destination_id'])->first() : null;
@@ -272,24 +272,53 @@ class BackupController extends Controller
         if ($destination === null && $data['schedule'] !== 'off') {
             throw ValidationException::withMessages(['schedule' => 'Choose where its backups go first.']);
         }
-        $keep = isset($data['keep']) ? (int) $data['keep'] : $machine->backup_keep;
-        if ($keep !== $machine->backup_keep && ! DaemonJobQueue::canChooseBackupKeep($machine)) {
+        $keep = self::keepAsked($machine, $data['keep'] ?? null);
+        if ($keep === false) {
             throw ValidationException::withMessages(['keep' => self::cannotChooseKeep($machine)]);
         }
+        $keptBefore = BackupRunner::keeps($machine);
 
         $machine->forceFill([
             'backup_destination_id' => $destination?->id,
             'backup_schedule' => $data['schedule'],
-            'backup_keep' => $keep,
+            'backup_keep' => $keep ?? $machine->backup_keep,
         ]);
         if ($machine->isDirty(['backup_destination_id', 'backup_schedule', 'backup_keep'])) {
-            Activity::record($workspace, 'backups.schedule', $machine->name, $machine, meta: ['schedule' => $data['schedule'], 'destination' => $destination?->name, 'keep' => $keep]);
+            Activity::record($workspace, 'backups.schedule', $machine->name, $machine, meta: [
+                'schedule' => $data['schedule'],
+                'destination' => $destination?->name,
+                ...self::keepChange($keptBefore, $keep),
+            ]);
         } else {
             AuditContext::nothingChanged();
         }
         $machine->save();
 
         return back();
+    }
+
+    /**
+     * The number of backups to keep that was asked for: null when it's the
+     * number in force already (or none was asked), false when the machine's
+     * daemon can't keep another.
+     */
+    public static function keepAsked(Machine $machine, mixed $asked): int|false|null
+    {
+        if ($asked === null || (int) $asked === BackupRunner::keeps($machine)) {
+            return null;
+        }
+
+        return DaemonJobQueue::canChooseBackupKeep($machine) ? (int) $asked : false;
+    }
+
+    /**
+     * For the activity: how many are kept now and before, when that changed.
+     *
+     * @return array{keep?: int, keptBefore?: int}
+     */
+    public static function keepChange(int $before, ?int $keep): array
+    {
+        return $keep === null ? [] : ['keep' => $keep, 'keptBefore' => $before];
     }
 
     public static function cannotChooseKeep(Machine $machine): string

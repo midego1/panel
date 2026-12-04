@@ -133,9 +133,7 @@ function keepOptions(machine: BackupMachine): number[] {
 }
 
 function keepLabel(count: number): string {
-    return count === 1
-        ? trans('The last one')
-        : trans('The last :count', { count: String(count) });
+    return trans('The last :count', { count: String(count) });
 }
 
 type Badge = { tone: TintTone; icon: Component; label: string; spin?: boolean };
@@ -452,6 +450,15 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                                 {{ $t('Kept on the machine') }}
                             </DropdownMenuLabel>
                             <template v-if="machine.canChooseKeep">
+                                <p
+                                    class="max-w-52 px-2 pb-1 text-[12px]/4 text-fg-tertiary"
+                                >
+                                    {{
+                                        $t(
+                                            'A lower number removes the oldest at the next backup.',
+                                        )
+                                    }}
+                                </p>
                                 <DropdownMenuItem
                                     v-for="count in keepOptions(machine)"
                                     :key="count"
