@@ -125,6 +125,7 @@ Providers that ServerOS sends things to implement `Incidents\DeliversEvents`; on
 - **Token expiry.** For a token, `meta.expires` is when it runs out as the last check saw it, shown as "Token runs out" or, once past, "Token ran out". Nothing renews it yet; step 3 will sign in again or renew.
 - **What's kept.** The address, role ID, AppRole path, secret ID or token, mount and namespace are the account's encrypted credentials. Accounts connected before the AppRole path field had no `auth_mount`, so their fingerprint never matched the same account connected again; a migration gives them `approle` and the matching fingerprint (one that would clash with a duplicate already connected is left as it is). `meta` has the version, cluster name, how it signs in (and the AppRole path), the mount, the policy names and when a token runs out, never a token.
 - **Permission.** Connecting, checking and disconnecting need `manageSettings`, not `manageMachines`: the account can read the workspace's secrets.
+- **The catalog's OpenBao** runs on raft storage, since OpenBao 2.7.0 removed `file`. [openbao-storage.md](openbao-storage.md) has how to move an app deployed before that, and why not to take the image update the panel offers it until then.
 
 ## Adding a provider
 
