@@ -46,6 +46,8 @@ export type BackupMachine = {
     connection: string;
     destinationId: number | null;
     schedule: Schedule;
+    keep: number;
+    canChooseKeep: boolean;
     lastBackup: string | null;
     services: number;
     serviceList: BackupService[];

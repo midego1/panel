@@ -11,6 +11,7 @@ use App\Mcp\ToolError;
 use App\Models\BackupDestination;
 use App\Support\Audit\AuditContext;
 use App\Support\Backups\BackupRunner;
+use App\Support\DaemonJobQueue;
 use Illuminate\Validation\Rule;
 
 final class UpdateBackupSettings extends Tool
@@ -26,7 +27,7 @@ final class UpdateBackupSettings extends Tool
 
     public function title(): string
     {
-        return 'Change a machine’s backup schedule or destination';
+        return 'Change a machine’s backup schedule, destination or how many it keeps';
     }
 
     public function description(): string
@@ -34,7 +35,8 @@ final class UpdateBackupSettings extends Tool
         return 'Sets where a machine’s backups go and how often they run, as the Backups page’s Machines tab does. '
             .'destination: a backup destination’s id or name (list_backup_destinations shows them), or "'.self::NONE.'" to stop sending backups anywhere (which also turns the schedule off). A machine can’t keep its own backups. '
             .'schedule: off, daily or weekly; scheduled backups run once a day or week, at the first hourly check after they’re due. A schedule other than off needs a destination. '
-            .'Give either or both; what you leave out stays as it is, except that picking a destination for a machine that had none turns on daily backups unless you pass a schedule, as the page does. '
+            .'keep: how many backups of each service the machine keeps to restore from (1 to '.BackupRunner::MOST_KEPT.', '.BackupRunner::KEPT_ON_MACHINE.' unless changed); older ones are removed from the machine at its next backup. Only a daemon that supports it can keep a number other than '.BackupRunner::KEPT_ON_MACHINE.' (canChooseKeep says). '
+            .'Give any of them; what you leave out stays as it is, except that picking a destination for a machine that had none turns on daily backups unless you pass a schedule, as the page does. '
             .'Returns the machine’s backup settings afterwards, whether anything changed, and whether it can back up now (a destination still being set up can’t take backups yet). run_backup backs it up straight away.';
     }
 
@@ -44,6 +46,7 @@ final class UpdateBackupSettings extends Tool
             'machine' => Schema::machine('The machine whose backups to set: its id or name.'),
             'destination' => Schema::string('The backup destination: its id or name, or "'.self::NONE.'" for none.', maxLength: 120),
             'schedule' => Schema::string('How often to back up on their own: off, daily or weekly.', BackupController::SCHEDULES),
+            'keep' => Schema::integer('How many backups of each service the machine keeps to restore from.', 1, BackupRunner::MOST_KEPT),
         ], ['machine']);
     }
 
@@ -63,9 +66,10 @@ final class UpdateBackupSettings extends Tool
             'machine' => ['required', 'max:120', BackupView::reference()],
             'destination' => ['nullable', 'max:120', BackupView::reference()],
             'schedule' => ['nullable', 'string', Rule::in(BackupController::SCHEDULES)],
+            'keep' => ['nullable', 'integer', 'between:1,'.BackupRunner::MOST_KEPT],
         ]);
-        if (! isset($data['destination']) && ! isset($data['schedule'])) {
-            throw new ToolError('Say what to change: a destination, a schedule, or both.');
+        if (! isset($data['destination']) && ! isset($data['schedule']) && ! isset($data['keep'])) {
+            throw new ToolError('Say what to change: a destination, a schedule, how many to keep, or more than one.');
         }
 
         $machine = $context->machine($data['machine']);
@@ -90,14 +94,19 @@ final class UpdateBackupSettings extends Tool
         if ($destination === null && $schedule !== 'off') {
             throw new ToolError('Choose where its backups go first.');
         }
+        $keep = isset($data['keep']) ? (int) $data['keep'] : $machine->backup_keep;
+        if ($keep !== $machine->backup_keep && ! DaemonJobQueue::canChooseBackupKeep($machine)) {
+            throw new ToolError(BackupController::cannotChooseKeep($machine));
+        }
 
         $machine->forceFill([
             'backup_destination_id' => $destination?->id,
             'backup_schedule' => $schedule,
+            'backup_keep' => $keep,
         ]);
-        $changed = $machine->isDirty(['backup_destination_id', 'backup_schedule']);
+        $changed = $machine->isDirty(['backup_destination_id', 'backup_schedule', 'backup_keep']);
         if ($changed) {
-            $context->record('backups.schedule', $machine->name, $machine, ['schedule' => $schedule, 'destination' => $destination?->name]);
+            $context->record('backups.schedule', $machine->name, $machine, ['schedule' => $schedule, 'destination' => $destination?->name, 'keep' => $keep]);
         } else {
             AuditContext::nothingChanged();
         }
