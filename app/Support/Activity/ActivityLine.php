@@ -5,6 +5,7 @@ namespace App\Support\Activity;
 use App\Models\Activity;
 use App\Support\Audit\AuditContext;
 use App\Support\Monitors\MonitorAlerts;
+use Closure;
 use Illuminate\Support\Carbon;
 
 final class ActivityLine
@@ -175,11 +176,11 @@ final class ActivityLine
                 ? $set('undid the restore of', null, 'warn')
                 : $set('restored', isset($meta['from']) ? $t('from the backup of :name', ['name' => $meta['from']]) : null, 'warn'),
             'backup.restore_failed' => $set('couldn’t be restored', null, 'bad'),
-            'backups.schedule' => $set('set backups for', match ($meta['schedule'] ?? null) {
+            'backups.schedule' => $set('set backups for', self::keeping($t, $meta, match ($meta['schedule'] ?? null) {
                 'off' => 'to manual only',
                 null => null,
                 default => $t(isset($meta['destination']) ? 'to :schedule to :destination' : 'to :schedule', ['schedule' => $t($meta['schedule']), 'destination' => $meta['destination'] ?? '']),
-            }),
+            })),
             'backup_destination.add' => $set('added the backup destination'),
             'backup_destination.remove' => $set('removed the backup destination', null, 'bad'),
             'status_page.publish' => $set('published the status page'),
@@ -574,6 +575,23 @@ final class ActivityLine
             $n >= 1_000_000 => rtrim(rtrim(number_format($n / 1_000_000, 1), '0'), '.').'M',
             default => number_format($n),
         };
+    }
+
+    /**
+     * A backup schedule's change, with how many the machine now keeps when
+     * that changed too.
+     *
+     * @param  Closure(string, array<string, mixed>=): string  $t
+     * @param  array<string, mixed>  $meta
+     */
+    private static function keeping(Closure $t, array $meta, ?string $change): ?string
+    {
+        if (! is_numeric($meta['keep'] ?? null)) {
+            return $change;
+        }
+        $keeping = $t('keeping the last :count', ['count' => (string) (int) $meta['keep']]);
+
+        return $change === null ? $keeping : $t($change).', '.$keeping;
     }
 
     /** @param  array<string, mixed>  $meta */
