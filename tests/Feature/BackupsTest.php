@@ -500,6 +500,60 @@ test('only the backups still kept on the machine can be restored', function () {
     $this->actingAs($workspace->owner)->postJson($base."/backups/{$failed->id}/restore", ['confirm' => 'serveros-mc-mc-1'])->assertStatus(409);
 });
 
+test('a machine keeps 7 backups of each service while its daemon can’t be told otherwise', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => '0.1.1-pre.53'])->save();
+
+    expect($machine->fresh()->backup_keep)->toBe(7);
+    $this->actingAs($workspace->owner)->get($base.'/backups')
+        ->assertInertia(fn (Assert $page) => $page->where('machines.0.keep', 7)->where('machines.0.canChooseKeep', false)->etc());
+
+    $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'daily', 'keep' => 14])
+        ->assertSessionHasErrors(['keep' => 'game-box keeps the last 7 backups of each service. Update its daemon to choose a different number.']);
+    $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'daily', 'keep' => 7])
+        ->assertSessionHasNoErrors();
+    expect($machine->fresh()->backup_keep)->toBe(7);
+
+    $this->actingAs($workspace->owner)->postJson($base."/machines/{$machine->id}/backups/run")->assertAccepted();
+    expect(commandsSent()[0]['command']['job'])->not->toHaveKey('keep');
+});
+
+test('a daemon that can keeps the number chosen, which decides what can still be restored', function () {
+    config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => '0.1.1-pre.60'])->save();
+
+    foreach ([0, 91, 'all'] as $wrong) {
+        $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'daily', 'keep' => $wrong])
+            ->assertSessionHasErrors('keep');
+    }
+    $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'daily', 'keep' => 3])
+        ->assertSessionHasNoErrors();
+    expect($machine->fresh()->backup_keep)->toBe(3)
+        ->and(Activity::query()->where('action', 'backups.schedule')->latest('id')->first()->meta)->toMatchArray(['schedule' => 'daily', 'keep' => 3]);
+
+    $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'weekly'])
+        ->assertSessionHasNoErrors();
+    expect($machine->fresh()->only(['backup_schedule', 'backup_keep']))->toBe(['backup_schedule' => 'weekly', 'backup_keep' => 3]);
+
+    $this->actingAs($workspace->owner)->postJson($base."/machines/{$machine->id}/backups/run")->assertAccepted();
+    expect(commandsSent()[0]['command']['job'])->toMatchArray(['type' => 'backup_to', 'service' => 'docker:mc', 'keep' => 3]);
+
+    Backup::query()->delete();
+    $old = finishedBackup($machine, 'old');
+    $kept = array_map(fn (int $i) => finishedBackup($machine, "new-{$i}"), range(1, 3));
+
+    $this->actingAs($workspace->owner)->postJson($base."/backups/{$old->id}/restore", ['confirm' => 'serveros-mc-mc-1'])
+        ->assertStatus(409)->assertJsonPath('error', fn (string $e) => str_contains($e, 'which keeps the last 3 per service'));
+    $this->actingAs($workspace->owner)->postJson($base."/backups/{$kept[0]->id}/restore", ['confirm' => 'serveros-mc-mc-1'])->assertAccepted();
+    expect(collect(commandsSent())->last()['command']['job'])->toMatchArray(['type' => 'restore', 'snapshot' => 'new-1', 'keep' => 3]);
+
+    $this->actingAs($workspace->owner)->get($base.'/backups')
+        ->assertInertia(fn (Assert $page) => $page->where('machines.0.keep', 3)->where('machines.0.canChooseKeep', true)->etc());
+});
+
 test('a restore the machine can’t find says why, in the activity too', function () {
     [$workspace, $machine, $base] = backupWorkspace();
     $backup = finishedBackup($machine, 'gone');

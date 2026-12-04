@@ -16,11 +16,33 @@ class BackupRunner
 {
     private const int TIMEOUT_SECS = 6 * 3600;
 
+    /** What a machine keeps of each service when nobody chose, and what daemons that can't be told keep. */
     public const int KEPT_ON_MACHINE = 7;
+
+    public const int MOST_KEPT = 90;
 
     public const int PRE_DEPLOYS_KEPT = 3;
 
     public function __construct(private readonly DaemonJobQueue $queue) {}
+
+    /** How many backups of each service the machine keeps to restore from. */
+    public static function keeps(Machine $machine): int
+    {
+        return DaemonJobQueue::canChooseBackupKeep($machine)
+            ? max(1, min(self::MOST_KEPT, (int) ($machine->backup_keep ?? self::KEPT_ON_MACHINE)))
+            : self::KEPT_ON_MACHINE;
+    }
+
+    /**
+     * The number to keep, for the daemon's job: nothing for a daemon that
+     * always keeps 7 (it would ignore it anyway).
+     *
+     * @return array{keep?: int}
+     */
+    private static function keepFor(Machine $machine): array
+    {
+        return DaemonJobQueue::canChooseBackupKeep($machine) ? ['keep' => self::keeps($machine)] : [];
+    }
 
     public function unavailable(Machine $machine): ?string
     {
@@ -71,6 +93,7 @@ class BackupRunner
                     'service' => $service['key'],
                     'reason' => $trigger,
                     'prefix' => $prefix,
+                    ...self::keepFor($machine),
                     'destination' => $destination->forDaemon(),
                 ], $service['key'], self::TIMEOUT_SECS);
                 $backup->forceFill(['daemon_job_id' => $job->id])->save();
@@ -130,7 +153,7 @@ class BackupRunner
             $backup->state !== 'succeeded' || $backup->snapshot === null => 'Only a backup that finished can be restored.',
             DaemonJob::query()->where('machine_id', $backup->machine_id)->where('kind', 'restore')->where('service', $backup->service)
                 ->whereIn('state', ['queued', 'running'])->exists() => "{$backup->service_name} is being restored now. Wait for it to finish.",
-            ! in_array($backup->id, self::keptOnMachine($backup->machine_id, $backup->service, $backup->trigger === 'pre-deploy'), true) => self::notKept($backup),
+            ! in_array($backup->id, self::keptOnMachine($backup->machine_id, $backup->service, $backup->trigger === 'pre-deploy', self::keeps($machine)), true) => self::notKept($backup),
             default => $this->queue->unavailable($machine),
         };
     }
@@ -151,7 +174,7 @@ class BackupRunner
             }
             $key = $backup->machine_id.'|'.$backup->service;
             $group = $key.'|'.($backup->trigger === 'pre-deploy' ? 'deploy' : 'backup');
-            $kept[$group] ??= self::keptOnMachine($backup->machine_id, $backup->service, $backup->trigger === 'pre-deploy');
+            $kept[$group] ??= self::keptOnMachine($backup->machine_id, $backup->service, $backup->trigger === 'pre-deploy', self::keeps($backup->machine));
             $busy ??= DaemonJob::query()->where('kind', 'restore')->whereIn('state', ['queued', 'running'])
                 ->get(['machine_id', 'service'])->map(fn (DaemonJob $j) => $j->machine_id.'|'.$j->service)->all();
             $offline[$backup->machine_id] ??= $this->queue->unavailable($backup->machine) ?? false;
@@ -167,8 +190,13 @@ class BackupRunner
         return $reasons;
     }
 
-    /** @return list<int> */
-    public static function keptOnMachine(int $machineId, string $service, bool $preDeploy = false): array
+    /**
+     * The backups of a service the machine still has, newest first: the
+     * last $keep, or the last few deploys' snapshots.
+     *
+     * @return list<int>
+     */
+    public static function keptOnMachine(int $machineId, string $service, bool $preDeploy = false, int $keep = self::KEPT_ON_MACHINE): array
     {
         return array_values(Backup::query()
             ->where('machine_id', $machineId)
@@ -177,7 +205,7 @@ class BackupRunner
             ->whereNotNull('snapshot')
             ->when($preDeploy, fn ($q) => $q->where('trigger', 'pre-deploy'), fn ($q) => $q->where('trigger', '!=', 'pre-deploy'))
             ->latest('id')
-            ->limit($preDeploy ? self::PRE_DEPLOYS_KEPT : self::KEPT_ON_MACHINE)
+            ->limit($preDeploy ? self::PRE_DEPLOYS_KEPT : $keep)
             ->get(['id'])
             ->map(fn (Backup $backup) => $backup->id)
             ->all());
@@ -187,7 +215,7 @@ class BackupRunner
     {
         return $backup->trigger === 'pre-deploy'
             ? "It’s no longer kept on {$backup->machine->name}, which keeps the snapshots from the last ".self::PRE_DEPLOYS_KEPT.' deploys.'
-            : "It’s no longer kept on {$backup->machine->name}, which keeps the last ".self::KEPT_ON_MACHINE.' per service. Restoring from the destination isn’t supported yet.';
+            : "It’s no longer kept on {$backup->machine->name}, which keeps the last ".self::keeps($backup->machine).' per service. Restoring from the destination isn’t supported yet.';
     }
 
     public static function recordPreDeploy(DaemonJob $job): void
@@ -264,6 +292,7 @@ class BackupRunner
             'type' => 'restore',
             'service' => $service,
             'snapshot' => $backup->snapshot,
+            ...self::keepFor($backup->machine),
         ], $service, self::TIMEOUT_SECS);
 
         $backup->forceFill(['restore_job_id' => $job->id, 'restore_state' => 'queued', 'restore_error' => null, 'restored_at' => null])->save();

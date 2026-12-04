@@ -11,6 +11,7 @@ use App\Models\Workspace;
 use App\Support\Audit\AuditContext;
 use App\Support\Audit\Audited;
 use App\Support\Backups\BackupRunner;
+use App\Support\DaemonJobQueue;
 use App\Support\Deploys\ServiceLabels;
 use App\Support\Integrations\Storage\BackupStorage;
 use Illuminate\Http\JsonResponse;
@@ -53,6 +54,8 @@ class BackupController extends Controller
                 'connection' => MachineResource::connection($machine),
                 'destinationId' => $machine->backup_destination_id,
                 'schedule' => $machine->backup_schedule,
+                'keep' => BackupRunner::keeps($machine),
+                'canChooseKeep' => DaemonJobQueue::canChooseBackupKeep($machine),
                 'lastBackup' => $machine->last_backup_at?->toIso8601String(),
                 'services' => count($machine->backupableServices()),
                 'serviceList' => array_map(function (array $service) use ($machine, $latest, $cannot) {
@@ -259,6 +262,7 @@ class BackupController extends Controller
         $data = $request->validate([
             'destination_id' => ['nullable', 'integer', Rule::exists('backup_destinations', 'id')->where('workspace_id', $workspace->id)],
             'schedule' => ['required', Rule::in(self::SCHEDULES)],
+            'keep' => ['sometimes', 'integer', 'between:1,'.BackupRunner::MOST_KEPT],
         ]);
 
         $destination = isset($data['destination_id']) ? BackupDestination::query()->whereKey($data['destination_id'])->first() : null;
@@ -268,19 +272,29 @@ class BackupController extends Controller
         if ($destination === null && $data['schedule'] !== 'off') {
             throw ValidationException::withMessages(['schedule' => 'Choose where its backups go first.']);
         }
+        $keep = isset($data['keep']) ? (int) $data['keep'] : $machine->backup_keep;
+        if ($keep !== $machine->backup_keep && ! DaemonJobQueue::canChooseBackupKeep($machine)) {
+            throw ValidationException::withMessages(['keep' => self::cannotChooseKeep($machine)]);
+        }
 
         $machine->forceFill([
             'backup_destination_id' => $destination?->id,
             'backup_schedule' => $data['schedule'],
+            'backup_keep' => $keep,
         ]);
-        if ($machine->isDirty(['backup_destination_id', 'backup_schedule'])) {
-            Activity::record($workspace, 'backups.schedule', $machine->name, $machine, meta: ['schedule' => $data['schedule'], 'destination' => $destination?->name]);
+        if ($machine->isDirty(['backup_destination_id', 'backup_schedule', 'backup_keep'])) {
+            Activity::record($workspace, 'backups.schedule', $machine->name, $machine, meta: ['schedule' => $data['schedule'], 'destination' => $destination?->name, 'keep' => $keep]);
         } else {
             AuditContext::nothingChanged();
         }
         $machine->save();
 
         return back();
+    }
+
+    public static function cannotChooseKeep(Machine $machine): string
+    {
+        return "{$machine->name} keeps the last ".BackupRunner::KEPT_ON_MACHINE.' backups of each service. Update its daemon to choose a different number.';
     }
 
     #[Audited]

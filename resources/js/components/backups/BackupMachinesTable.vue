@@ -67,7 +67,11 @@ const selected = defineModel<number[]>('selected', { required: true });
 const emit = defineEmits<{
     save: [
         machine: BackupMachine,
-        change: { destinationId?: number | null; schedule?: Schedule },
+        change: {
+            destinationId?: number | null;
+            schedule?: Schedule;
+            keep?: number;
+        },
     ];
     run: [machine: BackupMachine];
     restore: [machine: BackupMachine, service: BackupService];
@@ -120,6 +124,18 @@ const schedules = computed<{ value: Schedule; label: string }[]>(() => [
 
 function scheduleLabel(schedule: Schedule): string {
     return schedules.value.find((s) => s.value === schedule)?.label ?? '';
+}
+
+const keepChoices = [3, 7, 14, 30, 60, 90];
+
+function keepOptions(machine: BackupMachine): number[] {
+    return [...new Set([...keepChoices, machine.keep])].sort((a, b) => a - b);
+}
+
+function keepLabel(count: number): string {
+    return count === 1
+        ? trans('The last one')
+        : trans('The last :count', { count: String(count) });
 }
 
 type Badge = { tone: TintTone; icon: Component; label: string; spin?: boolean };
@@ -430,6 +446,35 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                                     v-if="machine.schedule === option.value"
                                     class="size-4"
                                 />
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuLabel>
+                                {{ $t('Kept on the machine') }}
+                            </DropdownMenuLabel>
+                            <template v-if="machine.canChooseKeep">
+                                <DropdownMenuItem
+                                    v-for="count in keepOptions(machine)"
+                                    :key="count"
+                                    @select="
+                                        emit('save', machine, { keep: count })
+                                    "
+                                >
+                                    <span class="flex-1">{{
+                                        keepLabel(count)
+                                    }}</span>
+                                    <Check
+                                        v-if="machine.keep === count"
+                                        class="size-4"
+                                    />
+                                </DropdownMenuItem>
+                            </template>
+                            <DropdownMenuItem v-else disabled>
+                                <span class="flex-1">{{
+                                    keepLabel(machine.keep)
+                                }}</span>
+                                <span class="text-fg-faint">{{
+                                    $t('Update the daemon to change')
+                                }}</span>
                             </DropdownMenuItem>
                         </DropdownMenuContent>
                     </DropdownMenu>

@@ -130,6 +130,25 @@ test('tools are listed by what the connection and role allow', function () {
         ->and(collect(mcpRequest($workspace, backupLogViewer($workspace), 'tools/list')->json('result.tools'))->pluck('name')->all())->toEqualCanonicalizing($reading);
 });
 
+test('update_backup_settings sets how many backups the machine keeps, once its daemon can', function () {
+    [$workspace, $machine, $key] = backupLogSetup();
+    $machine->forceFill(['backup_destination_id' => backupLogS3($workspace)->id, 'backup_schedule' => 'daily', 'daemon_version' => '0.1.1-pre.53'])->save();
+
+    expect(mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 14])['text'])->toContain('game-box keeps the last 7 backups of each service. Update its daemon')
+        ->and($machine->fresh()->backup_keep)->toBe(7);
+
+    config()->set('daemon.backup_keep_since', '0.1.1-pre.53');
+    expect(mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 91])['text'])->toContain('Invalid arguments');
+
+    $result = mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 14]);
+    expect($result['error'])->toBeFalse()
+        ->and($result['data']['changed'])->toBeTrue()
+        ->and($result['data']['machine'])->toMatchArray(['schedule' => 'daily', 'keep' => 14, 'canChooseKeep' => true])
+        ->and($machine->fresh()->backup_keep)->toBe(14)
+        ->and(Activity::query()->where('action', 'backups.schedule')->sole()->meta)->toMatchArray(['keep' => 14, 'via' => 'mcp'])
+        ->and(mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 14])['data']['changed'])->toBeFalse();
+});
+
 test('list_backup_destinations shows where backups go, never the keys', function () {
     [$workspace, $machine, $key] = backupLogSetup();
     $r2 = backupLogS3($workspace);
