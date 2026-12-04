@@ -16,7 +16,7 @@ return [
         'compose.yaml' => <<<'YAML'
 services:
   openbao:
-    image: openbao/openbao:latest
+    image: openbao/openbao:2.7
     restart: unless-stopped
     command: ["server", "-config=/etc/openbao/openbao.hcl"]
     cap_add: [IPC_LOCK]
@@ -29,8 +29,11 @@ volumes:
   data:
 YAML,
         'openbao.hcl' => <<<'HCL'
-storage "file" {
-  path = "/openbao/file"
+# Integrated storage (raft) with one node. The data volume is mounted at
+# /openbao/file, the folder the image lets OpenBao write to.
+storage "raft" {
+  path    = "/openbao/file/raft"
+  node_id = "openbao"
 }
 
 listener "tcp" {
@@ -41,6 +44,7 @@ listener "tcp" {
 ui            = true
 disable_mlock = true
 api_addr      = "http://127.0.0.1:8200"
+cluster_addr  = "http://127.0.0.1:8201"
 HCL,
     ],
 ];
