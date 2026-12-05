@@ -51,6 +51,8 @@ class BackupDestinations
         if (! preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?$/', $endpoint)) {
             throw ValidationException::withMessages(['endpoint' => 'Use the storage endpoint\'s host, like s3.eu-west-2.amazonaws.com.']);
         }
+        // The Host header never carries the default port, so the signature mustn't either.
+        $endpoint = (string) preg_replace('/:443$/', '', $endpoint);
 
         $settings = [
             'endpoint' => $endpoint,
