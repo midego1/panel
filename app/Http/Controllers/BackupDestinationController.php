@@ -11,7 +11,9 @@ use App\Support\Audit\Audited;
 use App\Support\Backups\BackupReceivers;
 use App\Support\Backups\S3Probe;
 use App\Support\DaemonJobQueue;
+use App\Support\Edition;
 use App\Support\Integrations\Storage\BackupStorage;
+use App\Support\Updates\PanelBackups;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -65,6 +67,10 @@ class BackupDestinationController extends Controller
         $before = $destination->name;
         if ($destination->type === 's3') {
             $data = $this->s3($request, $probe, $destination->settings);
+            // ServerOS's own backups go here: only the install's admin may point them elsewhere.
+            if ($data['settings'] != $destination->settings && PanelBackups::uses($destination) && ! Edition::installAdmin($request->user(), $workspace)) {
+                throw ValidationException::withMessages(['probe' => __('ServerOS’s own backups go to this destination, so only the install’s admin can change where it points. You can still rename it.')]);
+            }
             $destination->fill(['name' => $data['name'], 'settings' => $data['settings']])->save();
         } else {
             $destination->fill($request->validate(['name' => ['required', 'string', 'max:60']]))->save();
@@ -102,6 +108,9 @@ class BackupDestinationController extends Controller
     {
         abort_unless($destination->workspace_id === $workspace->id, 404);
         Gate::authorize('manageMachines', $workspace);
+        if (PanelBackups::uses($destination)) {
+            throw ValidationException::withMessages(['destination' => __('ServerOS’s own backups go to this destination. Choose another one for them in Settings › General first.')]);
+        }
 
         $destination->machines()->update(['backup_schedule' => 'off']);
         $receiver = $destination->type === 'machine' ? $destination->machine : null;
