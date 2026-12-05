@@ -3,6 +3,7 @@ import { trans } from 'laravel-vue-i18n';
 import { Link, router } from '@inertiajs/vue3';
 import { Check } from '@lucide/vue';
 import { computed } from 'vue';
+import type { BackupCheck } from '@/components/backups/backups';
 import BrandLogo from '@/components/dash/BrandLogo.vue';
 import DashTray from '@/components/dash/DashTray.vue';
 import GaugeDial from '@/components/dash/GaugeDial.vue';
@@ -63,6 +64,7 @@ export type BackupRun = {
     destination: string | null;
     trigger: string;
     error: string | null;
+    check: BackupCheck | null;
     createdAt: string | null;
     finishedAt: string | null;
 };

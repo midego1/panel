@@ -49,12 +49,21 @@ class BackupRunner
 
     /**
      * Whether the backup can't be restored because it's no longer on the
-     * machine, or is the oldest one there: the reason, or null.
+     * machine, or is the oldest one there: the reason, or null. What the
+     * machine listed counts for more than the number it keeps, except for
+     * a deploy's snapshots, which later deploys remove without a list.
      *
-     * @param  list<int>  $kept  the service's backups on the machine, newest first
+     * @param  list<int>  $kept  the service's backups on the machine by count, newest first
      */
     private static function notRestorable(Backup $backup, array $kept): ?string
     {
+        if ($backup->on_machine === false) {
+            return "{$backup->machine->name} no longer has it. Restoring from the destination isn’t supported yet.";
+        }
+        if ($backup->on_machine === true && $backup->trigger !== 'pre-deploy' && DaemonJobQueue::canVerifyBackups($backup->machine)) {
+            return null;
+        }
+
         $restorable = $backup->trigger === 'pre-deploy' ? $kept : array_slice($kept, 0, self::restorable($backup->machine));
 
         return match (true) {
@@ -163,9 +172,11 @@ class BackupRunner
             'location' => is_string($job->result['location'] ?? null) ? substr($job->result['location'], 0, 1000) : $backup->location,
             'error' => $state === 'failed' ? substr($error ?: 'The backup failed.', 0, 1000) : null,
             'finished_at' => in_array($state, ['succeeded', 'failed', 'skipped'], true) ? now() : null,
+            ...($state === 'succeeded' && DaemonJobQueue::canVerifyBackups($backup->machine) ? self::checked($job->result ?? []) : []),
         ])->save();
 
         if ($state === 'succeeded') {
+            self::noteOnMachine($backup->machine, $backup->service, $backup->service_name, $job->result ?? []);
             $backup->machine->forceFill(['last_backup_at' => now()])->save();
         }
         if ($newlyFailed) {
@@ -174,6 +185,72 @@ class BackupRunner
         if ($newlyFinished) {
             app(JobAlerts::class)->backupFinished($backup);
         }
+    }
+
+    /**
+     * What a daemon that checks its backups says about one.
+     *
+     * @param  array<string, mixed>  $result
+     * @return array<string, mixed>
+     */
+    private static function checked(array $result): array
+    {
+        $verify = is_array($result['verify'] ?? null) ? $result['verify'] : [];
+        $outcome = in_array($verify['outcome'] ?? null, Backup::CHECK_OUTCOMES, true) ? $verify['outcome'] : null;
+        $text = fn (mixed $value, int $most): ?string => is_string($value) && $value !== '' ? mb_substr($value, 0, $most) : null;
+
+        return [
+            'verify_outcome' => $outcome,
+            'verify_method' => $outcome === null ? null : $text($verify['method'] ?? null, 100),
+            'verify_message' => $outcome === null ? null : $text($verify['message'] ?? null, 2000),
+            'duration_ms' => is_int($result['duration_ms'] ?? null) && $result['duration_ms'] >= 0 ? $result['duration_ms'] : null,
+            'kept_last_good' => $text($result['kept_last_good'] ?? null, 80),
+            'kept_last_good_at_destination' => $text($result['kept_last_good_at_destination'] ?? null, 80),
+        ];
+    }
+
+    /**
+     * Marks which of a service's backups the machine still has, from the
+     * list a finished backup or restore sends. One that's gone never comes
+     * back. A result without a list (an older daemon) may have removed any
+     * of them, so what was listed before no longer counts.
+     *
+     * @param  array<string, mixed>  $result
+     */
+    private static function noteOnMachine(Machine $machine, string $service, string $name, array $result): void
+    {
+        $backups = Backup::query()
+            ->where('machine_id', $machine->id)
+            ->where('state', 'succeeded')
+            ->whereNotNull('snapshot')
+            // A recreated container has a new key, and the same snapshots.
+            ->where(fn ($q) => $q->where('service', $service)->when(str_starts_with($service, 'docker:'), fn ($q) => $q
+                ->orWhere(fn ($q) => $q->where('service', 'like', 'docker:%')->whereIn('service_name', [ltrim($name, '/'), '/'.ltrim($name, '/')]))));
+
+        $listed = DaemonJobQueue::canVerifyBackups($machine) && is_array($result['snapshots_on_machine'] ?? null)
+            ? array_map(fn (string $id) => mb_substr($id, 0, 80), array_values(array_filter($result['snapshots_on_machine'], 'is_string')))
+            : [];
+        if ($listed === []) {
+            $backups->where('on_machine', true)->update(['on_machine' => null]);
+
+            return;
+        }
+
+        [$there, $missing] = $backups->where(fn ($q) => $q->whereNull('on_machine')->orWhere('on_machine', true))
+            ->get(['id', 'snapshot'])
+            ->partition(fn (Backup $backup) => in_array($backup->snapshot, $listed, true));
+        // A snapshot newer than everything listed was taken after the list.
+        $newest = max(array_map(self::takenAt(...), $listed));
+        $gone = $missing->filter(fn (Backup $backup) => self::takenAt((string) $backup->snapshot) <= $newest);
+
+        Backup::query()->whereKey($there->modelKeys())->update(['on_machine' => true]);
+        Backup::query()->whereKey($gone->modelKeys())->update(['on_machine' => false]);
+    }
+
+    /** When a snapshot was taken, which its id starts with. */
+    private static function takenAt(string $snapshot): int
+    {
+        return (int) $snapshot;
     }
 
     public function cannotRestore(Backup $backup): ?string
@@ -234,6 +311,7 @@ class BackupRunner
             ->where('service', $service)
             ->where('state', 'succeeded')
             ->whereNotNull('snapshot')
+            ->where(fn ($q) => $q->whereNull('on_machine')->orWhere('on_machine', true))
             ->when($preDeploy, fn ($q) => $q->where('trigger', 'pre-deploy'), fn ($q) => $q->where('trigger', '!=', 'pre-deploy'))
             ->latest('id')
             ->limit($preDeploy ? self::PRE_DEPLOYS_KEPT : $keep)
@@ -358,14 +436,18 @@ class BackupRunner
             return;
         }
 
+        $service = is_string($job->service) ? $job->service : $backup->service;
         $safety = $job->result['pre_restore_snapshot'] ?? null;
         if ($state === 'succeeded' && is_string($safety) && $safety !== '') {
             $backup->machine->backups()->create([
-                'service' => is_string($job->service) ? $job->service : $backup->service,
+                'service' => $service,
                 'service_name' => $backup->service_name,
                 'trigger' => 'pre-restore',
                 'state' => 'succeeded',
             ])->forceFill(['snapshot' => mb_substr($safety, 0, 80), 'finished_at' => now()])->save();
+        }
+        if ($state === 'succeeded') {
+            self::noteOnMachine($backup->machine, $service, $backup->service_name, $job->result ?? []);
         }
         if ($state === 'failed') {
             Activity::system($backup->machine->workspace_id, 'backup.restore_failed', $backup->service_name, $backup->machine, ['error' => $backup->restore_error]);

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { trans } from 'laravel-vue-i18n';
 import { computed, ref } from 'vue';
+import { checkLabel } from '@/components/backups/backups';
 import DashButton from '@/components/dash/DashButton.vue';
 import DashTable from '@/components/dash/DashTable.vue';
 import DashTd from '@/components/dash/DashTd.vue';
@@ -185,6 +186,17 @@ async function runNow(): Promise<void> {
                             class="max-w-[320px] truncate text-[12px] text-fg-muted"
                             :title="backup.error"
                             >{{ backup.error }}</span
+                        >
+                        <span
+                            v-else-if="backup.check"
+                            class="text-[12px]"
+                            :class="
+                                backup.check.outcome === 'failed'
+                                    ? 'text-status-down'
+                                    : 'text-fg-muted'
+                            "
+                            :title="backup.check.message ?? undefined"
+                            >{{ checkLabel(backup.check) }}</span
                         >
                     </DashTd>
                 </DashTr>

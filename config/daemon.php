@@ -64,6 +64,12 @@ return [
     // (the backup_to job's keep), instead of always 7. Unset until a daemon
     // release carries it: machines keep 7 and the number can't be changed.
     'backup_keep_since' => env('DAEMON_BACKUP_KEEP_SINCE'),
+    // Checking each backup, timing it, and saying which snapshots the
+    // machine still has (verify, duration_ms and snapshots_on_machine in
+    // backup_to and restore results). Unset until a daemon release carries
+    // it: none of it is kept, and what can be restored is counted from the
+    // number kept.
+    'backup_verify_since' => env('DAEMON_BACKUP_VERIFY_SINCE'),
     'install_url' => env('DAEMON_INSTALL_URL', rtrim((string) env('APP_URL', ''), '/').'/install.sh'),
     'install_script' => null,
     'releases_url' => env('DAEMON_RELEASES_URL', 'https://releases.serveros.com'),

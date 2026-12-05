@@ -77,6 +77,12 @@ export type Destination = {
     madeBy?: { label: string; provider: string; href: string } | null;
 };
 
+export type BackupCheck = {
+    outcome: 'passed' | 'failed' | 'not_checked';
+    method: string | null;
+    message: string | null;
+};
+
 export type BackupRow = {
     id: number;
     machine: { id: number; name: string };
@@ -89,6 +95,9 @@ export type BackupRow = {
     bytes: number | null;
     location: string | null;
     error: string | null;
+    check: BackupCheck | null;
+    durationMs: number | null;
+    keptLastGood: { onMachine: boolean; atDestination: boolean } | null;
     restore: {
         state: 'queued' | 'running' | 'succeeded' | 'failed';
         error: string | null;
@@ -131,6 +140,17 @@ export type Restorable = {
     createdAt: string;
     undo: boolean;
 };
+
+export function checkLabel(check: BackupCheck): string {
+    switch (check.outcome) {
+        case 'passed':
+            return trans('Check passed');
+        case 'failed':
+            return trans('Check failed');
+        default:
+            return trans('Not checked');
+    }
+}
 
 export function size(value: number | null | undefined): string {
     if (value === null || value === undefined) return '–';

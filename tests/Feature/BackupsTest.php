@@ -1,11 +1,13 @@
 <?php
 
 use App\Actions\Machines\MoveMachines;
+use App\Mcp\Scopes;
 use App\Models\Activity;
 use App\Models\Backup;
 use App\Models\BackupDestination;
 use App\Models\DaemonJob;
 use App\Models\Machine;
+use App\Models\McpToken;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Activity\ActivityLine;
@@ -700,4 +702,167 @@ test('the Backups page sums up coverage, the last day and what each destination 
         ->etc());
 
     expect($idle->fresh()->backup_destination_id)->toBeNull();
+});
+
+/** @return array{0: Workspace, 1: Machine, 2: string} a machine whose daemon checks its backups */
+function checkingWorkspace(): array
+{
+    config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
+    config()->set('daemon.backup_verify_since', '0.1.1-pre.70');
+    [$workspace, $machine, $base] = backupWorkspace();
+    $machine->forceFill(['backup_destination_id' => s3Destination($workspace)->id, 'daemon_version' => '0.1.1-pre.70'])->save();
+
+    return [$workspace, $machine, $base];
+}
+
+/** @param  array<string, mixed>  $result */
+function backUpWith(Workspace $workspace, Machine $machine, array $result): Backup
+{
+    test()->actingAs($workspace->owner)->postJson($workspace->url()."/machines/{$machine->id}/backups/run")->assertAccepted();
+    $backup = Backup::query()->latest('id')->firstOrFail();
+    ingestJob($machine, DaemonJob::query()->findOrFail($backup->daemon_job_id), ['state' => 'succeeded', 'result' => $result]);
+
+    return $backup->refresh();
+}
+
+/** @return array<string, bool> whether each backup can be restored, by snapshot */
+function restorableBySnapshot(): array
+{
+    $backups = Backup::query()->with('machine')->orderBy('id')->get();
+    $cannot = app(BackupRunner::class)->cannotRestoreAll($backups);
+
+    return $backups->mapWithKeys(fn (Backup $b) => [(string) $b->snapshot => $cannot[$b->id] === null])->all();
+}
+
+test('a backup’s check, how long it took and the last good backup kept are shown in History, the API and to AI apps', function () {
+    [$workspace, $machine, $base] = checkingWorkspace();
+    $good = finishedBackup($machine, '1000-manual');
+
+    $backup = backUpWith($workspace, $machine, [
+        'snapshot' => '2000-manual', 'bytes' => 10, 'location' => 's3://worlds/x',
+        'verify' => ['outcome' => 'failed', 'method' => 'gzip -t', 'message' => 'files.tar.gz failed gzip -t: gzip exited 1'],
+        'duration_ms' => 65000, 'snapshots_on_machine' => ['1000-manual', '2000-manual'],
+        'kept_last_good' => '1000-manual', 'kept_last_good_at_destination' => '1000-manual',
+    ]);
+
+    expect($backup)->state->toBe('succeeded')->verify_outcome->toBe('failed')->duration_ms->toBe(65000)
+        ->kept_last_good->toBe('1000-manual')->kept_last_good_at_destination->toBe('1000-manual')->on_machine->toBeTrue()
+        ->and($good->fresh()->on_machine)->toBeTrue();
+
+    $check = ['outcome' => 'failed', 'method' => 'gzip -t', 'message' => 'files.tar.gz failed gzip -t: gzip exited 1'];
+    $this->actingAs($workspace->owner)->get($base.'/backups/history')
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('history.0.check', $check)
+            ->where('history.0.durationMs', 65000)
+            ->where('history.0.keptLastGood', ['onMachine' => true, 'atDestination' => true])
+            ->where('history.1.check', null)
+            ->where('history.1.durationMs', null)
+            ->where('history.1.keptLastGood', null)
+            ->etc());
+
+    $key = mcpKey($workspace);
+    expect(mcpCall($workspace, $key, 'list_backups')['data']['backups'][0])->toMatchArray([
+        'check' => $check, 'durationMs' => 65000, 'keptLastGood' => ['onMachine' => true, 'atDestination' => true],
+    ]);
+    [, $apiKey] = McpToken::issueKey($workspace, $workspace->owner, 'CI', Scopes::ALL, McpToken::API);
+    $this->withToken($apiKey)->getJson('/api/v1/backups')->assertOk()
+        ->assertJsonPath('data.backups.0.check.outcome', 'failed')
+        ->assertJsonPath('data.backups.0.durationMs', 65000);
+});
+
+test('what a checking daemon says is ignored until the version setting names it', function () {
+    [$workspace, $machine] = checkingWorkspace();
+    config()->set('daemon.backup_verify_since', null);
+    finishedBackup($machine, '1000-manual');
+
+    $backup = backUpWith($workspace, $machine, [
+        'snapshot' => '2000-manual', 'verify' => ['outcome' => 'passed', 'method' => 'gzip -t', 'message' => 'ok'],
+        'duration_ms' => 10, 'snapshots_on_machine' => ['2000-manual'], 'kept_last_good' => '1000-manual',
+    ]);
+
+    expect($backup)->verify_outcome->toBeNull()->duration_ms->toBeNull()->kept_last_good->toBeNull()->on_machine->toBeNull()
+        ->and(restorableBySnapshot())->toBe(['1000-manual' => true, '2000-manual' => true]);
+});
+
+test('what the machine lists decides what can be restored, whatever number it keeps', function () {
+    [$workspace, $machine, $base] = checkingWorkspace();
+    $machine->forceFill(['backup_keep' => 2])->save();
+    $pruned = finishedBackup($machine, '1000-manual');
+    finishedBackup($machine, '2000-manual');
+    finishedBackup($machine, '3000-manual');
+
+    // One beyond the number: the machine kept the last good one.
+    backUpWith($workspace, $machine, ['snapshot' => '4000-manual', 'snapshots_on_machine' => ['2000-manual', '3000-manual', '4000-manual']]);
+
+    $listed = ['1000-manual' => false, '2000-manual' => true, '3000-manual' => true, '4000-manual' => true];
+    expect(restorableBySnapshot())->toBe($listed);
+
+    // Keeping more brings nothing back.
+    $machine->forceFill(['backup_keep' => 30])->save();
+    expect(restorableBySnapshot())->toBe($listed);
+    $this->actingAs($workspace->owner)->postJson($base."/backups/{$pruned->id}/restore", ['confirm' => 'serveros-mc-mc-1'])
+        ->assertStatus(409)->assertJsonPath('error', 'game-box no longer has it. Restoring from the destination isn’t supported yet.');
+});
+
+test('a list says nothing about a snapshot taken after it', function () {
+    [$workspace, $machine] = checkingWorkspace();
+    finishedBackup($machine, '9000-prerestore', ['trigger' => 'pre-restore']);
+
+    backUpWith($workspace, $machine, ['snapshot' => '4000-manual', 'snapshots_on_machine' => ['4000-manual']]);
+
+    expect(Backup::query()->where('snapshot', '9000-prerestore')->sole()->on_machine)->toBeNull();
+});
+
+test('a restore’s list marks what’s left, under a recreated container’s earlier key too', function () {
+    [$workspace, $machine, $base] = checkingWorkspace();
+    $pruned = finishedBackup($machine, '1000-manual');
+    $restoring = finishedBackup($machine, '2000-manual');
+    Backup::query()->whereKey([$pruned->id, $restoring->id])->update(['service' => 'docker:gone']);
+    $other = finishedBackup($machine, '1500-manual', ['service' => 'docker:db', 'service_name' => 'db']);
+
+    $this->actingAs($workspace->owner)->postJson($base."/backups/{$restoring->id}/restore", ['confirm' => 'serveros-mc-mc-1'])->assertAccepted();
+    ingestJob($machine, DaemonJob::query()->findOrFail($restoring->fresh()->restore_job_id), ['state' => 'succeeded', 'result' => [
+        'restored' => '2000-manual', 'pre_restore_snapshot' => '3000-prerestore', 'snapshots_on_machine' => ['2000-manual', '3000-prerestore'],
+    ]]);
+
+    expect($pruned->fresh()->on_machine)->toBeFalse()
+        ->and($restoring->fresh()->on_machine)->toBeTrue()
+        ->and(Backup::query()->where('trigger', 'pre-restore')->sole()->on_machine)->toBeTrue()
+        ->and($other->fresh()->on_machine)->toBeNull();
+});
+
+test('a daemon that stops listing is counted by the number again, and what was gone stays gone', function () {
+    [$workspace, $machine] = checkingWorkspace();
+    $machine->forceFill(['backup_keep' => 2])->save();
+    foreach (['1000', '2000', '3000'] as $at) {
+        finishedBackup($machine, "{$at}-manual");
+    }
+    backUpWith($workspace, $machine, ['snapshot' => '4000-manual', 'snapshots_on_machine' => ['2000-manual', '3000-manual', '4000-manual']]);
+
+    // Back on an older daemon: today's count, the oldest of it held back.
+    $machine->forceFill(['daemon_version' => '0.1.1-pre.50'])->save();
+    expect(restorableBySnapshot())->toBe(['1000-manual' => false, '2000-manual' => true, '3000-manual' => true, '4000-manual' => true]);
+
+    backUpWith($workspace, $machine, ['snapshot' => '5000-manual']);
+    expect(Backup::query()->orderBy('id')->pluck('on_machine')->all())->toBe([false, null, null, null, null]);
+
+    // Updated again, before its next list: the number decides.
+    $machine->forceFill(['daemon_version' => '0.1.1-pre.70'])->save();
+    expect(restorableBySnapshot())->toBe(['1000-manual' => false, '2000-manual' => false, '3000-manual' => false, '4000-manual' => true, '5000-manual' => true]);
+});
+
+test('a deploy’s snapshot the machine listed still goes when later deploys push it out', function () {
+    [$workspace, $machine] = checkingWorkspace();
+    $first = finishedBackup($machine, '1000-predeploy', ['trigger' => 'pre-deploy']);
+    $removed = finishedBackup($machine, '500-predeploy', ['trigger' => 'pre-deploy']);
+    backUpWith($workspace, $machine, ['snapshot' => '2000-manual', 'snapshots_on_machine' => ['1000-predeploy', '2000-manual']]);
+
+    expect($removed->fresh()->on_machine)->toBeFalse()
+        ->and(BackupRunner::keptOnMachine($machine->id, 'docker:mc', true))->toBe([$first->id]);
+
+    foreach (['3000', '4000', '5000'] as $at) {
+        finishedBackup($machine, "{$at}-predeploy", ['trigger' => 'pre-deploy']);
+    }
+
+    expect(restorableBySnapshot()['1000-predeploy'])->toBeFalse();
 });
