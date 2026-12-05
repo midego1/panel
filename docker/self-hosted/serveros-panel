@@ -7,8 +7,9 @@
 #   serveros-panel status               what's running
 #   serveros-panel logs [service]       follow the logs (web, queue, scheduler, gateway, db, redis)
 #   serveros-panel upgrade [version]    back up, pull the new image and restart on it
-#   serveros-panel backup               the database, storage and .env, into backups/
-#   serveros-panel restore <backup>     put a backup back (replaces what's there now)
+#   serveros-panel backup               the database, storage and .env, into backups/ (and encrypted to a destination, if one is chosen)
+#   serveros-panel restore <backup>     put a backup back (replaces what's there now); a <when>.tar.enc from a destination is opened first
+#   serveros-panel decrypt <file>       open a <when>.tar.enc from a destination into backups/, with the recovery key
 #   serveros-panel gateway-certificate  renew the gateway's certificate if it runs out within 30 days
 #   serveros-panel nightly              both of those, as the install's cron runs it (03:17 every night unless changed in Settings › General)
 #   serveros-panel updater              run an update asked for in Settings › General (cron, every minute)
@@ -27,10 +28,12 @@ fail() { printf 'serveros-panel: %s\n' "$*" >&2; exit 1; }
 
 # Help works before anything is installed.
 case "${1:-}" in
-    help|-h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    help|-h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 
 [ -f "$DIR/compose.yaml" ] || fail "no install in $DIR (set SERVEROS_DIR if it's elsewhere)."
+# Where it was run from, for a file named relative to it.
+HERE="$PWD"
 cd "$DIR"
 
 compose() { docker compose --project-directory "$DIR" "$@"; }
@@ -75,7 +78,8 @@ backup_schedule() {
 }
 
 backup() {
-    local quiet="${1:-}" stamp target settings keep="${SERVEROS_BACKUP_KEEP:-}"
+    # backup [quiet] [local]: local skips the destination, as before an upgrade.
+    local quiet="${1:-}" where="${2:-}" stamp target settings keep="${SERVEROS_BACKUP_KEEP:-}" sent=0
     settings="$(backup_schedule)"
     [ -z "$settings" ] || keep="${settings##* }"
     stamp="$(date -u +%Y%m%d-%H%M%S)"
@@ -96,12 +100,65 @@ backup() {
             rm -rf "$old"
         done ;;
     esac
+    [ "$where" = local ] || offsite "$target" || sent=1
     [ -n "$quiet" ] || say "Done: $(du -sh "$target" | cut -f1)"
+    return "$sent"
+}
+
+offsite() {
+    # The backup, to the destination chosen in Settings › General if one is.
+    # The panel encrypts it with the recovery key's public half before any
+    # of it leaves (the .env holds APP_KEY), and removes the oldest there.
+    local target="$1" name
+    name="$(compose exec -T web php artisan panel:backup-upload --enabled 2>/dev/null | tr -d '\r' | tail -n1)" || return 0
+    [ -n "$name" ] || return 0
+    tar cf - -C "$target" database.dump storage.tar.gz env \
+        | compose exec -T web php artisan panel:backup-upload "$(basename "$target")"
+}
+
+decrypt() {
+    # A <when>.tar.enc fetched from the destination, opened into
+    # backups/<when>. The recovery key comes from SERVEROS_BACKUP_KEY or is
+    # asked for; it goes to the panel on stdin, never on a command line.
+    local source="${1:-}" name out key="${SERVEROS_BACKUP_KEY:-}"
+    case "$source" in
+        /*|'') ;;
+        *) [ -f "$HERE/$source" ] && source="$HERE/$source" ;;
+    esac
+    [ -f "$source" ] || fail "say which file: serveros-panel decrypt /path/to/<when>.tar.enc"
+    name="$(basename "$source" .tar.enc)"
+    printf '%s' "$name" | grep -qE '^[0-9]{8}-[0-9]{6}$' || fail "$source isn't a backup from a destination (<when>.tar.enc)."
+    out="$DIR/backups/$name"
+    [ ! -e "$out" ] || fail "$out is already there: serveros-panel restore $name"
+    if [ -z "$key" ]; then
+        [ -t 0 ] || fail "set SERVEROS_BACKUP_KEY to the recovery key, or run this in a terminal."
+        read -r -s -p "Recovery key: " key
+        echo
+    fi
+    mkdir -p "$DIR/backups"
+    chmod 700 "$DIR/backups"
+    mkdir -m 700 "$out"
+    # Every piece is checked before it's written; if any isn't, or the file
+    # is cut short, nothing is kept. PHP's warnings go to stderr, not into the tar.
+    if ! { printf '%s\n' "$key"; cat "$source"; } \
+        | compose exec -T web php -d display_errors=stderr artisan panel:backup-decrypt \
+        | tar xf - --no-same-owner -C "$out" database.dump storage.tar.gz env; then
+        rm -rf "$out"
+        fail "couldn't open $source (the line above says why). Nothing changed."
+    fi
+    chmod 600 "$out"/*
+    say "Opened into $out"
 }
 
 restore() {
     local source="${1:-}"
     [ -n "$source" ] || fail "say which backup: serveros-panel restore $DIR/backups/<when>"
+    case "$source" in
+        *.tar.enc)
+            decrypt "$source"
+            source="$DIR/backups/$(basename "$source" .tar.enc)"
+            ;;
+    esac
     [ -d "$source" ] || source="$DIR/backups/$source"
     [ -f "$source/database.dump" ] && [ -f "$source/storage.tar.gz" ] || fail "$source isn't a backup (no database.dump and storage.tar.gz)."
     say "Restoring $source: this replaces the database and storage now in use."
@@ -216,7 +273,7 @@ upgrade() {
         set_env SERVEROS_IMAGE "${current%:*}:${version#v}"
     fi
     say "Backing up first"
-    backup quiet
+    backup quiet local
     say "Pulling $(image)"
     compose pull
     # The compose file and this script come with the image, so they match it.
@@ -265,6 +322,7 @@ case "$command" in
     upgrade) upgrade "$@" ;;
     backup) backup "${1:+quiet}" ;;
     restore) restore "$@" ;;
+    decrypt) decrypt "$@" ;;
     gateway-certificate) gateway_certificate ;;
     nightly) nightly ;;
     updater) updater ;;

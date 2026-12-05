@@ -371,13 +371,43 @@ Each backup is a folder with three files:
 - `storage.tar.gz`: uploads and the key your machines' certificates are signed with.
 - `env`: your `.env`, with `APP_KEY`, which the database's secrets can't be read without.
 
-Copy them somewhere off the server, like any backup. To put one back (it replaces what's there now):
+Keep a copy off the server too: send each backup to a destination (below), or copy the folders somewhere yourself. To put one back (it replaces what's there now):
 
 ```sh
 serveros-panel restore 20261109-031700
 ```
 
 If you move to a new server, install there first with the same domain, copy the backup's `env` over `/opt/serveros/.env`, run `docker compose up -d` in `/opt/serveros`, then restore.
+
+### Sending backups to a destination
+
+Each backup can also go to one of the workspace's S3 destinations (Backups › Destinations: R2, B2, AWS or any S3-compatible storage), encrypted, with its own number to keep there. Local backups stay as they are.
+
+1. In Settings › General › Backups, choose **Make a recovery key**. Save the key it shows somewhere off the server, like a password manager. It's shown once and ServerOS doesn't keep it: the panel keeps only the half that locks backups, so neither the panel nor anyone with access to the bucket can open them.
+2. Pick the destination under **Also send to**, and how many to keep there (14 unless you change it). Save.
+
+After each backup on the server, `serveros-panel backup` hands it to the panel, which encrypts it as it reads it and uploads it, in 16 MiB parts once it's bigger than that. The `.env` never leaves unencrypted. It's one file per backup, `serveros-panel/<install id>/<when>.tar.enc` under the destination's prefix. The oldest of this install's files there beyond the number to keep are then removed; nothing else in the bucket is touched. Backups made by `serveros-panel upgrade` stay on the server only. The settings say when one last got there, or why it didn't; so does `/var/log/serveros-panel-nightly.log`.
+
+The encryption is libsodium's: each backup gets its own random key, sealed to the recovery key's public half (`crypto_box_seal`), and the backup is encrypted in 64 KiB pieces with XChaCha20-Poly1305 (`crypto_secretstream`). A piece that was changed, or a file cut short, is refused when it's opened.
+
+**Making a new key** changes the key for backups from then on. Backups already sent keep needing the key they were made with, so keep the old one until those are gone. If the recovery key is lost, the backups at the destination can't be opened by anyone; make a new key, and keep the local backups until new ones have been sent.
+
+To restore from a destination:
+
+1. On a new server, install first, with the same domain.
+2. Download the `<when>.tar.enc` you want, from your storage's dashboard or with a tool like `aws s3 cp` or `rclone`.
+3. Open it with the recovery key:
+
+    ```sh
+    serveros-panel decrypt /root/20261109-031700.tar.enc
+    ```
+
+    It asks for the key (or reads it from `SERVEROS_BACKUP_KEY`) and opens the backup into `/opt/serveros/backups/20261109-031700`. The key goes to the panel on standard input, never on a command line. If the file was changed or is incomplete, nothing is kept.
+
+4. On a new server, copy the backup's `env` over `/opt/serveros/.env` and run `docker compose up -d` in `/opt/serveros`, as when moving (above).
+5. `serveros-panel restore 20261109-031700`.
+
+On the server the backup came from, `serveros-panel restore /root/20261109-031700.tar.enc` does steps 3 and 5 together.
 
 On a plain server, back up the same three things yourself: the database (`pg_dump` or `mysqldump`, or the SQLite file), the panel's `storage` folder, and its `.env`.
 

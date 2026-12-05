@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { useForm, usePage } from '@inertiajs/vue3';
+import { router, useForm, usePage } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
-import { computed, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import InputError from '@/components/InputError.vue';
 import DashButton from '@/components/dash/DashButton.vue';
 import { SelectMenu } from '@/components/ui/select';
 import type { SelectMenuOption } from '@/components/ui/select';
 import SettingsSection from '@/components/workspace/settings/SettingsSection.vue';
+import { postJson } from '@/lib/install';
+import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
 import panelBackupRoutes from '@/routes/workspace/panel-backups';
 
@@ -16,6 +18,15 @@ export type PanelBackupsState = {
     weekday: number;
     keep: number;
     updater: boolean;
+    offsite: {
+        destinationId: number | null;
+        destinationName: string | null;
+        keep: number;
+        key: string | null;
+        sentAt: string | null;
+        error: string | null;
+        destinations: { id: number; name: string; where: string }[];
+    };
 };
 
 const props = defineProps<{ state: PanelBackupsState }>();
@@ -27,6 +38,8 @@ const form = useForm({
     time: props.state.time,
     weekday: props.state.weekday,
     keep: props.state.keep,
+    destination_id: props.state.offsite.destinationId,
+    offsite_keep: props.state.offsite.keep,
 });
 
 watch(
@@ -37,10 +50,113 @@ watch(
             time: next.time,
             weekday: next.weekday,
             keep: next.keep,
+            destination_id: next.offsite.destinationId,
+            offsite_keep: next.offsite.keep,
         });
         form.reset();
     },
 );
+
+const destinations = computed<SelectMenuOption<number | null>[]>(() => {
+    const options: SelectMenuOption<number | null>[] = [
+        { value: null, label: trans('Only on this server') },
+        ...props.state.offsite.destinations.map((d) => ({
+            value: d.id,
+            label: `${d.name} (${d.where})`,
+        })),
+    ];
+    const chosen = props.state.offsite;
+    if (
+        chosen.destinationId !== null &&
+        !chosen.destinations.some((d) => d.id === chosen.destinationId)
+    ) {
+        options.push({
+            value: chosen.destinationId,
+            label: chosen.destinationName ?? '',
+        });
+    }
+
+    return options;
+});
+
+// The recovery key is only ever in this response and on this page, until it's left.
+const newKey = ref<string | null>(null);
+const making = ref(false);
+
+async function makeKey(): Promise<void> {
+    if (
+        props.state.offsite.key !== null &&
+        !window.confirm(
+            trans(
+                'Make a new recovery key? Backups from now on use the new one. Keep the old key too: the backups already sent still need it.',
+            ),
+        )
+    ) {
+        return;
+    }
+    making.value = true;
+    try {
+        const made = await postJson<{ key?: string; message?: string }>(
+            onWorkspace(panelBackupRoutes.key(page.props.workspace.slug)).url,
+            {},
+        );
+        if (!made.key) {
+            throw new Error(made.message ?? trans('Couldn’t make a key.'));
+        }
+        newKey.value = made.key;
+        router.reload({ only: ['panelBackups'] });
+    } catch (error) {
+        toast.error((error as Error).message);
+    } finally {
+        making.value = false;
+    }
+}
+
+async function copyKey(): Promise<void> {
+    try {
+        await navigator.clipboard.writeText(newKey.value ?? '');
+        toast.success(trans('Copied.'));
+    } catch {
+        toast.error(trans('Couldn’t copy. Select it and copy it yourself.'));
+    }
+}
+
+function downloadKey(): void {
+    const text = [
+        trans('ServerOS backup recovery key'),
+        '',
+        newKey.value ?? '',
+        '',
+        trans(
+            'It opens the backups this install sends to a destination. Keep it away from the server. To restore, see Backups in the self-hosting docs.',
+        ),
+        '',
+    ].join('\n');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+    link.download = 'serveros-backup-recovery-key.txt';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+const offsiteStatus = computed(() => {
+    const offsite = props.state.offsite;
+    if (offsite.destinationId === null) {
+        return null;
+    }
+    if (offsite.error) {
+        return { bad: true, text: offsite.error };
+    }
+
+    return {
+        bad: false,
+        text: offsite.sentAt
+            ? trans('Last sent :when.', {
+                  when: new Date(offsite.sentAt).toLocaleString(),
+              })
+            : trans('Nothing sent yet. The next backup goes there.'),
+    };
+});
 
 const frequencies = computed<SelectMenuOption<'daily' | 'weekly'>[]>(() => [
     { value: 'daily', label: trans('Every day') },
@@ -159,13 +275,134 @@ const select =
                     </div>
                     <InputError :message="form.errors.keep" />
                 </div>
+                <div class="flex flex-col gap-2">
+                    <label
+                        for="panel-backups-destination"
+                        :class="fieldLabel"
+                        >{{ $t('Also send to') }}</label
+                    >
+                    <SelectMenu
+                        id="panel-backups-destination"
+                        v-model="form.destination_id"
+                        :options="destinations"
+                        :class="select"
+                    />
+                    <InputError :message="form.errors.destination_id" />
+                </div>
+                <div
+                    v-if="form.destination_id !== null"
+                    class="flex flex-col gap-2"
+                >
+                    <label
+                        for="panel-backups-offsite-keep"
+                        :class="fieldLabel"
+                        >{{ $t('Backups to keep there') }}</label
+                    >
+                    <div class="dash-field">
+                        <input
+                            id="panel-backups-offsite-keep"
+                            v-model.number="form.offsite_keep"
+                            type="number"
+                            name="offsite_keep"
+                            min="1"
+                            max="365"
+                            required
+                        />
+                    </div>
+                    <InputError :message="form.errors.offsite_keep" />
+                </div>
             </div>
             <p
                 class="text-[12.5px]/[18px] tracking-[-0.005em] text-fg-tertiary"
             >
                 {{ hint }}
             </p>
+            <p
+                v-if="offsiteStatus"
+                class="text-[12.5px]/[18px] tracking-[-0.005em]"
+                :class="
+                    offsiteStatus.bad ? 'text-status-down' : 'text-fg-tertiary'
+                "
+            >
+                {{ offsiteStatus.text }}
+            </p>
+            <p
+                v-if="
+                    state.offsite.destinations.length === 0 &&
+                    state.offsite.destinationId === null
+                "
+                class="text-[12.5px]/[18px] tracking-[-0.005em] text-fg-tertiary"
+            >
+                {{
+                    $t(
+                        'To keep a copy off the server, add an S3 destination in Backups › Destinations.',
+                    )
+                }}
+            </p>
         </form>
+
+        <div class="dash-card-row flex flex-col gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex min-w-0 flex-col gap-1">
+                    <span :class="fieldLabel">{{ $t('Recovery key') }}</span>
+                    <p
+                        class="text-[12.5px]/[18px] tracking-[-0.005em] text-fg-tertiary"
+                    >
+                        {{
+                            state.offsite.key
+                                ? $t(
+                                      'Backups sent to a destination are encrypted with key :key. ServerOS keeps only the half that locks them, so only the key can open them.',
+                                      { key: state.offsite.key },
+                                  )
+                                : $t(
+                                      'Backups are encrypted before they leave the server, .env included. Make a key to send them to a destination.',
+                                  )
+                        }}
+                    </p>
+                </div>
+                <DashButton
+                    size="sm"
+                    :label="
+                        state.offsite.key
+                            ? $t('Make a new key')
+                            : $t('Make a recovery key')
+                    "
+                    :loading="making"
+                    @click="makeKey"
+                />
+            </div>
+            <div
+                v-if="newKey"
+                class="flex flex-col gap-2 rounded-[7px] border-[0.5px] border-edge-row bg-surface-field p-3"
+            >
+                <p
+                    class="text-[12.5px]/[18px] font-medium tracking-[-0.005em] text-fg-primary"
+                >
+                    {{
+                        $t(
+                            'Save this key now, somewhere off this server. It won’t be shown again, and without it nobody can open these backups, you included.',
+                        )
+                    }}
+                </p>
+                <code
+                    class="text-[12.5px]/[18px] break-all text-fg-primary select-all"
+                    >{{ newKey }}</code
+                >
+                <div class="flex gap-2">
+                    <DashButton
+                        size="sm"
+                        icon="copy"
+                        :label="$t('Copy')"
+                        @click="copyKey"
+                    />
+                    <DashButton
+                        size="sm"
+                        :label="$t('Download')"
+                        @click="downloadKey"
+                    />
+                </div>
+            </div>
+        </div>
 
         <template #footer>
             <DashButton
