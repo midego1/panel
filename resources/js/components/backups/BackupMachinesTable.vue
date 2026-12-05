@@ -75,6 +75,7 @@ const emit = defineEmits<{
     ];
     run: [machine: BackupMachine];
     restore: [machine: BackupMachine, service: BackupService];
+    schedules: [machine: BackupMachine, service: BackupService];
     addDestination: [];
 }>();
 
@@ -173,6 +174,16 @@ function servicesLabel(count: number): string {
     return count === 1
         ? trans('1 service')
         : trans(':count services', { count: String(count) });
+}
+
+function ownSchedules(service: BackupService): string {
+    const count = service.schedules?.length ?? 0;
+
+    return count === 0
+        ? trans('Own schedule')
+        : count === 1
+          ? trans('1 own schedule')
+          : trans(':count own schedules', { count: String(count) });
 }
 
 function serviceTitle(service: BackupService): string {
@@ -683,7 +694,24 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                         </span>
                     </DashTd>
                     <DashTd :height="36" />
-                    <DashTd :height="36" />
+                    <DashTd :height="36">
+                        <button
+                            v-if="
+                                service.schedules &&
+                                (canManage || service.schedules.length)
+                            "
+                            type="button"
+                            class="cursor-pointer rounded-[4px] text-[12.5px]/4 font-medium tracking-[-0.005em] focus-visible:outline-2 focus-visible:outline-(--ds-ring)"
+                            :class="
+                                service.schedules.length
+                                    ? 'text-fg-secondary hover:text-fg-primary'
+                                    : 'text-fg-faint hover:text-fg-secondary'
+                            "
+                            @click="emit('schedules', machine, service)"
+                        >
+                            {{ ownSchedules(service) }}
+                        </button>
+                    </DashTd>
                     <DashTd :height="36" />
                     <DashTd :height="36">
                         <template v-if="service.last">
