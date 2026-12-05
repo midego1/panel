@@ -548,6 +548,27 @@ test('the oldest backup a machine keeps can’t be restored on a daemon whose pr
 
 });
 
+test('History reloaded after the number kept changes says which backups can still be restored', function () {
+    config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => '0.1.1-pre.60'])->save();
+    array_map(fn (int $i) => finishedBackup($machine, "snap-{$i}"), range(1, 5));
+
+    $version = (string) $this->actingAs($workspace->owner)->get($base.'/backups')->viewData('page')['version'];
+    $reload = function () use ($workspace, $base, $version) {
+        return $this->actingAs($workspace->owner)
+            ->withHeaders(['X-Inertia' => 'true', 'X-Inertia-Version' => $version, 'X-Inertia-Partial-Component' => 'workspace/Backups', 'X-Inertia-Partial-Data' => 'machines,destinations,summary,history'])
+            ->get($base.'/backups')
+            ->assertOk();
+    };
+    expect(collect($reload()->json('props.history'))->pluck('cannotRestore')->filter()->all())->toBe([]);
+
+    $this->flushHeaders()->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'daily', 'keep' => 3])
+        ->assertSessionHasNoErrors();
+    expect(collect($reload()->json('props.history'))->map(fn (array $b) => $b['cannotRestore'] === null)->all())->toBe([true, true, true, false, false]);
+});
+
 test('only people who manage machines change how many backups are kept', function () {
     config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
     [$workspace, $machine, $base] = backupWorkspace();

@@ -203,7 +203,13 @@ function saveMachine(
         {
             preserveScroll: true,
             preserveState: true,
-            only: ['machines', 'destinations', 'summary'],
+            // How many are kept decides which backups History can restore.
+            only: [
+                'machines',
+                'destinations',
+                'summary',
+                ...(change.keep === undefined ? [] : ['history']),
+            ],
             onStart: () => (saving.value = machine.id),
             onFinish: () => (saving.value = null),
             onError: (bag) =>
