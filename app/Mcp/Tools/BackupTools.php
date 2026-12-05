@@ -5,8 +5,10 @@ namespace App\Mcp\Tools;
 use App\Mcp\ToolGroup;
 use App\Mcp\Tools\Backup\ListBackupDestinations;
 use App\Mcp\Tools\Backup\ListBackups;
+use App\Mcp\Tools\Backup\RemoveBackupSchedule;
 use App\Mcp\Tools\Backup\RestoreBackup;
 use App\Mcp\Tools\Backup\RunBackup;
+use App\Mcp\Tools\Backup\SetBackupSchedule;
 use App\Mcp\Tools\Backup\UpdateBackupSettings;
 
 final class BackupTools implements ToolGroup
@@ -19,6 +21,8 @@ final class BackupTools implements ToolGroup
             RunBackup::class,
             RestoreBackup::class,
             UpdateBackupSettings::class,
+            SetBackupSchedule::class,
+            RemoveBackupSchedule::class,
         ];
     }
 }

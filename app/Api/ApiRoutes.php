@@ -229,6 +229,9 @@ final class ApiRoutes
                 ['POST', 'backups/{backup}/restore', 'restore_backup'],
                 ['POST', 'machines/{machine}/backups', 'run_backup'],
                 ['PATCH', 'machines/{machine}/backup-settings', 'update_backup_settings'],
+                ['POST', 'machines/{machine}/backup-schedules', 'set_backup_schedule'],
+                ['PATCH', 'machines/{machine}/backup-schedules/{schedule}', 'set_backup_schedule'],
+                ['DELETE', 'machines/{machine}/backup-schedules/{schedule}', 'remove_backup_schedule'],
             ],
             'Logs' => [
                 ['GET', 'logs', 'search_logs'],

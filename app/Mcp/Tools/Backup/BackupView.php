@@ -9,6 +9,7 @@ use App\Models\Backup;
 use App\Models\BackupDestination;
 use App\Models\Machine;
 use App\Support\Backups\BackupRunner;
+use App\Support\Backups\BackupSchedules;
 use App\Support\DaemonJobQueue;
 use App\Support\Health\WorkspaceHealth;
 use Closure;
@@ -39,6 +40,7 @@ final class BackupView
             'service' => $backup->service,
             'serviceName' => $backup->service_name,
             'trigger' => $backup->trigger,
+            'scheduleId' => $backup->backup_schedule_id,
             'state' => $backup->state,
             'status' => self::LABELS[$backup->state] ?? ucfirst($backup->state),
             'bytes' => $backup->bytes,
@@ -74,6 +76,9 @@ final class BackupView
             'schedule' => $machine->backup_schedule ?? 'off',
             'keep' => BackupRunner::keeps($machine),
             'canChooseKeep' => DaemonJobQueue::canChooseBackupKeep($machine),
+            'canChooseScheduleKeep' => DaemonJobQueue::canChooseBackupDestinationKeep($machine),
+            // Databases' own schedules, on top of the machine's (set_backup_schedule).
+            'databaseSchedules' => BackupSchedules::byService([$machine->id])->flatten(1)->values()->all(),
             'destination' => $destination === null ? null : [
                 'id' => $destination->id,
                 'name' => $destination->name,
