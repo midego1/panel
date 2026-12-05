@@ -353,6 +353,10 @@ function removeDestination(): void {
         onStart: () => (removeProcessing.value = true),
         onFinish: () => (removeProcessing.value = false),
         onSuccess: () => (confirmingRemove.value = false),
+        onError: (bag) => {
+            confirmingRemove.value = false;
+            toast.error(Object.values(bag)[0] ?? trans('That didn’t start.'));
+        },
     });
 }
 
