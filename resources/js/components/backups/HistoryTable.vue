@@ -9,6 +9,7 @@ import {
     RotateCcw,
 } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
+import { computed } from 'vue';
 import type { Component } from 'vue';
 import BrandLogo from '@/components/dash/BrandLogo.vue';
 import DashTable from '@/components/dash/DashTable.vue';
@@ -96,24 +97,35 @@ function notes(backup: BackupRow): string[] {
         );
     }
     const kept = backup.keptLastGood;
+    const name = backup.machine.name;
     if (kept?.onMachine && kept.atDestination) {
         lines.push(
-            trans('Kept the last good backup on :name and at the destination', {
-                name: backup.machine.name,
-            }),
+            trans(
+                'This backup didn’t pass its check, so an older one was also kept on :name and at the destination',
+                { name },
+            ),
         );
     } else if (kept?.onMachine) {
         lines.push(
-            trans('Kept the last good backup on :name', {
-                name: backup.machine.name,
-            }),
+            trans(
+                'This backup didn’t pass its check, so an older one was also kept on :name',
+                { name },
+            ),
         );
     } else if (kept?.atDestination) {
-        lines.push(trans('Kept the last good backup at the destination'));
+        lines.push(
+            trans(
+                'This backup didn’t pass its check, so an older one was also kept at the destination',
+            ),
+        );
     }
 
     return lines;
 }
+
+const rows = computed(() =>
+    history.map((backup) => ({ backup, lines: notes(backup) })),
+);
 
 const serviceHref = (backup: BackupRow) =>
     workspacePath(`/machines/${backup.machine.id}/services/${backup.service}`);
@@ -134,8 +146,8 @@ const serviceHref = (backup: BackupRow) =>
             <DashTh icon="activity-fill" :width="150">{{ $t('When') }}</DashTh>
             <DashTh fill class="border-r-0!" />
         </template>
-        <template v-for="backup in history" :key="backup.id">
-            <DashTr :class="{ '[&>td]:border-b-0': notes(backup).length }">
+        <template v-for="{ backup, lines } in rows" :key="backup.id">
+            <DashTr :class="{ '[&>td]:border-b-0': lines.length }">
                 <DashTd first>
                     <BrandLogo :name="backup.serviceLabel" />
                     <span class="flex min-w-0 flex-col">
@@ -283,10 +295,10 @@ const serviceHref = (backup: BackupRow) =>
                     </DropdownMenu>
                 </DashTd>
             </DashTr>
-            <tr v-if="notes(backup).length">
+            <tr v-if="lines.length">
                 <td colspan="7" class="border-b-[0.5px] border-edge px-5 pb-2">
                     <p
-                        v-for="line in notes(backup)"
+                        v-for="line in lines"
                         :key="line"
                         class="max-w-[720px] text-[12px]/4 break-words text-fg-tertiary"
                     >

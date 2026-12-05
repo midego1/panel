@@ -559,12 +559,16 @@ class DaemonJobQueue
         return is_string($since) && $since !== '' && self::atLeast($machine, $since);
     }
 
-    /** Whether the daemon checks its backups and says which snapshots the machine still has. */
+    /**
+     * Whether the daemon checks its backups and says which snapshots the
+     * machine still has. Only one that can be told how many to keep does:
+     * what's listed can be restored because it leaves that snapshot alone.
+     */
     public static function canVerifyBackups(Machine $machine): bool
     {
         $since = config('daemon.backup_verify_since');
 
-        return is_string($since) && $since !== '' && self::atLeast($machine, $since);
+        return is_string($since) && $since !== '' && self::canChooseBackupKeep($machine) && self::atLeast($machine, $since);
     }
 
     public static function canLimitResources(Machine $machine): bool

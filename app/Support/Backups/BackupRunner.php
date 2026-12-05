@@ -300,7 +300,8 @@ class BackupRunner
 
     /**
      * The backups of a service the machine still has, newest first: the
-     * last $keep, or the last few deploys' snapshots.
+     * last $keep, or the last few deploys' snapshots. One known to be gone
+     * keeps its place in the count, so no older one moves up into it.
      *
      * @return list<int>
      */
@@ -311,11 +312,11 @@ class BackupRunner
             ->where('service', $service)
             ->where('state', 'succeeded')
             ->whereNotNull('snapshot')
-            ->where(fn ($q) => $q->whereNull('on_machine')->orWhere('on_machine', true))
             ->when($preDeploy, fn ($q) => $q->where('trigger', 'pre-deploy'), fn ($q) => $q->where('trigger', '!=', 'pre-deploy'))
             ->latest('id')
             ->limit($preDeploy ? self::PRE_DEPLOYS_KEPT : $keep)
-            ->get(['id'])
+            ->get(['id', 'on_machine'])
+            ->reject(fn (Backup $backup) => $backup->on_machine === false)
             ->map(fn (Backup $backup) => $backup->id)
             ->all());
     }
@@ -421,6 +422,10 @@ class BackupRunner
             default => 'failed',
         };
         $error = is_array($job->error) ? (string) ($job->error['message'] ?? '') : '';
+        // The machine says it doesn't have this snapshot: a list from before
+        // a failed backup can still name one that backup removed.
+        $missing = $state === 'failed' && str_contains($error, "snapshot {$backup->snapshot} not found")
+            && DaemonJobQueue::canVerifyBackups($backup->machine);
         if ($state === 'failed' && str_contains($error, 'not found')) {
             $error = "This backup is no longer kept on {$backup->machine->name}. Restoring from the destination isn’t supported yet.";
         }
@@ -430,6 +435,7 @@ class BackupRunner
             'restore_state' => $state,
             'restore_error' => $state === 'failed' ? mb_substr($error ?: 'The restore failed.', 0, 1000) : null,
             'restored_at' => $state === 'succeeded' ? now() : $backup->restored_at,
+            ...($missing ? ['on_machine' => false] : []),
         ])->save();
 
         if (! $wasRunning) {

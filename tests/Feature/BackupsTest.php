@@ -13,6 +13,7 @@ use App\Models\Workspace;
 use App\Support\Activity\ActivityLine;
 use App\Support\Backups\BackupRunner;
 use App\Support\Backups\S3Probe;
+use App\Support\DaemonJobQueue;
 use App\Support\Monitors\HostResolver;
 use Illuminate\Http\Client\Request as GatewayRequest;
 use Illuminate\Support\Facades\Http;
@@ -782,6 +783,97 @@ test('what a checking daemon says is ignored until the version setting names it'
 
     expect($backup)->verify_outcome->toBeNull()->duration_ms->toBeNull()->kept_last_good->toBeNull()->on_machine->toBeNull()
         ->and(restorableBySnapshot())->toBe(['1000-manual' => true, '2000-manual' => true]);
+});
+
+test('a checking daemon counts only once it can also be told how many to keep', function () {
+    [, $machine] = checkingWorkspace();
+    expect(DaemonJobQueue::canVerifyBackups($machine))->toBeTrue();
+
+    foreach ([null, '0.1.1-pre.80'] as $keepSince) {
+        config()->set('daemon.backup_keep_since', $keepSince);
+        expect(DaemonJobQueue::canVerifyBackups($machine))->toBeFalse();
+    }
+});
+
+test('what a checking daemon sends in the wrong shape is dropped', function () {
+    [$workspace, $machine] = checkingWorkspace();
+
+    $unknown = backUpWith($workspace, $machine, [
+        'snapshot' => '1000-manual', 'verify' => ['outcome' => 'great', 'method' => 'gzip -t', 'message' => 'ok'],
+        'duration_ms' => '65000', 'kept_last_good' => '', 'kept_last_good_at_destination' => ['900-manual'], 'snapshots_on_machine' => 'all',
+    ]);
+    $empty = backUpWith($workspace, $machine, [
+        'snapshot' => '2000-manual', 'verify' => ['outcome' => 'passed', 'method' => '', 'message' => ''], 'duration_ms' => -1, 'snapshots_on_machine' => [7, null],
+    ]);
+
+    expect($unknown)->state->toBe('succeeded')->verify_outcome->toBeNull()->verify_method->toBeNull()->verify_message->toBeNull()
+        ->duration_ms->toBeNull()->kept_last_good->toBeNull()->kept_last_good_at_destination->toBeNull()
+        ->and($unknown->fresh()->on_machine)->toBeNull()
+        ->and($empty)->verify_outcome->toBe('passed')->verify_method->toBeNull()->verify_message->toBeNull()->duration_ms->toBeNull()->on_machine->toBeNull();
+});
+
+test('the machine’s Backups tab gets each backup’s check', function () {
+    [$workspace, $machine, $base] = checkingWorkspace();
+    $check = ['outcome' => 'not_checked', 'method' => 'none', 'message' => 'there’s no check for this kind of backup'];
+    finishedBackup($machine, '1000-manual');
+    backUpWith($workspace, $machine, ['snapshot' => '2000-manual', 'verify' => $check]);
+
+    $this->actingAs($workspace->owner)->get($base."/machines/{$machine->id}/backups")
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('overview.backups.0.check', $check)
+            ->where('overview.backups.1.check', null)
+            ->etc());
+});
+
+test('a backup that fails sends no list, so what was listed stays as it was', function () {
+    [$workspace, $machine, $base] = checkingWorkspace();
+    finishedBackup($machine, '1000-manual');
+    backUpWith($workspace, $machine, ['snapshot' => '2000-manual', 'snapshots_on_machine' => ['2000-manual']]);
+
+    $this->actingAs($workspace->owner)->postJson($base."/machines/{$machine->id}/backups/run")->assertAccepted();
+    $failed = Backup::query()->latest('id')->firstOrFail();
+    ingestJob($machine, DaemonJob::query()->findOrFail($failed->daemon_job_id), ['state' => 'failed', 'error' => ['phase' => 'upload', 'message' => 'the bucket said 503']]);
+
+    expect($failed->fresh())->state->toBe('failed')->on_machine->toBeNull()
+        ->and(Backup::query()->orderBy('id')->pluck('on_machine')->all())->toBe([false, true, null]);
+});
+
+/** Restores the backup and has the machine fail it with $message. */
+function failRestore(Workspace $workspace, Machine $machine, Backup $backup, string $message): Backup
+{
+    test()->actingAs($workspace->owner)->postJson($workspace->url()."/backups/{$backup->id}/restore", ['confirm' => 'serveros-mc-mc-1'])->assertAccepted();
+    ingestJob($machine, DaemonJob::query()->findOrFail($backup->fresh()->restore_job_id), ['state' => 'failed', 'error' => ['phase' => 'restore', 'message' => $message]]);
+
+    return $backup->refresh();
+}
+
+test('a backup the machine can’t find when restoring it is marked gone', function () {
+    [$workspace, $machine] = checkingWorkspace();
+    finishedBackup($machine, '1000-manual');
+    $stale = finishedBackup($machine, '2000-manual');
+    backUpWith($workspace, $machine, ['snapshot' => '3000-manual', 'snapshots_on_machine' => ['1000-manual', '2000-manual', '3000-manual']]);
+
+    expect(failRestore($workspace, $machine, $stale, 'psql: command not found'))->restore_state->toBe('failed')->on_machine->toBeTrue();
+    expect(failRestore($workspace, $machine, $stale, 'snapshot 2000-manual not found'))->on_machine->toBeFalse()
+        ->restore_error->toContain('no longer kept on game-box')
+        ->and(restorableBySnapshot())->toBe(['1000-manual' => true, '2000-manual' => false, '3000-manual' => true]);
+});
+
+test('a snapshot found gone keeps its place in the count, so no older one moves up', function () {
+    [$workspace, $machine] = checkingWorkspace();
+    $rows = array_map(fn (string $at) => finishedBackup($machine, "{$at}-predeploy", ['trigger' => 'pre-deploy']), ['1000', '2000', '3000', '4000']);
+
+    failRestore($workspace, $machine, $rows[2], 'snapshot 3000-predeploy not found');
+
+    expect(restorableBySnapshot())->toBe(['1000-predeploy' => false, '2000-predeploy' => true, '3000-predeploy' => false, '4000-predeploy' => true]);
+});
+
+test('an older daemon that can’t find a snapshot marks nothing', function () {
+    [$workspace, $machine] = checkingWorkspace();
+    config()->set('daemon.backup_verify_since', null);
+    finishedBackup($machine, '1000-manual');
+
+    expect(failRestore($workspace, $machine, Backup::query()->sole(), 'snapshot 1000-manual not found'))->on_machine->toBeNull();
 });
 
 test('what the machine lists decides what can be restored, whatever number it keeps', function () {
