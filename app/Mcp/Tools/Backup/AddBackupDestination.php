@@ -96,11 +96,11 @@ final class AddBackupDestination extends Tool
         ];
     }
 
-    /** A bucket or machine that turned us down is the answer, not bad arguments. */
+    /** A bucket, machine or destination that turned us down is the answer, not bad arguments. */
     public static function refusal(ValidationException $e): ToolError
     {
         $errors = $e->errors();
-        foreach (['probe', 'machine_id'] as $key) {
+        foreach (['probe', 'machine_id', 'destination'] as $key) {
             if (isset($errors[$key][0])) {
                 return new ToolError($errors[$key][0]);
             }

@@ -8,6 +8,7 @@ use App\Mcp\Scopes;
 use App\Mcp\Tool;
 use App\Mcp\ToolError;
 use App\Support\Backups\BackupDestinations;
+use Illuminate\Validation\ValidationException;
 
 final class RemoveBackupDestination extends Tool
 {
@@ -25,7 +26,7 @@ final class RemoveBackupDestination extends Tool
 
     public function description(): string
     {
-        return 'Removes a backup destination, as the Backups page’s Remove does. Machines that sent their backups there stop backing up until they get another destination (update_backup_settings). Backups already in the bucket or on the machine are left there; for a machine, the key ServerOS used to send to it stops working. '
+        return 'Removes a backup destination, as the Backups page’s Remove does. Machines that sent their backups there stop backing up until they get another destination (update_backup_settings). Backups already in the bucket or on the machine are left there; for a machine, the key ServerOS used to send to it stops working. The one ServerOS’s own backups go to can’t be removed until they go elsewhere (Settings › General). '
             .'Can’t be undone: ask the person first, then pass confirm set to the destination’s name exactly.';
     }
 
@@ -65,7 +66,11 @@ final class RemoveBackupDestination extends Tool
 
         $stopped = $destination->machines()->orderBy('name')->pluck('name')->all();
         $removed = ['id' => $destination->id, 'name' => $destination->name, 'type' => $destination->type, 'where' => $destination->describe()];
-        $this->destinations->remove($destination, $context->user);
+        try {
+            $this->destinations->remove($destination, $context->user);
+        } catch (ValidationException $e) {
+            throw AddBackupDestination::refusal($e);
+        }
         $context->record('backup_destination.remove', $destination->name);
 
         return [

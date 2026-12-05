@@ -14,6 +14,7 @@ use App\Support\Integrations\IntegrationCatalogue;
 use App\Support\Integrations\IntegrationFailed;
 use App\Support\Integrations\IntegrationProviders;
 use App\Support\Integrations\Provider;
+use App\Support\Updates\PanelBackups;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
@@ -257,7 +258,14 @@ final class BackupStorage
 
         $deleted = 0;
         $failed = [];
+        $kept = null;
         foreach ($buckets->whereNotNull('key_id') as $bucket) {
+            // Deleting its key or destination would stop ServerOS's own backups without a word.
+            if ($bucket->destination !== null && PanelBackups::uses($bucket->destination)) {
+                $kept = $bucket->bucket;
+
+                continue;
+            }
             try {
                 $provider->deleteKey($integration, $bucket);
             } catch (IntegrationFailed $e) {
@@ -274,11 +282,15 @@ final class BackupStorage
             }
         }
 
-        $done = trans_choice('Disconnected :name and deleted :count key ServerOS made. The buckets and backups stay at :provider.|Disconnected :name and deleted :count keys ServerOS made. The buckets and backups stay at :provider.', $deleted, [
+        $done = $deleted === 0 ? self::t('Disconnected :name. The buckets and backups stay at :provider.', ['name' => $integration->label, 'provider' => $provider->name()]) : trans_choice('Disconnected :name and deleted :count key ServerOS made. The buckets and backups stay at :provider.|Disconnected :name and deleted :count keys ServerOS made. The buckets and backups stay at :provider.', $deleted, [
             'name' => $integration->label, 'count' => $deleted, 'provider' => $provider->name(),
         ]);
 
-        return $failed === [] ? (string) $done : $done.' '.self::t('The key for :buckets couldn’t be deleted, so backups still go there. Delete it at :provider.', ['buckets' => implode(', ', $failed), 'provider' => $provider->name()]);
+        return implode(' ', array_filter([
+            (string) $done,
+            $failed === [] ? null : self::t('The key for :buckets couldn’t be deleted, so backups still go there. Delete it at :provider.', ['buckets' => implode(', ', $failed), 'provider' => $provider->name()]),
+            $kept === null ? null : self::t('The key for :bucket stays, since ServerOS’s own backups go there. Choose another destination for them in Settings › General, then delete it at :provider.', ['bucket' => $kept, 'provider' => $provider->name()]),
+        ]));
     }
 
     /**

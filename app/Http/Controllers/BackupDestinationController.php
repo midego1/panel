@@ -55,7 +55,7 @@ class BackupDestinationController extends Controller
 
         $before = $destination->name;
         if ($destination->type === 's3') {
-            $data = $destinations->s3($request->all(), $destination->settings);
+            $data = $destinations->changeS3($destination, $request->all(), $request->user());
             $destination->fill(['name' => $data['name'], 'settings' => $data['settings']])->save();
         } else {
             $destination->fill($request->validate(['name' => ['required', 'string', 'max:60']]))->save();
