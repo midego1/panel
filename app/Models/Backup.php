@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property int $id
  * @property int $machine_id
  * @property int|null $backup_destination_id
+ * @property int|null $backup_schedule_id the database's own schedule that took it, if one did
  * @property string|null $daemon_job_id
  * @property string|null $snapshot
  * @property string $service
@@ -30,7 +31,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property-read Machine $machine
  * @property-read BackupDestination|null $destination
  */
-#[Fillable(['backup_destination_id', 'daemon_job_id', 'service', 'service_name', 'trigger', 'state'])]
+#[Fillable(['backup_destination_id', 'backup_schedule_id', 'daemon_job_id', 'service', 'service_name', 'trigger', 'state'])]
 class Backup extends Model
 {
     /** @return array<string, string> */

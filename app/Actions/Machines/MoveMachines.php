@@ -5,6 +5,7 @@ namespace App\Actions\Machines;
 use App\Models\Activity;
 use App\Models\AgentFix;
 use App\Models\BackupDestination;
+use App\Models\BackupSchedule;
 use App\Models\Machine;
 use App\Models\MaintenanceWindow;
 use App\Models\Monitor;
@@ -84,6 +85,11 @@ class MoveMachines
 
                 Activity::record($from, 'machine.move_out', $machine->name, null, null, ['to' => $to->name]);
                 Activity::record($to, 'machine.move_in', $machine->name, $machine, null, ['from' => $from->name]);
+            }
+            // Once every machine's destination has moved or been copied, so
+            // none's schedules depend on the order of the machines.
+            foreach ($machines as $machine) {
+                $notes = [...$notes, ...$this->bringSchedules($machine, $to, $copies)];
             }
         });
         MachinePolicies::push($machines);
@@ -172,7 +178,13 @@ class MoveMachines
                 $stayer->forceFill(['backup_destination_id' => null])->save();
                 $notes[] = "{$stayer->name}: its backups went to {$destination->machine?->name}, which moved, so they're off until you pick a destination.";
             }
-            if ($stayers->isNotEmpty()) {
+            // A staying database's own schedules to it stop too.
+            $schedules = BackupSchedule::query()->with('machine')->where('backup_destination_id', $destination->id)->whereNotIn('machine_id', $movingIds)->get();
+            foreach ($schedules as $schedule) {
+                $schedule->delete();
+                $notes[] = "{$schedule->machine->name}: {$schedule->service_name}’s own schedule to {$destination->name} stopped, as {$destination->machine?->name} moved.";
+            }
+            if ($stayers->isNotEmpty() || $schedules->isNotEmpty()) {
                 $rotate[$destination->id] = true;
             }
             $destination->forceFill(['workspace_id' => $to->id])->save();
@@ -215,9 +227,14 @@ class MoveMachines
             return ["{$machine->name}: its backups went to a machine that stayed behind, so they're off until you pick a destination."];
         }
 
+        // A staying machine's database schedule counts too, or the
+        // destination would move away under it.
         $sharedWithStayers = Machine::query()
             ->where('backup_destination_id', $destination->id)
             ->whereNotIn('id', $movingIds)
+            ->exists() || BackupSchedule::query()
+            ->where('backup_destination_id', $destination->id)
+            ->whereNotIn('machine_id', $movingIds)
             ->exists();
 
         if (! $sharedWithStayers) {
@@ -237,6 +254,34 @@ class MoveMachines
         $machine->backups()->where('backup_destination_id', $destination->id)->update(['backup_destination_id' => $copyId]);
 
         return [];
+    }
+
+    /**
+     * A database's own schedules follow it when their destination came
+     * along (moved, or copied for this move); the others stop.
+     *
+     * @param  array<int, int>  $copies
+     * @return list<string>
+     */
+    private function bringSchedules(Machine $machine, Workspace $to, array $copies): array
+    {
+        $notes = [];
+        foreach ($machine->backupSchedules()->with('destination')->get() as $schedule) {
+            $from = $schedule->backup_destination_id;
+            if ($schedule->destination->workspace_id === $to->id) {
+                continue;
+            }
+            if (isset($copies[$from])) {
+                $schedule->forceFill(['backup_destination_id' => $copies[$from]])->save();
+                $machine->backups()->where('backup_schedule_id', $schedule->id)->update(['backup_destination_id' => $copies[$from]]);
+
+                continue;
+            }
+            $schedule->delete();
+            $notes[] = "{$machine->name}: {$schedule->service_name}’s own schedule to {$schedule->destination->name} stopped, as that destination stays behind.";
+        }
+
+        return $notes;
     }
 
     private function dropFromFleetPage(Workspace $from, int $machineId): void

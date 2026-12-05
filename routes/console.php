@@ -16,6 +16,7 @@ Artisan::command('inspire', function () {
 Schedule::call(fn () => Cache::forever(SchedulerHeartbeat::KEY, now()->timestamp))->everyMinute()->name('scheduler-heartbeat');
 
 Schedule::command('backups:run-due')->hourly()->withoutOverlapping();
+Schedule::command('backups:run-schedules')->everyMinute()->withoutOverlapping(5)->onOneServer();
 Schedule::command('projects:tick')->everyMinute()->withoutOverlapping(5);
 Schedule::command('logs:prune')->hourly()->withoutOverlapping();
 Schedule::command('traffic:roll-up')->everyTenMinutes()->withoutOverlapping(10);
