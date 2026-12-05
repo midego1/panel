@@ -20,6 +20,7 @@ use App\Models\ProjectNode;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Ai\AiProviders;
+use App\Support\Backups\BackupDestinations;
 use App\Support\Deploys\DeployFailure;
 use App\Support\Extensions\DocsSource;
 use App\Support\Fixes\FixAllowance;
@@ -901,6 +902,8 @@ PROMPT;
                 continue;
             }
             $text = match (true) {
+                $key === 'access_key' && is_string($value) => BackupDestinations::maskKey($value),
+                is_scalar($value) && ! is_bool($value) && McpServer::isSecret((string) $key) => 'Hidden',
                 is_bool($value) => $value ? 'Yes' : 'No',
                 $value === null => 'None',
                 is_scalar($value) => (string) $value,
