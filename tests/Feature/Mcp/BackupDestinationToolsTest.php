@@ -327,7 +327,10 @@ test('the API adds, lists, checks and removes destinations, and never echoes or 
     destApi('POST', 'backups/destinations', $key, destToolS3Fields(['bucket' => 'X']))->assertStatus(422)->assertJsonPath('error.type', 'invalid_arguments');
     destApi('POST', 'backups/destinations', $key, destToolS3Fields(['endpoint' => 'minio.internal.example']))->assertStatus(422)->assertJsonPath('error.type', 'unprocessable');
     destApi('DELETE', "backups/destinations/{$id}", $key)->assertStatus(422)->assertJsonPath('error.type', 'unprocessable');
-    destApi('DELETE', 'backups/destinations/999999', $key, ['confirm' => 'Worlds'])->assertStatus(422);
+    // A name or id that isn't there is a 422 with the names there are, as for machines.
+    destApi('DELETE', 'backups/destinations/999999', $key, ['confirm' => 'Worlds'])->assertStatus(422)
+        ->assertJsonPath('error.type', 'unprocessable')->assertJsonPath('error.message', fn (string $m) => str_contains($m, 'No backup destination “999999”') && str_contains($m, 'There are: Worlds.'));
+    destApi('POST', 'machines/999999/backups', $key)->assertStatus(422)->assertJsonPath('error.type', 'unprocessable');
 
     $viewer = destToolViewer($workspace, McpToken::API);
     destApi('POST', 'backups/destinations', $viewer, destToolS3Fields(['name' => 'Nope']))->assertForbidden()->assertJsonPath('error.type', 'forbidden');
@@ -341,6 +344,26 @@ test('the API adds, lists, checks and removes destinations, and never echoes or 
         ->and(Activity::query()->where('workspace_id', $workspace->id)->get()->pluck('meta.via')->unique()->values()->all())->toBe(['api'])
         ->and(McpToolCall::query()->where('via', 'api')->where('tool', 'add_backup_destination')->count())->toBe(4);
     expectNoSecrets(McpToolCall::query()->get()->toJson());
+});
+
+test('the API refuses a secret in the query string, where access logs would keep it', function () {
+    [$workspace] = destToolSetup();
+    [, $key] = McpToken::issueKey($workspace, $workspace->owner, 'CI', Scopes::ALL, McpToken::API);
+    $fields = destToolS3Fields();
+
+    foreach (['secret_key', 'access_key'] as $field) {
+        $query = http_build_query([$field => $fields[$field]]);
+        $body = array_diff_key($fields, [$field => true]);
+        destApi('POST', "backups/destinations?{$query}", $key, $body)->assertStatus(400)
+            ->assertJsonPath('error.type', 'secret_in_query')
+            ->assertJsonPath('error.message', "Send {$field} in the JSON body, not the query string: query strings end up in access logs.");
+    }
+
+    expect(BackupDestination::query()->count())->toBe(0)
+        ->and(destToolPuts())->toBe(0);
+    expectNoSecrets(McpToolCall::query()->get()->toJson());
+
+    destApi('POST', 'backups/destinations?name=Worlds', $key, array_diff_key($fields, ['name' => true]))->assertOk();
 });
 
 test('the OpenAPI spec lists the destination routes with their scopes', function () {

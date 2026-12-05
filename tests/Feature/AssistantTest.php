@@ -188,6 +188,30 @@ test('the approval card shows every argument in full, settings and nested values
         ->and($fields)->toHaveCount(13);
 });
 
+test('the approval card hides secret keys and shows only the end of an access key', function () {
+    config()->set('services.groq.key', 'test-key');
+    config()->set('services.groq.model', 'openai/gpt-oss-120b');
+    Http::fake(['api.groq.com/*' => Http::sequence()
+        ->push(groqTurn(calls: [['load_tools', ['names' => ['add_backup_destination']]]]))
+        ->push(groqTurn(calls: [['add_backup_destination', [
+            'type' => 's3', 'name' => 'Worlds', 'endpoint' => 's3.eu-west-2.amazonaws.com', 'region' => 'eu-west-2', 'bucket' => 'my-worlds',
+            'access_key' => 'AKIAEXAMPLE0007XYZ', 'secret_key' => 'not-a-real-secret-0123456789', 'path_style' => false,
+        ]]]))]);
+
+    $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
+    $body = $this->actingAs($workspace->owner)->post($workspace->url().'/assistant', ['message' => 'Add my bucket'])->streamedContent();
+    $approval = collect(assistantEvents($body))->firstWhere('type', 'approval');
+    $fields = collect($approval['fields'])->pluck('value', 'label');
+
+    expect($approval['tool'])->toBe('add_backup_destination')
+        ->and($approval['alwaysAsk'])->toBeTrue()
+        ->and($fields['Secret key'])->toBe('Hidden')
+        ->and($fields['Access key'])->toBe('…7XYZ')
+        ->and($fields['Bucket'])->toBe('my-worlds')
+        ->and($fields['Path style'])->toBe('No')
+        ->and($body)->not->toContain('not-a-real-secret-0123456789')->not->toContain('AKIAEXAMPLE0007XYZ');
+});
+
 test('a call to a tool it has not loaded yet runs anyway, instead of Groq’s 400', function () {
     config()->set('services.groq.key', 'test-key');
     config()->set('services.groq.model', 'openai/gpt-oss-120b');

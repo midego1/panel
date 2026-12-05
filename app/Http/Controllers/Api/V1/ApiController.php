@@ -7,6 +7,8 @@ use App\Api\ApiRunner;
 use App\Api\OpenApi;
 use App\Http\Controllers\Controller;
 use App\Mcp\McpContext;
+use App\Mcp\McpServer;
+use App\Mcp\Tool;
 use App\Mcp\ToolRegistry;
 use App\Support\Docs\DocsUrl;
 use Illuminate\Http\JsonResponse;
@@ -27,6 +29,9 @@ class ApiController extends Controller
         $body = $this->body($request);
         if ($body instanceof JsonResponse) {
             return $body;
+        }
+        if (($secret = self::secretInQuery($tool, $request)) !== null) {
+            return $this->answer(ApiRunner::error(400, 'secret_in_query', "Send {$secret} in the JSON body, not the query string: query strings end up in access logs."));
         }
         $path = array_map(fn ($v) => is_string($v) ? rawurldecode($v) : $v, array_diff_key($request->route()?->parameters() ?? [], ['tool' => true]));
         $arguments = ApiRunner::coerce($tool, [...$request->query(), ...$body, ...$path]);
@@ -101,6 +106,19 @@ class ApiController extends Controller
         }
 
         return $body;
+    }
+
+    /** The first secret, like secret_key or a password, sent in the query string instead of the body. */
+    private static function secretInQuery(Tool $tool, Request $request): ?string
+    {
+        $properties = (array) json_decode((string) json_encode($tool->inputSchema()['properties'] ?? []), true);
+        foreach (array_keys($request->query()) as $key) {
+            if (is_string($key) && McpServer::isSecret($key) && ($properties[$key]['type'] ?? null) !== 'boolean') {
+                return $key;
+            }
+        }
+
+        return null;
     }
 
     /** @param  array{0: int, 1: array<string, mixed>}  $answer */
