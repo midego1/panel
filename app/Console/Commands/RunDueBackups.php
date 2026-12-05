@@ -24,7 +24,8 @@ class RunDueBackups extends Command
             ->get();
 
         foreach ($machines as $machine) {
-            $last = $machine->backups()->where('trigger', 'scheduled')->latest('id')->value('created_at');
+            // A database's own schedules run apart from the machine's.
+            $last = $machine->backups()->where('trigger', 'scheduled')->whereNull('backup_schedule_id')->latest('id')->value('created_at');
             if ($last !== null && $last->gt(now()->subHours(self::INTERVALS[$machine->backup_schedule]))) {
                 continue;
             }
