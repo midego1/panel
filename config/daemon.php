@@ -64,6 +64,11 @@ return [
     // (the backup_to job's keep), instead of always 7. Unset until a daemon
     // release carries it: machines keep 7 and the number can't be changed.
     'backup_keep_since' => env('DAEMON_BACKUP_KEEP_SINCE'),
+    // Keeping another number at the destination than on the machine (the
+    // backup_to job's destination_keep), for a database's own schedules.
+    // Unset until a daemon release carries it: a schedule keeps as many
+    // there as its machine keeps.
+    'backup_destination_keep_since' => env('DAEMON_BACKUP_DESTINATION_KEEP_SINCE'),
     'install_url' => env('DAEMON_INSTALL_URL', rtrim((string) env('APP_URL', ''), '/').'/install.sh'),
     'install_script' => null,
     'releases_url' => env('DAEMON_RELEASES_URL', 'https://releases.serveros.com'),
