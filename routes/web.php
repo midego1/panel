@@ -11,6 +11,7 @@ use App\Http\Controllers\AssistantController;
 use App\Http\Controllers\Auth\SocialLoginController;
 use App\Http\Controllers\BackupController;
 use App\Http\Controllers\BackupDestinationController;
+use App\Http\Controllers\BackupScheduleController;
 use App\Http\Controllers\BackupStorageController;
 use App\Http\Controllers\ChatAccountController;
 use App\Http\Controllers\ChatChannelsController;
@@ -296,6 +297,9 @@ Route::domain(Dashboard::host())
         Route::get('backups/{tab}', [BackupController::class, 'index'])->whereIn('tab', ['machines', 'destinations', 'history']);
         Route::put('machines/{machine}/backups', [BackupController::class, 'update'])->name('workspace.machines.backups.update');
         Route::post('machines/{machine}/backups/run', [BackupController::class, 'run'])->middleware('throttle:10,1')->name('workspace.machines.backups.run');
+        Route::post('machines/{machine}/backup-schedules', [BackupScheduleController::class, 'store'])->middleware('throttle:30,1')->name('workspace.machines.backup-schedules.store');
+        Route::put('machines/{machine}/backup-schedules/{schedule}', [BackupScheduleController::class, 'update'])->withoutScopedBindings()->middleware('throttle:30,1')->name('workspace.machines.backup-schedules.update');
+        Route::delete('machines/{machine}/backup-schedules/{schedule}', [BackupScheduleController::class, 'destroy'])->withoutScopedBindings()->name('workspace.machines.backup-schedules.destroy');
         Route::post('backups/{backup}/restore', [BackupController::class, 'restore'])->withoutScopedBindings()->middleware('throttle:10,1')->name('workspace.backups.restore');
         Route::post('backup-destinations', [BackupDestinationController::class, 'store'])->middleware('throttle:20,1')->name('workspace.backup-destinations.store');
         Route::put('backup-destinations/{destination}', [BackupDestinationController::class, 'update'])->withoutScopedBindings()->middleware('throttle:20,1')->name('workspace.backup-destinations.update');
