@@ -117,7 +117,7 @@ test('tools are listed by what the connection and role allow', function () {
     [$workspace] = backupLogSetup();
 
     $all = collect(mcpRequest($workspace, mcpKey($workspace), 'tools/list')->json('result.tools'))->keyBy('name');
-    expect($all->keys()->all())->toEqualCanonicalizing(['list_backups', 'list_backup_destinations', 'run_backup', 'restore_backup', 'update_backup_settings', 'search_logs', 'get_log_stats'])
+    expect($all->keys()->all())->toEqualCanonicalizing(['list_backups', 'list_backup_destinations', 'run_backup', 'restore_backup', 'update_backup_settings', 'set_backup_schedule', 'remove_backup_schedule', 'search_logs', 'get_log_stats'])
         ->and($all['list_backups']['annotations']['readOnlyHint'])->toBeTrue()
         ->and($all['restore_backup']['annotations'])->toMatchArray(['readOnlyHint' => false, 'destructiveHint' => true])
         ->and($all['restore_backup']['inputSchema']['required'])->toBe(['backup', 'confirm'])

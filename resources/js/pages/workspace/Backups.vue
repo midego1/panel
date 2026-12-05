@@ -8,6 +8,7 @@ import BackupMachinesTable from '@/components/backups/BackupMachinesTable.vue';
 import BackupsCards from '@/components/backups/BackupsCards.vue';
 import DestinationsTable from '@/components/backups/DestinationsTable.vue';
 import HistoryTable from '@/components/backups/HistoryTable.vue';
+import ServiceSchedulesDialog from '@/components/backups/ServiceSchedulesDialog.vue';
 import {
     destinationKind,
     firstError,
@@ -396,6 +397,26 @@ function openRestore(target: Restorable, cannot: string | null): void {
     restoreOpen.value = true;
 }
 
+// By ids, so the dialog follows the page as it reloads.
+const scheduling = ref<{ machineId: number; serviceKey: string } | null>(null);
+const schedulesOpen = ref(false);
+const scheduledMachine = computed(
+    () =>
+        props.machines.find((m) => m.id === scheduling.value?.machineId) ??
+        null,
+);
+const scheduledService = computed(
+    () =>
+        scheduledMachine.value?.serviceList.find(
+            (s) => s.key === scheduling.value?.serviceKey,
+        ) ?? null,
+);
+
+function openSchedules(machine: BackupMachine, service: BackupService): void {
+    scheduling.value = { machineId: machine.id, serviceKey: service.key };
+    schedulesOpen.value = true;
+}
+
 function restoreService(machine: BackupMachine, service: BackupService): void {
     if (!service.last) return;
     openRestore(
@@ -776,6 +797,7 @@ const starterKinds = computed(() => [
                     @save="saveMachine"
                     @run="backUp"
                     @restore="restoreService"
+                    @schedules="openSchedules"
                     @add-destination="addDestination()"
                 />
                 <p
@@ -854,6 +876,14 @@ const starterKinds = computed(() => [
         :editing="editing"
         :initial-type="initialType"
         :storage="storage ?? []"
+    />
+
+    <ServiceSchedulesDialog
+        v-model:open="schedulesOpen"
+        :machine="scheduledMachine"
+        :service="scheduledService"
+        :destinations="destinations"
+        :can-manage="canManage"
     />
 
     <Dialog v-model:open="restoreOpen">

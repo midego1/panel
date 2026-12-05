@@ -59,6 +59,7 @@ class MoveMachines
                 if ($machine->backup_destination_id !== null) {
                     $notes = [...$notes, ...$this->bringDestination($machine, $to, $movingIds, $copies, $rotate)];
                 }
+                $notes = [...$notes, ...$this->bringSchedules($machine, $to, $copies)];
 
                 Monitor::query()->where('machine_id', $machine->id)->update(['workspace_id' => $to->id]);
 
@@ -237,6 +238,34 @@ class MoveMachines
         $machine->backups()->where('backup_destination_id', $destination->id)->update(['backup_destination_id' => $copyId]);
 
         return [];
+    }
+
+    /**
+     * A database's own schedules follow it when their destination came
+     * along (moved, or copied for this move); the others stop.
+     *
+     * @param  array<int, int>  $copies
+     * @return list<string>
+     */
+    private function bringSchedules(Machine $machine, Workspace $to, array $copies): array
+    {
+        $notes = [];
+        foreach ($machine->backupSchedules()->with('destination')->get() as $schedule) {
+            $from = $schedule->backup_destination_id;
+            if ($schedule->destination->workspace_id === $to->id) {
+                continue;
+            }
+            if (isset($copies[$from])) {
+                $schedule->forceFill(['backup_destination_id' => $copies[$from]])->save();
+                $machine->backups()->where('backup_schedule_id', $schedule->id)->update(['backup_destination_id' => $copies[$from]]);
+
+                continue;
+            }
+            $schedule->delete();
+            $notes[] = "{$machine->name}: {$schedule->service_name}’s own schedule to {$schedule->destination->name} stopped, as that destination stays behind.";
+        }
+
+        return $notes;
     }
 
     private function dropFromFleetPage(Workspace $from, int $machineId): void
