@@ -8,6 +8,9 @@ use App\Models\Machine;
 use App\Models\Workspace;
 use App\Support\Activity\ActivityLine;
 use App\Support\DaemonJobQueue;
+use App\Support\Deploys\BuildSettings;
+use App\Support\Integrations\IntegrationFailed;
+use App\Support\Integrations\OpenBao\OpenBaoProvider;
 use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Monitors\HostResolver;
 use Illuminate\Http\Client\Request as HttpRequest;
@@ -69,11 +72,14 @@ function secretsMachine(Workspace $workspace, bool $deploySecrets = true): Machi
     return $machine;
 }
 
-/** @param  array<string, string>  $env */
-function secretsDeploy(Machine $machine, array $env): DaemonJob
+/**
+ * @param  array<string, string>  $env
+ * @param  array<string, mixed>  $more  the rest of the job, like its build
+ */
+function secretsDeploy(Machine $machine, array $env, array $more = []): DaemonJob
 {
     return app(DaemonJobQueue::class)->deploy($machine, $machine->workspace->owner, [
-        'type' => 'deploy', 'service' => 'shop', 'repo' => 'https://example.com/acme/shop.git', 'commit' => str_repeat('a', 40), 'env' => $env,
+        'type' => 'deploy', 'service' => 'shop', 'repo' => 'https://example.com/acme/shop.git', 'commit' => str_repeat('a', 40), 'env' => $env, ...$more,
     ]);
 }
 
@@ -160,7 +166,9 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
     $arranged = $arrange($workspace, $bao);
     $machine = $arranged instanceof Machine ? $arranged : secretsMachine($workspace);
 
-    expect(fn () => secretsDeploy($machine, $env))->toThrow(RuntimeException::class, $message);
+    // A build that is given SITE_KEY, as a Dockerfile app's build is when the setting's Build switch is on.
+    $build = ['build' => ['method' => 'dockerfile', 'args' => ['SITE_KEY' => 'bao://secret/shop#site']]];
+    expect(fn () => secretsDeploy($machine, $env, isset($env['APP_ENV']) ? $build : []))->toThrow(RuntimeException::class, $message);
 
     $job = DaemonJob::query()->sole();
     expect($job->state)->toBe('refused')
@@ -186,6 +194,16 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
         fn (Workspace $w) => secretsAccount($w),
         ['DB_PASSWORD' => 'bao://secret/shop'],
         'DB_PASSWORD isn’t a secret reference ServerOS can read. Write it like bao://secret/shop#DB_PASSWORD: the mount, the secret, then the key.',
+    ],
+    'a key longer than machines take' => [
+        fn (Workspace $w) => secretsAccount($w),
+        ['DB_PASSWORD' => 'bao://secret/shop#'.str_repeat('k', 129)],
+        'DB_PASSWORD isn’t a secret reference ServerOS can read. Write it like bao://secret/shop#DB_PASSWORD: the mount, the secret, then the key.',
+    ],
+    'a reference only the build would get' => [
+        fn (Workspace $w) => secretsAccount($w),
+        ['APP_ENV' => 'production'],
+        'SITE_KEY points at a secret in OpenBao, and only the running app gets those, not its build. Tick Runtime for it, or give the build a plain value.',
     ],
     'a secret OpenBao doesn’t have' => [
         fn (Workspace $w) => secretsAccount($w),
@@ -281,4 +299,34 @@ test('a token something else unwrapped first is in the activity log by app, mach
             'after' => '(API_KEY, DB_PASSWORD from OpenBao at bao.example.com:8200). Something else unwrapped it first, so the deploy stopped. OpenBao’s audit log shows who.',
             'tone' => 'bad',
         ]);
+});
+
+test('a build is never given a reference, only the running app its value', function () {
+    $bao = secretsBao();
+    $bao->secrets['secret/data/shop']['site'] = 'value-the-panel-never-sees';
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $file = BuildSettings::BUILD_ENV_FILE;
+
+    $job = secretsDeploy(secretsMachine($workspace), ['NEXT_PUBLIC_SITE' => 'bao://secret/shop#site', 'NEXT_PUBLIC_NAME' => 'Shop'], [
+        'build' => ['method' => 'dockerfile', 'args' => ['NEXT_PUBLIC_SITE' => 'bao://secret/shop#site', 'NEXT_PUBLIC_NAME' => 'Shop']],
+        'files' => [$file => "NEXT_PUBLIC_NAME=\"Shop\"\nNEXT_PUBLIC_SITE=\"bao://secret/shop#site\"\n"],
+    ]);
+
+    [$sent] = secretsSent();
+    expect($sent['build']['args'])->toBe(['NEXT_PUBLIC_NAME' => 'Shop'])
+        ->and($sent['files'][$file])->toBe("NEXT_PUBLIC_NAME=\"Shop\"\n")
+        ->and($sent['env'])->toBe(['NEXT_PUBLIC_NAME' => 'Shop'])
+        ->and($sent['secrets']['wraps'][0]['env'])->toBe(['NEXT_PUBLIC_SITE' => 'site'])
+        // The job keeps what was asked for: it's only left out as it goes to the machine.
+        ->and($job->fresh()->command['job']['build']['args']['NEXT_PUBLIC_SITE'])->toBe('bao://secret/shop#site');
+
+    // A build that held nothing else is sent an empty list, never none, as BuildSettings sends one.
+    secretsDeploy(secretsMachine($workspace), ['SITE' => 'bao://secret/shop#site'], ['build' => ['method' => 'dockerfile', 'args' => ['SITE' => 'bao://secret/shop#site']]]);
+    expect(json_decode(collect(Http::recorded())->map(fn (array $pair) => $pair[0])->filter(fn (HttpRequest $request) => str_ends_with($request->url(), '/commands'))->last()->body())->command->job->build->args)->toEqual((object) []);
+});
+
+test('a namespace longer than machines take is refused when connecting', function () {
+    expect(fn () => (new OpenBaoProvider)->verify(['url' => 'https://bao.example.com:8200', 'secret' => FakeOpenBao::TOKEN, 'namespace' => str_repeat('a', 257)]))
+        ->toThrow(fn (IntegrationFailed $e) => expect($e->field)->toBe('namespace'));
 });

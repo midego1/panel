@@ -6,6 +6,7 @@ use App\Models\Activity;
 use App\Models\Integration;
 use App\Models\Machine;
 use App\Models\Workspace;
+use App\Support\Deploys\BuildSettings;
 use App\Support\Integrations\IntegrationFailed;
 use RuntimeException;
 
@@ -34,7 +35,8 @@ final class SecretReferences
 
     private const string PATH = '/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)+$/';
 
-    private const string KEY = '/^[A-Za-z0-9_.-]+$/';
+    // As long as the daemon takes (valid_key): a longer one is refused here, before anything is sent.
+    private const string KEY = '/^[A-Za-z0-9_.-]{1,128}$/';
 
     /**
      * The settings in $env that are references, by name.
@@ -60,6 +62,59 @@ final class SecretReferences
         }
 
         return $found;
+    }
+
+    /**
+     * A deploy job with no reference in what its build is given: OpenBao
+     * settings are for the running app only, since the machine fills `env`
+     * from OpenBao and nothing else. A setting that holds one leaves the
+     * build arguments and the build's env file, where it would only be the
+     * bao:// text. One that is only for the build is refused instead of
+     * being dropped without a word.
+     *
+     * @param  array<array-key, mixed>  $job
+     * @return array<array-key, mixed>
+     *
+     * @throws RuntimeException in words for the person deploying
+     */
+    public static function outOfBuild(array $job): array
+    {
+        $isReference = fn (mixed $value): bool => is_string($value) && str_starts_with($value, self::SCHEME);
+        $env = (array) ($job['env'] ?? []);
+        if (is_array($job['build'] ?? null) && isset($job['build']['args'])) {
+            $args = (array) $job['build']['args'];
+            $references = array_filter($args, $isReference);
+            foreach (array_keys($references) as $name) {
+                if (! $isReference($env[$name] ?? null)) {
+                    throw new RuntimeException(self::say(':name points at a secret in OpenBao, and only the running app gets those, not its build. Tick Runtime for it, or give the build a plain value.', ['name' => (string) $name]));
+                }
+            }
+            if ($references !== []) {
+                // Kept even when empty, as BuildSettings leaves it: no args list reads as a build from before build settings.
+                $job['build']['args'] = (object) array_diff_key($args, $references);
+            }
+        }
+        $files = is_object($job['files'] ?? null) ? (array) $job['files'] : (is_array($job['files'] ?? null) ? $job['files'] : null);
+        $file = BuildSettings::BUILD_ENV_FILE;
+        if ($files !== null && is_string($files[$file] ?? null)) {
+            $all = array_filter(explode("\n", $files[$file]), fn (string $line) => trim($line) !== '');
+            $lines = array_filter($all, function (string $line) use ($isReference): bool {
+                [, $value] = [...explode('=', $line, 2), ''];
+
+                return ! $isReference(trim($value, '"'));
+            });
+            if ($lines === $all) {
+                return $job;
+            }
+            if ($lines === []) {
+                unset($files[$file]);
+            } else {
+                $files[$file] = implode("\n", $lines)."\n";
+            }
+            $job['files'] = (object) $files;
+        }
+
+        return $job;
     }
 
     /**

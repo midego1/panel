@@ -554,8 +554,12 @@ class DaemonJobQueue
      */
     private function withSecrets(Machine $machine, array $command): array
     {
+        if (($command['job']['type'] ?? null) !== 'deploy') {
+            return $command;
+        }
+        $command['job'] = SecretReferences::outOfBuild((array) $command['job']);
         $env = (array) ($command['job']['env'] ?? []);
-        if (($command['job']['type'] ?? null) !== 'deploy' || SecretReferences::in($env) === []) {
+        if (SecretReferences::in($env) === []) {
             return $command;
         }
         if (! self::canFetchSecrets($machine)) {
