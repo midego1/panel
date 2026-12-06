@@ -28,7 +28,7 @@ final class SecretReferences
      * the deploy starts, and one that waited longer fails there, to be
      * deployed again for fresh tokens.
      */
-    public const int WRAP_TTL = 600;
+    public const int WRAP_TTL = 180;
 
     /** The daemon's event for a token OpenBao turned down before it ran out: something else unwrapped it first. */
     public const string TOKEN_USED = 'secret_token_used';

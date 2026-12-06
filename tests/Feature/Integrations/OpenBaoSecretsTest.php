@@ -19,8 +19,8 @@ use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Tests\Support\FakeOpenBao;
 
-/** When the fake OpenBao's tokens run out: its creation_time, 2026-12-06T09:00:00.123456789Z, plus the 600 seconds asked for. */
-const SECRETS_EXPIRE = 1796548200;
+/** When the fake OpenBao's tokens run out: its creation_time, 2026-12-06T09:00:00.123456789Z, plus the 180 seconds asked for. */
+const SECRETS_EXPIRE = 1796547780;
 
 beforeEach(function () {
     Sleep::fake();
@@ -143,7 +143,7 @@ test('an AppRole account signs in for the wrapped reads in its namespace, then g
         'wraps' => [['token' => 's.wrap-1', 'expires_at' => SECRETS_EXPIRE, 'env' => ['DB_PASSWORD' => 'password']], ['token' => 's.wrap-2', 'expires_at' => SECRETS_EXPIRE, 'env' => ['MAIL_KEY' => 'key']]],
     ])
         ->and($bao->called())->toBe(['POST auth/approle/login', 'GET apps/shop/db', 'GET apps/shop/mail', 'POST auth/token/revoke-self'])
-        ->and($bao->calls[1])->toMatchArray(['token' => FakeOpenBao::LOGIN_TOKEN, 'namespace' => 'team-a', 'wrap' => '600'])
+        ->and($bao->calls[1])->toMatchArray(['token' => FakeOpenBao::LOGIN_TOKEN, 'namespace' => 'team-a', 'wrap' => '180'])
         ->and(json_encode($sent))->not->toContain(FakeOpenBao::LOGIN_TOKEN)->not->toContain(FakeOpenBao::SECRET_ID);
 });
 
