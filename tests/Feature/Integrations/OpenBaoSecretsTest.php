@@ -393,3 +393,24 @@ test('a deploy whose settings are all references still sends its settings as a m
     $body = collect(Http::recorded())->map(fn (array $pair) => $pair[0])->filter(fn (HttpRequest $request) => str_ends_with($request->url(), '/commands'))->sole()->body();
     expect($body)->toContain('"env":{}');
 });
+
+test('a daemon that says a token was used again and again gets one entry per app and machine every 5 minutes', function () {
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $machine = secretsMachine($workspace);
+    $used = fn (string $service) => test()->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [['v' => 1, 'kind' => 'event', 'payload' => [
+        'kind' => 'secret_token_used', 'severity' => 'warning', 'summary' => 'A one-time OpenBao token was already used', 'service' => $service,
+        'data' => ['host' => 'bao.example.com:8200', 'settings' => 'DB_PASSWORD'],
+    ]]]], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+    $entries = fn () => Activity::query()->where('action', 'secret.token_used')->pluck('subject')->all();
+
+    $used('shop');
+    $used('shop');
+    $used('shop');
+    // Another app on the same machine is its own entry.
+    $used('blog');
+    expect($entries())->toBe(['shop', 'blog']);
+
+    $this->travel(SecretReferences::TOKEN_USED_QUIET + 1)->seconds();
+    $used('shop');
+    expect($entries())->toBe(['shop', 'blog', 'shop']);
+});

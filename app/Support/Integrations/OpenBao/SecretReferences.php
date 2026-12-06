@@ -8,6 +8,7 @@ use App\Models\Machine;
 use App\Models\Workspace;
 use App\Support\Deploys\BuildSettings;
 use App\Support\Integrations\IntegrationFailed;
+use Illuminate\Support\Facades\Cache;
 use RuntimeException;
 
 /**
@@ -32,6 +33,9 @@ final class SecretReferences
 
     /** The daemon's event for a token OpenBao turned down before it ran out: something else unwrapped it first. */
     public const string TOKEN_USED = 'secret_token_used';
+
+    /** How long, in seconds, the same app on the same machine gets no second entry for that event. */
+    public const int TOKEN_USED_QUIET = 300;
 
     private const string PATH = '/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)+$/';
 
@@ -244,12 +248,17 @@ final class SecretReferences
      */
     public static function tokenUsed(Machine $machine, array $event): void
     {
+        $service = is_string($event['service'] ?? null) ? $event['service'] : null;
+        // Once per app and machine every few minutes: a daemon that sends the event again adds nothing.
+        if (! Cache::add('openbao:token-used:'.$machine->id.':'.hash('sha256', (string) $service), true, self::TOKEN_USED_QUIET)) {
+            return;
+        }
         $data = is_array($event['data'] ?? null) ? $event['data'] : [];
         $settings = array_values(array_filter(
             array_map(fn (string $name) => mb_substr(trim($name), 0, 100), explode(',', is_string($data['settings'] ?? null) ? $data['settings'] : '')),
             fn (string $name) => $name !== '',
         ));
-        Activity::system($machine->workspace_id, 'secret.token_used', is_string($event['service'] ?? null) ? $event['service'] : null, $machine, [
+        Activity::system($machine->workspace_id, 'secret.token_used', $service, $machine, [
             'host' => is_string($data['host'] ?? null) ? mb_substr($data['host'], 0, 255) : null,
             'settings' => array_slice($settings, 0, 50),
         ]);
