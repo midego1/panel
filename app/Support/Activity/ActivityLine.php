@@ -591,7 +591,7 @@ final class ActivityLine
         }
         $keeping = $t('keeping the last :count', ['count' => (string) (int) $meta['keep']]);
 
-        return $change === null ? $keeping : $t($change).', '.$keeping;
+        return $change === null ? $keeping : $t(':change, :keeping', ['change' => $t($change), 'keeping' => $keeping]);
     }
 
     /** @param  array<string, mixed>  $meta */

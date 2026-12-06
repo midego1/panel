@@ -611,6 +611,9 @@ test('a daemon that can keeps the number chosen, which decides what can still be
     expect($machine->fresh()->backup_keep)->toBe(3)
         ->and($activity->meta)->toMatchArray(['schedule' => 'daily', 'keep' => 3, 'keptBefore' => 7])
         ->and(ActivityLine::describe($activity, false)['after'])->toBe('to daily to R2, keeping the last 3');
+    app()->setLocale('zh-CN');
+    expect(ActivityLine::describe($activity, false)['after'])->toBe('改为 每天，目标为 R2，保留最近 3 个');
+    app()->setLocale('en');
 
     $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'weekly'])
         ->assertSessionHasNoErrors();

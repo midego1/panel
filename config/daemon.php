@@ -63,6 +63,9 @@ return [
     // Keeping a chosen number of backups of each service on the machine
     // (the backup_to job's keep), instead of always 7. Unset until a daemon
     // release carries it: machines keep 7 and the number can't be changed.
+    // It must name the first daemon release that has serveroshq/daemon#49
+    // (keep, and counting only backups the panel can restore), not
+    // v0.1.1-pre.55: an older daemon ignores keep without an error.
     'backup_keep_since' => env('DAEMON_BACKUP_KEEP_SINCE'),
     'install_url' => env('DAEMON_INSTALL_URL', rtrim((string) env('APP_URL', ''), '/').'/install.sh'),
     'install_script' => null,
