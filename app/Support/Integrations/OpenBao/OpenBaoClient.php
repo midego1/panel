@@ -178,6 +178,7 @@ final class OpenBaoClient extends ProviderClient
         $answer = (new self($this->address, $this->token, $this->namespace, max(1, $ttl), $this->quick))->get($path);
         $info = $answer['wrap_info'] ?? null;
         $token = is_array($info) ? ($info['token'] ?? null) : null;
+        // A proxy that drops X-Vault-Wrap-TTL gets the plain secret here instead: it's refused, never kept, logged or put in the message.
         if (! is_string($token) || $token === '') {
             throw new IntegrationFailed($this->t('OpenBao answered without a one-time token for the secret. Check nothing between ServerOS and OpenBao drops the X-Vault-Wrap-TTL header.'), IntegrationFailed::UNAVAILABLE);
         }

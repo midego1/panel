@@ -66,6 +66,9 @@ final class FakeOpenBao
     /** @var list<string> API paths where it takes the connection and never answers, so the client times out */
     public array $hanging = [];
 
+    /** Whether something in front of it drops X-Vault-Wrap-TTL, so a read the panel asked for wrapped answers with the plain secret */
+    public bool $dropsWrapHeader = false;
+
     /** @var list<array{token: string, path: string, ttl: string}> the wrapping tokens handed out */
     public array $wrapped = [];
 
@@ -127,7 +130,7 @@ final class FakeOpenBao
             $method === 'POST' && $path === 'auth/token/revoke-self' => Http::response(null, 204),
             $method === 'GET' && str_starts_with($path, 'sys/internal/ui/mounts/') => $this->mount(substr($path, strlen('sys/internal/ui/mounts/'))),
             $method === 'GET' && in_array($path, $this->unreadable, true) => Http::response(['errors' => ['1 error occurred:\n\t* permission denied\n\n']], 403),
-            $method === 'GET' && isset($this->secrets[$path]) => $this->secret($path, end($this->calls)['wrap']),
+            $method === 'GET' && isset($this->secrets[$path]) => $this->secret($path, $this->dropsWrapHeader ? null : end($this->calls)['wrap']),
             default => Http::response(['errors' => ['unsupported path']], 404),
         };
     }

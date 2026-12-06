@@ -15,6 +15,9 @@ use App\Support\Integrations\OpenBao\OpenBaoProvider;
 use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Monitors\HostResolver;
 use Illuminate\Http\Client\Request as HttpRequest;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
@@ -413,4 +416,26 @@ test('a daemon that says a token was used again and again gets one entry per app
     $this->travel(SecretReferences::TOKEN_USED_QUIET + 1)->seconds();
     $used('shop');
     expect($entries())->toBe(['shop', 'blog', 'shop']);
+});
+
+test('a proxy that drops the wrap header gets the deploy refused, and the plain value it let through is kept nowhere', function () {
+    $bao = secretsBao();
+    $bao->dropsWrapHeader = true;
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $logged = [];
+    Event::listen(MessageLogged::class, function (MessageLogged $message) use (&$logged) {
+        $logged[] = $message->message.json_encode($message->context);
+    });
+    Exceptions::fake();
+
+    expect(fn () => secretsDeploy(secretsMachine($workspace), ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))
+        ->toThrow(RuntimeException::class, 'OpenBao answered without a one-time token for the secret. Check nothing between ServerOS and OpenBao drops the X-Vault-Wrap-TTL header.');
+
+    // OpenBao did answer with the value: the panel read it and threw it away.
+    expect(collect($bao->calls)->where('path', 'secret/data/shop')->count())->toBe(1)
+        ->and(secretsSent())->toBe([]);
+    $kept = json_encode([DaemonJob::query()->get()->toArray(), Activity::query()->get()->toArray(), $logged]);
+    expect($kept)->not->toContain('value-the-panel-never-sees');
+    Exceptions::assertNothingReported();
 });
