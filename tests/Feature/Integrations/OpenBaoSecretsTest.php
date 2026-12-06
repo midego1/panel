@@ -6,6 +6,7 @@ use App\Models\DaemonJob;
 use App\Models\Integration;
 use App\Models\Machine;
 use App\Models\Workspace;
+use App\Support\Activity\ActivityLine;
 use App\Support\DaemonJobQueue;
 use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Monitors\HostResolver;
@@ -15,12 +16,14 @@ use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Tests\Support\FakeOpenBao;
 
+/** When the fake OpenBao's tokens run out: its creation_time, 2026-12-06T09:00:00.123456789Z, plus the 600 seconds asked for. */
+const SECRETS_EXPIRE = 1796548200;
+
 beforeEach(function () {
     Sleep::fake();
     config()->set('daemon.commands_enabled', true);
     config()->set('daemon.gateway_internal_url', 'http://127.0.0.1:8090');
     config()->set('daemon.gateway_secret', 'test-gateway-secret');
-    config()->set('daemon.secrets_since', '0.2.0');
 
     app()->instance(HostResolver::class, new class extends HostResolver
     {
@@ -57,10 +60,11 @@ function secretsAccount(Workspace $workspace, array $credentials = [], string $m
     ]);
 }
 
-function secretsMachine(Workspace $workspace, string $version = '0.2.0'): Machine
+/** A machine whose daemon said in its hello whether deploys can carry `secrets`. */
+function secretsMachine(Workspace $workspace, bool $deploySecrets = true): Machine
 {
     $machine = Machine::factory()->for($workspace)->create(['name' => 'web-1']);
-    $machine->forceFill(['uid' => (string) Str::uuid(), 'last_seen_at' => now(), 'daemon_version' => $version])->save();
+    $machine->forceFill(['uid' => (string) Str::uuid(), 'last_seen_at' => now(), 'daemon_version' => '0.2.0', 'deploy_secrets' => $deploySecrets])->save();
 
     return $machine;
 }
@@ -101,7 +105,7 @@ test('a setting that points at a secret is sent as a one-time token, and neither
         ->and($sent['secrets'])->toBe([
             'address' => 'https://bao.example.com:8200',
             'kv' => 2,
-            'wraps' => [['token' => 's.wrap-1', 'env' => ['DB_PASSWORD' => 'DB_PASSWORD', 'STRIPE_KEY' => 'stripe']]],
+            'wraps' => [['token' => 's.wrap-1', 'expires_at' => SECRETS_EXPIRE, 'env' => ['DB_PASSWORD' => 'DB_PASSWORD', 'STRIPE_KEY' => 'stripe']]],
         ])
         // One wrapped read for the one secret, with the account's token.
         ->and($bao->called())->toBe(['GET secret/data/shop'])
@@ -130,7 +134,7 @@ test('an AppRole account signs in for the wrapped reads in its namespace, then g
         'address' => 'https://bao.example.com:8200',
         'namespace' => 'team-a',
         'kv' => 1,
-        'wraps' => [['token' => 's.wrap-1', 'env' => ['DB_PASSWORD' => 'password']], ['token' => 's.wrap-2', 'env' => ['MAIL_KEY' => 'key']]],
+        'wraps' => [['token' => 's.wrap-1', 'expires_at' => SECRETS_EXPIRE, 'env' => ['DB_PASSWORD' => 'password']], ['token' => 's.wrap-2', 'expires_at' => SECRETS_EXPIRE, 'env' => ['MAIL_KEY' => 'key']]],
     ])
         ->and($bao->called())->toBe(['POST auth/approle/login', 'GET apps/shop/db', 'GET apps/shop/mail', 'POST auth/token/revoke-self'])
         ->and($bao->calls[1])->toMatchArray(['token' => FakeOpenBao::LOGIN_TOKEN, 'namespace' => 'team-a', 'wrap' => '600'])
@@ -142,7 +146,7 @@ test('a deploy without references is sent as before, and OpenBao isn’t asked a
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     secretsAccount($workspace);
 
-    secretsDeploy(secretsMachine($workspace, '0.1.1-pre.46'), ['APP_ENV' => 'production', 'DOCS' => 'see bao://secret/shop#KEY']);
+    secretsDeploy(secretsMachine($workspace, deploySecrets: false), ['APP_ENV' => 'production', 'DOCS' => 'see bao://secret/shop#KEY']);
 
     [$sent] = secretsSent();
     expect($sent['env'])->toBe(['APP_ENV' => 'production', 'DOCS' => 'see bao://secret/shop#KEY'])
@@ -164,7 +168,7 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
         ->and(secretsSent())->toBe([]);
 })->with([
     'a daemon that can’t fetch secrets yet' => [
-        fn (Workspace $w) => tap(secretsMachine($w, '0.1.1-pre.52'), fn () => secretsAccount($w)),
+        fn (Workspace $w) => tap(secretsMachine($w, deploySecrets: false), fn () => secretsAccount($w)),
         ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
         'This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.',
     ],
@@ -213,6 +217,68 @@ test('a retried deploy asks for fresh tokens', function () {
     app(DaemonJobQueue::class)->retry($job, $workspace->owner);
 
     expect(array_column(array_column(array_column(secretsSent(), 'secrets'), 'wraps'), 0))
-        ->toBe([['token' => 's.wrap-1', 'env' => ['DB_PASSWORD' => 'DB_PASSWORD']], ['token' => 's.wrap-2', 'env' => ['DB_PASSWORD' => 'DB_PASSWORD']]])
+        ->toBe([['token' => 's.wrap-1', 'expires_at' => SECRETS_EXPIRE, 'env' => ['DB_PASSWORD' => 'DB_PASSWORD']], ['token' => 's.wrap-2', 'expires_at' => SECRETS_EXPIRE, 'env' => ['DB_PASSWORD' => 'DB_PASSWORD']]])
         ->and($bao->wrapped)->toHaveCount(2);
+});
+
+test('each token says when it runs out, from OpenBao’s creation time and ttl, and is sent without one OpenBao didn’t date', function (?string $created, ?int $expires) {
+    $bao = secretsBao();
+    $bao->wrapCreated = $created;
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+
+    secretsDeploy(secretsMachine($workspace), ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+
+    expect(secretsSent()[0]['secrets']['wraps'])->toBe([array_filter(['token' => 's.wrap-1', 'expires_at' => $expires, 'env' => ['DB_PASSWORD' => 'DB_PASSWORD']], fn (mixed $value) => $value !== null)]);
+})->with([
+    'nanoseconds, in UTC' => ['2026-12-06T09:00:00.123456789Z', SECRETS_EXPIRE],
+    'another offset' => ['2026-12-06T10:00:00+01:00', SECRETS_EXPIRE],
+    'not given' => [null, null],
+    'not a time' => ['soon', null],
+]);
+
+test('a daemon says in its hello whether deploys can carry secrets, and one that leaves it out is never sent them', function () {
+    secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace, deploySecrets: false);
+    $machine->forceFill(['certificate_serial' => 'abc123'])->save();
+    $hello = fn (array $extra) => $this->postJson('/api/gateway/hello', [
+        'serial' => 'abc123',
+        'hello' => ['machine_id' => $machine->uid, 'daemon_version' => '0.2.0', 'supported_majors' => [1], 'facts' => ['hostname' => 'web-1'], ...$extra],
+    ], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+
+    $hello(['deploy_secrets' => true]);
+    expect($machine->refresh()->deploy_secrets)->toBeTrue();
+    secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    expect(secretsSent())->toHaveCount(1);
+
+    // The same machine on an older daemon again: nothing in its hello, so the next deploy is refused.
+    $hello([]);
+    expect($machine->refresh()->deploy_secrets)->toBeFalse()
+        ->and(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))
+        ->toThrow(RuntimeException::class, 'This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.')
+        ->and(secretsSent())->toHaveCount(1);
+});
+
+test('a token something else unwrapped first is in the activity log by app, machine and setting, and other events are left alone', function () {
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $machine = secretsMachine($workspace);
+    $event = fn (string $kind) => ['v' => 1, 'kind' => 'event', 'payload' => [
+        'kind' => $kind, 'severity' => 'warning', 'summary' => 'A one-time OpenBao token for API_KEY, DB_PASSWORD was already used before this machine could unwrap it',
+        'detail' => 'OpenBao at bao.example.com:8200 turned the token down before it ran out.', 'service' => 'shop',
+        'data' => ['host' => 'bao.example.com:8200', 'settings' => 'API_KEY,DB_PASSWORD'],
+    ]];
+
+    $this->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [$event('secret_token_used'), $event('disk_threshold')]], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+
+    $used = Activity::query()->sole();
+    expect($used)->action->toBe('secret.token_used')->subject->toBe('shop')->machine_id->toBe($machine->id)->user_id->toBeNull()
+        ->and($used->meta)->toMatchArray(['host' => 'bao.example.com:8200', 'settings' => ['API_KEY', 'DB_PASSWORD']])
+        ->and(ActivityLine::describe($used, true))->toMatchArray([
+            'verb' => 'found a one-time OpenBao token already used for',
+            'subject' => 'shop',
+            'after' => '(API_KEY, DB_PASSWORD from OpenBao at bao.example.com:8200). Something else unwrapped it first, so the deploy stopped. OpenBao’s audit log shows who.',
+            'tone' => 'bad',
+        ]);
 });

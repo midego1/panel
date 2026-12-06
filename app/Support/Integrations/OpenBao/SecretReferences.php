@@ -2,7 +2,9 @@
 
 namespace App\Support\Integrations\OpenBao;
 
+use App\Models\Activity;
 use App\Models\Integration;
+use App\Models\Machine;
 use App\Models\Workspace;
 use App\Support\Integrations\IntegrationFailed;
 use RuntimeException;
@@ -20,8 +22,15 @@ final class SecretReferences
 {
     public const string SCHEME = 'bao://';
 
-    /** How long a machine has to unwrap a token, in seconds: it does so as the deploy starts. */
+    /**
+     * How long a machine has to unwrap a token, in seconds: it does so as
+     * the deploy starts, and one that waited longer fails there, to be
+     * deployed again for fresh tokens.
+     */
     public const int WRAP_TTL = 600;
+
+    /** The daemon's event for a token OpenBao turned down before it ran out: something else unwrapped it first. */
+    public const string TOKEN_USED = 'secret_token_used';
 
     private const string PATH = '/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)+$/';
 
@@ -93,7 +102,8 @@ final class SecretReferences
                 : $client->withToken($integration->credential('secret'));
             try {
                 foreach ($bySecret as $path => $settings) {
-                    $wraps[] = ['token' => $this->wrap($client, $path, array_keys($settings)), 'env' => $settings];
+                    $wrap = $this->wrap($client, $path, array_keys($settings));
+                    $wraps[] = array_filter(['token' => $wrap['token'], 'expires_at' => $wrap['expires_at'], 'env' => $settings], fn (mixed $value) => $value !== null);
                 }
             } finally {
                 // A wrapping token doesn't hang off the one that asked for it, so giving that back keeps them.
@@ -150,10 +160,11 @@ final class SecretReferences
 
     /**
      * @param  list<string>  $settings
+     * @return array{token: string, expires_at: int|null}
      *
      * @throws IntegrationFailed
      */
-    private function wrap(OpenBaoClient $client, string $path, array $settings): string
+    private function wrap(OpenBaoClient $client, string $path, array $settings): array
     {
         try {
             return $client->wrapped($path, self::WRAP_TTL);
@@ -165,6 +176,27 @@ final class SecretReferences
                 default => $e,
             };
         }
+    }
+
+    /**
+     * A machine says OpenBao turned down one of a deploy's tokens before it
+     * ran out, so something else unwrapped it first and may have read the
+     * secret. The deploy failed on the machine; this puts it in the
+     * activity log, naming the settings, never a value or a token.
+     *
+     * @param  array<array-key, mixed>  $event  the daemon's event: service, and data with host and settings
+     */
+    public static function tokenUsed(Machine $machine, array $event): void
+    {
+        $data = is_array($event['data'] ?? null) ? $event['data'] : [];
+        $settings = array_values(array_filter(
+            array_map(fn (string $name) => mb_substr(trim($name), 0, 100), explode(',', is_string($data['settings'] ?? null) ? $data['settings'] : '')),
+            fn (string $name) => $name !== '',
+        ));
+        Activity::system($machine->workspace_id, 'secret.token_used', is_string($event['service'] ?? null) ? $event['service'] : null, $machine, [
+            'host' => is_string($data['host'] ?? null) ? mb_substr($data['host'], 0, 255) : null,
+            'settings' => array_slice($settings, 0, 50),
+        ]);
     }
 
     /** @param  array<string, string>  $replace */

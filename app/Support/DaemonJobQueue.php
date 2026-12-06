@@ -568,12 +568,14 @@ class DaemonJobQueue
         return $command;
     }
 
-    /** Whether the daemon fetches a deploy's secret settings from OpenBao itself. */
+    /**
+     * Whether the daemon fetches a deploy's secret settings from OpenBao
+     * itself: it says so in its hello. One that doesn't would ignore
+     * `secrets` and deploy without those settings.
+     */
     public static function canFetchSecrets(Machine $machine): bool
     {
-        $since = config('daemon.secrets_since');
-
-        return is_string($since) && $since !== '' && self::atLeast($machine, $since);
+        return $machine->deploy_secrets;
     }
 
     public static function canFetchPrivate(Machine $machine): bool

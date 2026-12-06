@@ -64,6 +64,9 @@ final class FakeOpenBao
     /** @var list<array{token: string, path: string, ttl: string}> the wrapping tokens handed out */
     public array $wrapped = [];
 
+    /** When OpenBao says a wrapping token was made (wrap_info's creation_time, RFC 3339 with nanoseconds), or null to leave it out */
+    public ?string $wrapCreated = '2026-12-06T09:00:00.123456789Z';
+
     /** @var list<array{method: string, host: string, path: string, token: string|null, namespace: string|null, wrap: string|null, body: array<string, mixed>}> */
     public array $calls = [];
 
@@ -130,7 +133,7 @@ final class FakeOpenBao
         }
         $this->wrapped[] = ['token' => 's.wrap-'.(count($this->wrapped) + 1), 'path' => $path, 'ttl' => $wrapTtl];
 
-        return Http::response(['data' => null, 'wrap_info' => ['token' => end($this->wrapped)['token'], 'ttl' => (int) $wrapTtl, 'creation_path' => $path]]);
+        return Http::response(['data' => null, 'wrap_info' => array_filter(['token' => end($this->wrapped)['token'], 'ttl' => (int) $wrapTtl, 'creation_time' => $this->wrapCreated, 'creation_path' => $path], fn (mixed $value) => $value !== null)]);
     }
 
     /** @param  array<string, mixed>  $body */

@@ -5,6 +5,7 @@ namespace App\Support\Integrations\OpenBao;
 use App\Support\Integrations\IntegrationFailed;
 use App\Support\Integrations\PinnedAddress;
 use App\Support\Integrations\ProviderClient;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
@@ -150,12 +151,15 @@ final class OpenBaoClient extends ProviderClient
      * Reads a secret wrapped: OpenBao keeps the answer and gives a
      * single-use token for it that runs out after $ttl seconds, so the
      * values never come here. Whoever unwraps the token gets them, once.
+     * Also says when it runs out, in Unix seconds (wrap_info's creation_time
+     * plus its ttl), or null when OpenBao didn't say.
      *
      * @param  string  $path  the API path, like secret/data/shop
+     * @return array{token: string, expires_at: int|null}
      *
      * @throws IntegrationFailed
      */
-    public function wrapped(string $path, int $ttl): string
+    public function wrapped(string $path, int $ttl): array
     {
         $answer = (new self($this->address, $this->token, $this->namespace, max(1, $ttl)))->get($path);
         $info = $answer['wrap_info'] ?? null;
@@ -163,8 +167,19 @@ final class OpenBaoClient extends ProviderClient
         if (! is_string($token) || $token === '') {
             throw new IntegrationFailed($this->t('OpenBao answered without a one-time token for the secret. Check nothing between ServerOS and OpenBao drops the X-Vault-Wrap-TTL header.'), IntegrationFailed::UNAVAILABLE);
         }
+        $created = $info['creation_time'] ?? null;
+        $lasts = $info['ttl'] ?? null;
+        $expires = null;
+        if (is_string($created) && is_int($lasts) && $lasts > 0) {
+            try {
+                // RFC 3339, with up to nine digits of a second: only whole seconds are needed.
+                $expires = CarbonImmutable::parse(preg_replace('/(\.\d{6})\d+/', '$1', $created) ?? $created)->getTimestamp() + $lasts;
+            } catch (Throwable) {
+                $expires = null;
+            }
+        }
 
-        return $token;
+        return ['token' => $token, 'expires_at' => $expires];
     }
 
     protected function baseUrl(): string

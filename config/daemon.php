@@ -60,11 +60,6 @@ return [
     // network (elsewhere deploys, the upstreams and retire jobs). Unset
     // until a daemon release carries it.
     'multi_server_since' => env('DAEMON_MULTI_SERVER_SINCE'),
-    // Fetching a deploy's settings from the workspace's OpenBao (the deploy
-    // job's `secrets`). Unset until a daemon release carries it: a deploy
-    // with a bao:// setting is refused, never sent with the reference as
-    // its value.
-    'secrets_since' => env('DAEMON_SECRETS_SINCE'),
     'install_url' => env('DAEMON_INSTALL_URL', rtrim((string) env('APP_URL', ''), '/').'/install.sh'),
     'install_script' => null,
     'releases_url' => env('DAEMON_RELEASES_URL', 'https://releases.serveros.com'),

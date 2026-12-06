@@ -25,6 +25,7 @@ use App\Support\Fixes\FixRunner;
 use App\Support\Health\JobAlerts;
 use App\Support\Images\ImageUpdates;
 use App\Support\Integrations\GitLab\GitLabHooks;
+use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Integrations\Sentry\SentryReleases;
 use App\Support\Integrations\Slack\SlackChat;
 use App\Support\Logs\LogIngest;
@@ -88,6 +89,7 @@ class DaemonGatewayController extends Controller
             'hello.updates_automatic' => ['nullable', 'boolean'],
             'hello.pinned_version' => ['nullable', 'string', 'max:40'],
             'hello.proxy' => ['nullable', 'string', 'in:caddy,nginx,apache,traefik,none'],
+            'hello.deploy_secrets' => ['nullable', 'boolean'],
         ]);
         $machine = Machine::query()->where('certificate_serial', $data['serial'])->where('uid', $data['hello']['machine_id'])->first();
         if ($machine === null) {
@@ -103,6 +105,8 @@ class DaemonGatewayController extends Controller
             'name' => self::nameAfterHello($machine, $data['hello']['facts']),
             ...MachineMetadata::fromFacts($machine, $data['hello']['facts'], DaemonFacts::provider($data['hello']['facts'])),
             'daemon_version' => $data['hello']['daemon_version'],
+            // Older daemons leave it out, and would deploy without the settings `secrets` fills.
+            'deploy_secrets' => ($data['hello']['deploy_secrets'] ?? null) === true,
             'facts' => $data['hello']['facts'],
             'ip_address' => DaemonFacts::address($data['hello']['facts'], $machine->ip_address),
             'last_seen_at' => now(),
@@ -187,6 +191,11 @@ class DaemonGatewayController extends Controller
                     break;
                 case 'logs':
                     LogIngest::store($machine, $payload);
+                    break;
+                case 'event':
+                    if (($payload['kind'] ?? null) === SecretReferences::TOKEN_USED) {
+                        SecretReferences::tokenUsed($machine, $payload);
+                    }
                     break;
                 case 'facts':
                     $changes['facts'] = $payload;
