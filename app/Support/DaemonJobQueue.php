@@ -817,8 +817,11 @@ class DaemonJobQueue
         }
 
         try {
-            $command = $this->withSecrets($machine, $command);
-            $this->gateway->dispatch($machine, $record->id, $this->withRegistryLogins($machine, $this->withRepoToken($machine, self::withMaps($command))));
+            $command = $this->withRegistryLogins($machine, $this->withRepoToken($machine, self::withMaps($command)));
+            // OpenBao's one-time tokens last, right before the job goes: one minted for a deploy refused above would never be used.
+            // withMaps again, so settings that were all references still go as an empty map.
+            $command = self::withMaps($this->withSecrets($machine, $command));
+            $this->gateway->dispatch($machine, $record->id, $command);
         } catch (RuntimeException $e) {
             $record->forceFill([
                 'state' => 'refused',

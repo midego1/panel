@@ -361,3 +361,35 @@ test('an OpenBao that never answers holds a deploy for one short try, then it is
     'the wrapped read' => [[], 'secret/data/shop'],
     'the AppRole sign-in' => [['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID, 'auth_mount' => 'approle'], 'auth/approle/login'],
 ]);
+
+test('a deploy refused as it is sent never mints a token, since tokens are asked for last', function () {
+    $bao = secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    // A private repository on a daemon too old to be given its token: GitHubAppTest's set-up, refused as the repository token is added.
+    openssl_pkey_export(openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]), $pem);
+    config()->set('services.github_app', ['id' => '12345', 'slug' => 'serveros', 'client_id' => 'Iv1.abc', 'client_secret' => 'shh', 'private_key' => base64_encode($pem)]);
+    config()->set('daemon.repo_token_since', '9.0.0');
+    $workspace->githubInstallations()->create(['installation_id' => 777, 'account_login' => 'acme', 'account_type' => 'Organization']);
+    Http::fake(['api.github.com/app/installations/777/access_tokens' => Http::response(['token' => 'ghs_deploy'], 201)]);
+    $machine = secretsMachine($workspace);
+
+    expect(fn () => app(DaemonJobQueue::class)->deploy($machine, $workspace->owner, [
+        'type' => 'deploy', 'service' => 'shop', 'repo' => 'https://github.com/acme/shop', 'commit' => str_repeat('a', 40), 'env' => ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
+    ]))->toThrow(RuntimeException::class, 'daemon is too old to deploy private repositories');
+
+    expect($bao->wrapped)->toBe([])
+        ->and($bao->calls)->toBe([])
+        ->and(DaemonJob::query()->sole()->state)->toBe('refused');
+});
+
+test('a deploy whose settings are all references still sends its settings as a map', function () {
+    secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+
+    secretsDeploy(secretsMachine($workspace), ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+
+    $body = collect(Http::recorded())->map(fn (array $pair) => $pair[0])->filter(fn (HttpRequest $request) => str_ends_with($request->url(), '/commands'))->sole()->body();
+    expect($body)->toContain('"env":{}');
+});
