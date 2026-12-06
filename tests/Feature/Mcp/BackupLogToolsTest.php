@@ -135,7 +135,11 @@ test('update_backup_settings sets how many backups the machine keeps, once its d
     [$workspace, $machine, $key] = backupLogSetup();
     $machine->forceFill(['backup_destination_id' => backupLogS3($workspace)->id, 'backup_schedule' => 'daily', 'daemon_version' => '0.1.1-pre.53'])->save();
 
-    expect(mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 14])['text'])->toContain('game-box keeps the last 7 backups of each service. Update its daemon')
+    expect(mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 14])['text'])->toContain('game-box keeps the last 7 backups of each service. The number can’t be chosen yet.')
+        ->and($machine->fresh()->backup_keep)->toBe(7);
+
+    config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
+    expect(mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 14])['text'])->toContain('game-box keeps the last 7 backups of each service. Update its daemon to choose a different number.')
         ->and($machine->fresh()->backup_keep)->toBe(7);
 
     config()->set('daemon.backup_keep_since', '0.1.1-pre.53');

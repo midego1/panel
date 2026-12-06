@@ -68,6 +68,7 @@ const props = defineProps<{
     summary: BackupsSummary;
     history: BackupRow[];
     storage?: StorageShortcut[];
+    keepReleased: boolean;
 }>();
 
 const page = usePage<{ workspaceAccess: WorkspaceAccess | null }>();
@@ -773,6 +774,7 @@ const starterKinds = computed(() => [
                     :can-manage="canManage"
                     :saving="saving"
                     :running="running"
+                    :keep-released="keepReleased"
                     @save="saveMachine"
                     @run="backUp"
                     @restore="restoreService"

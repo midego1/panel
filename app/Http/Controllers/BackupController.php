@@ -84,6 +84,7 @@ class BackupController extends Controller
                 'madeBy' => $madeBy[$d->id] ?? null,
             ]),
             'storage' => Gate::allows('manageMachines', $workspace) ? BackupStorage::shortcuts($workspace) : [],
+            'keepReleased' => DaemonJobQueue::backupKeepReleased(),
             'summary' => self::summary($machines, $recent, (int) $stored->sum(), $labels),
             'history' => function () use ($machines, $runner, $labels) {
                 $backups = Backup::query()
@@ -323,7 +324,9 @@ class BackupController extends Controller
 
     public static function cannotChooseKeep(Machine $machine): string
     {
-        return "{$machine->name} keeps the last ".BackupRunner::KEPT_ON_MACHINE.' backups of each service. Update its daemon to choose a different number.';
+        return DaemonJobQueue::backupKeepReleased()
+            ? "{$machine->name} keeps the last ".BackupRunner::KEPT_ON_MACHINE.' backups of each service. Update its daemon to choose a different number.'
+            : "{$machine->name} keeps the last ".BackupRunner::KEPT_ON_MACHINE.' backups of each service. The number can’t be chosen yet.';
     }
 
     #[Audited]

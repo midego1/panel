@@ -587,12 +587,18 @@ class DaemonJobQueue
         return is_string($since) && $since !== '' && self::atLeast($machine, $since);
     }
 
-    /** Whether the daemon keeps as many backups of each service as the machine's backup_keep says, not always 7. */
-    public static function canChooseBackupKeep(Machine $machine): bool
+    /** Whether any daemon release can keep a number of backups other than 7 (DAEMON_BACKUP_KEEP_SINCE is set). */
+    public static function backupKeepReleased(): bool
     {
         $since = config('daemon.backup_keep_since');
 
-        return is_string($since) && $since !== '' && self::atLeast($machine, $since);
+        return is_string($since) && $since !== '';
+    }
+
+    /** Whether the daemon keeps as many backups of each service as the machine's backup_keep says, not always 7. */
+    public static function canChooseBackupKeep(Machine $machine): bool
+    {
+        return self::backupKeepReleased() && self::atLeast($machine, (string) config('daemon.backup_keep_since'));
     }
 
     public static function canLimitResources(Machine $machine): bool
