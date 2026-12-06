@@ -56,7 +56,12 @@ final class SecretRotation
         $key = $job->machine_id.':'.$job->service;
         foreach ($accounts as $account) {
             $id = $account->id;
-            // Only an account that gets the app, or has it to forget, needs its row locked.
+            // Only an account that gets the app, or has it to forget, needs its row locked. Deciding
+            // that unlocked is safe: only another deploy of this app adds it. If that one's write
+            // lands after this read, the result is the same as handling this deploy first and the
+            // other second, an order a lock allows too, whichever of the two finished first. At
+            // worst the account keeps an older deploy's versions, so a check can say a secret
+            // changed for an app that no longer reads it, until its next deploy.
             if (($entry === null || $id !== $from) && ! array_key_exists($key, self::apps($account))) {
                 continue;
             }
