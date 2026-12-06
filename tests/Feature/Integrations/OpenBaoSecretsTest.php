@@ -98,6 +98,24 @@ function secretsSent(): array
         ->all();
 }
 
+test('on a version 2 mount a reference with data/ in front is the secret as written, and one without it gets data/ added', function () {
+    $bao = secretsBao();
+    $bao->secrets = [
+        'secret/data/x' => ['KEY' => 'the-secret-x'],
+        'secret/data/data/x' => ['KEY' => 'the-secret-data-x'],
+    ];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+
+    // secret/x and secret/data/x are the secret x. Only secret/data/data/x reaches the secret named data/x.
+    secretsDeploy($machine, ['A' => 'bao://secret/x#KEY', 'B' => 'bao://secret/data/x#KEY', 'C' => 'bao://secret/data/data/x#KEY']);
+
+    [$sent] = secretsSent();
+    expect($bao->called())->toBe(['GET secret/data/x', 'GET secret/data/data/x'])
+        ->and(array_column($sent['secrets']['wraps'], 'env'))->toBe([['A' => 'KEY', 'B' => 'KEY'], ['C' => 'KEY']]);
+});
+
 test('a setting that points at a secret is sent as a one-time token, and neither the value nor the token is kept', function () {
     $bao = secretsBao();
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
