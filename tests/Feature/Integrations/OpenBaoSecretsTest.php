@@ -360,6 +360,42 @@ test('a deploy no account knows the app from locks no account', function () {
     expect($transactions)->toBe(1)->and($account->refresh()->setting('apps'))->toBe([]);
 });
 
+test('an older deploy that reports while a newer one is deciding which accounts to lock ends as if it had reported first', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $older = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $older->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    $newer = secretsDeploy($machine, ['DB_PASSWORD' => 'a-plain-value']);
+    $newer->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+
+    // The older deploy's report lands right after the newer one read the accounts, before it skipped this one.
+    $pending = $older;
+    Integration::retrieved(function () use (&$pending) {
+        if ($pending !== null) {
+            $job = $pending;
+            $pending = null;
+            SecretRotation::deployed($job);
+        }
+    });
+    SecretRotation::deployed($newer);
+    $pending = null;
+
+    // The same as the newer deploy being handled first: the account keeps the older deploy's versions.
+    expect($account->refresh()->setting('apps')[$machine->id.':shop']['job'])->toBe($older->id);
+
+    // So a check can only say a secret changed, and the app's next deploy clears it.
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect(Activity::query()->where('action', 'secret.changed')->count())->toBe(1);
+    $next = secretsDeploy($machine, ['DB_PASSWORD' => 'a-plain-value']);
+    $next->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($next);
+    expect($account->refresh()->setting('apps'))->toBe([]);
+});
+
 test('a deploy that is refused leaves no read in the activity log', function () {
     secretsBao();
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
