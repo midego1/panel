@@ -1125,7 +1125,7 @@ test('a newer deploy without secrets, or from another OpenBao, is never undone b
     'another OpenBao' => [['DB_PASSWORD' => 'bao://kv/shop#DB_PASSWORD']],
 ]);
 
-test('a deploy again that fails unexpectedly for one app is reported, and the other apps are still told and deployed', function () {
+test('a deploy again that fails unexpectedly for one app is reported and said as not deployed again, and the other apps are still told and deployed', function () {
     $bao = secretsBao();
     $bao->versions = ['secret/metadata/shop' => 3];
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
@@ -1155,5 +1155,37 @@ test('a deploy again that fails unexpectedly for one app is reported, and the ot
 
     Exceptions::assertReported(fn (LogicException $e) => $e->getMessage() === 'something no one expected');
     expect($retried)->toBe(['shop'])
-        ->and(Activity::query()->where('action', 'secret.changed')->pluck('meta', 'subject')->map(fn (array $meta) => $meta['redeploy'])->all())->toBe(['shop' => 'started']);
+        ->and(Activity::query()->where('action', 'secret.changed')->orderBy('subject')->pluck('meta', 'subject')->map(fn (array $meta) => $meta['redeploy'])->all())->toBe(['blog' => 'failed', 'shop' => 'started'])
+        ->and(ActivityLine::describe(Activity::query()->where('action', 'secret.changed')->where('subject', 'blog')->sole(), true))->toMatchArray([
+            'after' => '(secret/shop). It wasn’t deployed again: something went wrong sending it. Deploy it again to pick it up.',
+            'tone' => 'warn',
+        ]);
+
+    // It isn't tried again every check: only the next new version is.
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect(Activity::query()->where('action', 'secret.changed')->count())->toBe(2);
+});
+
+test('a deploy again that was made before something after it failed is said as deployed again, not as failed', function () {
+    [$bao, $workspace, , $machine, $live] = rotatingApp();
+    $machine->forceFill(['app_settings' => ['shop' => ['redeploy_on_secret_change' => true]]])->save();
+    $this->mock(DaemonJobQueue::class, function ($queue) {
+        $queue->shouldReceive('unavailable')->andReturnNull();
+        // The deploy is made and sent, then writing its activity entry fails.
+        $queue->shouldReceive('retry')->andReturnUsing(function (DaemonJob $job, User $user, string $trigger) {
+            DaemonJob::query()->create([
+                'id' => (string) Str::uuid(), 'machine_id' => $job->machine_id, 'user_id' => $user->id, 'service' => $job->service, 'log' => [],
+                'kind' => 'deploy', 'state' => 'queued', 'command' => $job->command, 'trigger' => $trigger,
+            ]);
+
+            throw new LogicException('the activity log is down');
+        });
+    });
+    Exceptions::fake();
+
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    Exceptions::assertReported(fn (LogicException $e) => $e->getMessage() === 'the activity log is down');
+    expect(Activity::query()->where('action', 'secret.changed')->sole()->meta['redeploy'])->toBe('started');
 });
