@@ -148,7 +148,8 @@ final class SecretReferences
             $bySecret[self::apiPath($mount, $kv, $reference['path'])][$name] = $reference['key'];
         }
 
-        $client = new OpenBaoClient($address, '', $namespace);
+        // Asked once, briefly: the person deploying is waiting on this.
+        $client = (new OpenBaoClient($address, '', $namespace))->quick();
         $roleId = $integration->credential('role_id');
         $wraps = [];
         try {

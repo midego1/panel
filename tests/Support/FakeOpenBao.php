@@ -2,6 +2,8 @@
 
 namespace Tests\Support;
 
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -61,6 +63,9 @@ final class FakeOpenBao
     /** @var list<string> API paths the token's policy can't read */
     public array $unreadable = [];
 
+    /** @var list<string> API paths where it takes the connection and never answers, so the client times out */
+    public array $hanging = [];
+
     /** @var list<array{token: string, path: string, ttl: string}> the wrapping tokens handed out */
     public array $wrapped = [];
 
@@ -108,6 +113,9 @@ final class FakeOpenBao
         ];
         $known = in_array($token, [self::TOKEN, self::LOGIN_TOKEN], true);
         $namespace = end($this->calls)['namespace'];
+        if (in_array($path, $this->hanging, true)) {
+            return Create::rejectionFor(new ConnectException('cURL error 28: Operation timed out after 5001 milliseconds with 0 bytes received', $request->toPsrRequest()));
+        }
 
         return match (true) {
             $this->untrusted => Http::failedConnection('cURL error 60: SSL certificate problem: self-signed certificate (see https://curl.haxx.se/libcurl/c/libcurl-errors.html)')($request),

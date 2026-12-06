@@ -10,6 +10,7 @@ use App\Support\Activity\ActivityLine;
 use App\Support\DaemonJobQueue;
 use App\Support\Deploys\BuildSettings;
 use App\Support\Integrations\IntegrationFailed;
+use App\Support\Integrations\OpenBao\OpenBaoClient;
 use App\Support\Integrations\OpenBao\OpenBaoProvider;
 use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Monitors\HostResolver;
@@ -330,3 +331,33 @@ test('a namespace longer than machines take is refused when connecting', functio
     expect(fn () => (new OpenBaoProvider)->verify(['url' => 'https://bao.example.com:8200', 'secret' => FakeOpenBao::TOKEN, 'namespace' => str_repeat('a', 257)]))
         ->toThrow(fn (IntegrationFailed $e) => expect($e->field)->toBe('namespace'));
 });
+
+test('an OpenBao that never answers holds a deploy for one short try, then it is refused', function (array $credentials, string $hangs) {
+    $bao = secretsBao();
+    $bao->hanging = [$hangs];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace, $credentials);
+    $machine = secretsMachine($workspace);
+    $timeouts = [];
+    // What each request to OpenBao was allowed, as Guzzle is handed it.
+    Http::globalMiddleware(function (callable $handler) use (&$timeouts) {
+        return function ($request, array $options) use ($handler, &$timeouts) {
+            if (str_contains((string) $request->getUri(), '/v1/')) {
+                $timeouts[] = $options['timeout'] ?? null;
+            }
+
+            return $handler($request, $options);
+        };
+    });
+
+    expect(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))->toThrow(RuntimeException::class, 'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com).');
+
+    expect(collect($bao->calls)->where('path', $hangs)->count())->toBe(1)
+        ->and(array_unique($timeouts))->toBe([OpenBaoClient::QUICK_TIMEOUT])
+        ->and(DaemonJob::query()->sole()->state)->toBe('refused')
+        ->and(secretsSent())->toBe([]);
+    Sleep::assertNeverSlept();
+})->with([
+    'the wrapped read' => [[], 'secret/data/shop'],
+    'the AppRole sign-in' => [['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID, 'auth_mount' => 'approle'], 'auth/approle/login'],
+]);

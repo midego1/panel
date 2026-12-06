@@ -29,7 +29,21 @@ final class OpenBaoClient extends ProviderClient
         #[\SensitiveParameter] private readonly string $token = '',
         private readonly ?string $namespace = null,
         private readonly int $wrapTtl = 0,
+        private readonly bool $quick = false,
     ) {}
+
+    /** How long a deploy waits for OpenBao, in seconds, once, before it's refused: see quick(). */
+    public const int QUICK_TIMEOUT = 5;
+
+    /**
+     * The same client, asking once with a short timeout. For a deploy being
+     * sent: an OpenBao that takes the connection and never answers then
+     * holds the request for seconds, not the minute three tries can take.
+     */
+    public function quick(): self
+    {
+        return new self($this->address, $this->token, $this->namespace, $this->wrapTtl, true);
+    }
 
     /** The address as it's kept, from what was typed (a /v1 on the end is dropped). */
     public static function normalise(?string $url): ?string
@@ -66,7 +80,7 @@ final class OpenBaoClient extends ProviderClient
      */
     public function login(string $roleId, #[\SensitiveParameter] string $secretId, string $path = 'approle'): array
     {
-        $bare = new self($this->address, '', $this->namespace);
+        $bare = new self($this->address, '', $this->namespace, 0, $this->quick);
         try {
             $auth = $bare->post('auth/'.$path.'/login', ['role_id' => $roleId, 'secret_id' => $secretId])['auth'] ?? null;
         } catch (IntegrationFailed $e) {
@@ -144,7 +158,7 @@ final class OpenBaoClient extends ProviderClient
 
     public function withToken(#[\SensitiveParameter] string $token): self
     {
-        return new self($this->address, $token, $this->namespace);
+        return new self($this->address, $token, $this->namespace, 0, $this->quick);
     }
 
     /**
@@ -161,7 +175,7 @@ final class OpenBaoClient extends ProviderClient
      */
     public function wrapped(string $path, int $ttl): array
     {
-        $answer = (new self($this->address, $this->token, $this->namespace, max(1, $ttl)))->get($path);
+        $answer = (new self($this->address, $this->token, $this->namespace, max(1, $ttl), $this->quick))->get($path);
         $info = $answer['wrap_info'] ?? null;
         $token = is_array($info) ? ($info['token'] ?? null) : null;
         if (! is_string($token) || $token === '') {
@@ -225,7 +239,11 @@ final class OpenBaoClient extends ProviderClient
 
     protected function request(): PendingRequest
     {
-        return parent::request()->withOptions(PinnedAddress::options($this->address));
+        $request = parent::request()->withOptions(PinnedAddress::options($this->address));
+
+        return $this->quick
+            ? $request->timeout(self::QUICK_TIMEOUT)->connectTimeout(self::QUICK_TIMEOUT)->retry(1, 0, throw: false)
+            : $request;
     }
 
     // A certificate problem is kept to be said in words, and not tried again: it won't fix itself in a second.
