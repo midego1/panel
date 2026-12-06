@@ -49,6 +49,7 @@ final class SecretRotation
         'newer_live' => 'a newer deploy is live',
         'rolled_back' => 'it was rolled back since',
         'no_one' => 'no one in the workspace can deploy it',
+        'failed' => 'something went wrong sending it',
     ];
 
     /**
@@ -85,7 +86,8 @@ final class SecretRotation
             // lands after this read, the result is the same as handling this deploy first and the
             // other second, an order a lock allows too, whichever of the two finished first. At
             // worst the account keeps an older deploy's versions, so a check can say a secret
-            // changed for an app that no longer reads it, until its next deploy.
+            // changed for an app that no longer reads it, until its next deploy. It never
+            // sends that older deploy again: redeploy() only sends the live one.
             if (($entry === null || $id !== $from) && ! array_key_exists($key, self::apps($account))) {
                 continue;
             }
@@ -175,7 +177,15 @@ final class SecretRotation
             try {
                 $meta = ['integration' => $integration->id, 'account' => $integration->label, 'secrets' => $grown];
                 if (self::automatic($machine, $app['service'])) {
-                    $meta['redeploy'] = self::redeploy($machine, $app);
+                    // One that fails in a way no one expected is still said: as not deployed again, unless
+                    // its deploy was made before what failed (like the activity log), so it's running.
+                    $before = self::sentAgain($machine, $app['service']);
+                    try {
+                        $meta['redeploy'] = self::redeploy($machine, $app);
+                    } catch (Throwable $e) {
+                        report($e);
+                        $meta['redeploy'] = self::sentAgain($machine, $app['service']) > $before ? 'started' : 'failed';
+                    }
                 }
                 Activity::system($integration->workspace_id, 'secret.changed', $app['service'], $machine, $meta);
             } catch (Throwable $e) {
@@ -276,6 +286,13 @@ final class SecretRotation
         }
 
         return 'started';
+    }
+
+    /** How many deploys of the app a changed secret has sent again, not counting ones the queue refused. */
+    private static function sentAgain(Machine $machine, string $service): int
+    {
+        return DaemonJob::query()->where('machine_id', $machine->id)->where('service', $service)->where('kind', 'deploy')
+            ->where('trigger', self::TRIGGER)->where('state', '!=', 'refused')->count();
     }
 
     /**
