@@ -21,6 +21,7 @@ import type {
     PagerDutyRouting,
 } from '@/components/integrations/incidents';
 import IntegrationEventList from '@/components/integrations/IntegrationEventList.vue';
+import OpenBaoPaths from '@/components/integrations/OpenBaoPaths.vue';
 import OpenIncidents from '@/components/integrations/OpenIncidents.vue';
 import SentryApps from '@/components/integrations/SentryApps.vue';
 import GitLabProjects from '@/components/integrations/GitLabProjects.vue';
@@ -109,6 +110,7 @@ const props = defineProps<{
     incidents?: OpenIncident[] | null;
     linkedApps?: LinkedApp[] | null;
     account?: Record<string, unknown> | null;
+    openBaoPaths?: { paths: string[]; mount: string } | null;
 }>();
 
 const args = computed(() => ({
@@ -764,6 +766,13 @@ const fieldClass =
                         >
                     </div>
                 </section>
+
+                <OpenBaoPaths
+                    v-if="openBaoPaths"
+                    :paths="openBaoPaths.paths"
+                    :mount="openBaoPaths.mount"
+                    :integration-id="integration.id"
+                />
 
                 <section
                     v-if="usage.length"

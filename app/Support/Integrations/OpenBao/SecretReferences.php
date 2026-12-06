@@ -46,6 +46,12 @@ final class SecretReferences
     /** What a reference pasted with something around it has there: spaces, line breaks, quotes. */
     private const string AROUND = " \t\n\r\0\x0B\"'`";
 
+    /** How many allowed paths an account can have. */
+    public const int MAX_PATHS = 50;
+
+    // An allowed path: like a reference's, and may be only the mount.
+    private const string PREFIX = '/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)*$/';
+
     /**
      * The settings in $env that are references, by name.
      *
@@ -174,6 +180,12 @@ final class SecretReferences
             return ['env' => $env, 'secrets' => null];
         }
         $integration = $this->account($workspace, $references);
+        // Before anything is asked of OpenBao: a setting saved before the list was narrowed is caught here.
+        foreach ($references as $name => $reference) {
+            if (! self::allows($integration, $reference['path'])) {
+                throw new RuntimeException(self::outside($integration, $name, $reference['path']));
+            }
+        }
         $meta = $integration->meta ?? [];
         $address = (string) ($meta['address'] ?? $integration->credential('url'));
         if (preg_match('#^https://[A-Za-z0-9.\-\[\]:]+$#', $address) !== 1) {
@@ -234,11 +246,7 @@ final class SecretReferences
         }
         $chosen = null;
         foreach ($references as $name => $reference) {
-            $holding = array_values(array_filter($accounts, function (Integration $account) use ($reference) {
-                $mount = (string) ($account->meta['mount'] ?? '');
-
-                return $mount !== '' && str_starts_with($reference['path'], $mount.'/');
-            }));
+            $holding = self::holding($accounts, $reference['path']);
             if ($holding === []) {
                 throw new RuntimeException(self::say(':name points at :path, which isn’t in the mount of a connected OpenBao. Start it with the mount, like bao://:mount/shop#KEY.', ['name' => $name, 'path' => $reference['path'], 'mount' => (string) ($accounts[0]->meta['mount'] ?? OpenBaoProvider::DEFAULT_MOUNT)]));
             }
@@ -253,6 +261,125 @@ final class SecretReferences
         assert($chosen !== null);
 
         return $chosen;
+    }
+
+    /**
+     * Why one of the references in $set can't be saved, or null: one
+     * outside the paths its account allows, or one that isn't a reference.
+     * Anything else (no account, an unknown mount) is said when it's
+     * deployed.
+     *
+     * @param  array<array-key, mixed>  $set
+     */
+    public static function refusal(Workspace $workspace, array $set): ?string
+    {
+        try {
+            $references = self::in($set);
+        } catch (RuntimeException $e) {
+            return $e->getMessage();
+        }
+        if ($references === []) {
+            return null;
+        }
+        /** @var array<int, Integration> $accounts */
+        $accounts = $workspace->integrations()->where('provider', 'openbao')->orderBy('id')->get()->all();
+        foreach ($references as $name => $reference) {
+            foreach (self::holding($accounts, $reference['path']) as $account) {
+                if (! self::allows($account, $reference['path'])) {
+                    return self::outside($account, $name, $reference['path']);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The paths an account lets settings point at, as saved. None means any
+     * path its sign-in can read.
+     *
+     * @return list<string>
+     */
+    public static function allowedPaths(Integration $account): array
+    {
+        return array_values(array_filter((array) $account->setting('paths', []), 'is_string'));
+    }
+
+    /**
+     * A path as an allowed path is saved: no leading or trailing slash, no
+     * empty segments, and null when it isn't one, like one with a . or ..
+     * segment, a wildcard, or outside the account's mount.
+     */
+    public static function allowedPath(Integration $account, string $path): ?string
+    {
+        $path = trim((string) preg_replace('#/+#', '/', trim($path)), '/');
+        if (array_intersect(explode('/', $path), ['.', '..']) !== [] || preg_match(self::PREFIX, $path) !== 1) {
+            return null;
+        }
+        $mount = (string) ($account->meta['mount'] ?? '');
+
+        return $mount !== '' && ($path === $mount || str_starts_with($path, $mount.'/')) ? $path : null;
+    }
+
+    /**
+     * Whether a reference's path is one the account allows: always when it
+     * has no list, otherwise when it's in one of them, segment by segment
+     * and case by case as OpenBao reads paths. Both sides are compared as
+     * the path OpenBao is asked for, so secret/apps and secret/data/apps
+     * are the same on a version 2 mount, and secret/app doesn't allow
+     * secret/apps-other.
+     */
+    public static function allows(Integration $account, string $path): bool
+    {
+        $allowed = self::allowedPaths($account);
+        if ($allowed === []) {
+            return true;
+        }
+        $mount = (string) ($account->meta['mount'] ?? '');
+        $kv = (int) ($account->meta['kv'] ?? 2) === 1 ? 1 : 2;
+        if ($mount === '' || ! str_starts_with($path, $mount.'/')) {
+            return false;
+        }
+        $wanted = self::apiPath($mount, $kv, $path);
+        foreach ($allowed as $prefix) {
+            if ($prefix === $mount) {
+                return true;
+            }
+            if (! str_starts_with($prefix, $mount.'/')) {
+                continue;
+            }
+            $prefix = self::apiPath($mount, $kv, $prefix);
+            if ($wanted === $prefix || str_starts_with($wanted, $prefix.'/')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The connected accounts whose mount $path starts with.
+     *
+     * @param  array<int, Integration>  $accounts
+     * @return list<Integration>
+     */
+    private static function holding(array $accounts, string $path): array
+    {
+        return array_values(array_filter($accounts, function (Integration $account) use ($path) {
+            $mount = (string) ($account->meta['mount'] ?? '');
+
+            return $mount !== '' && str_starts_with($path, $mount.'/');
+        }));
+    }
+
+    private static function outside(Integration $account, string $name, string $path): string
+    {
+        return self::say(':name points at :path, which :label doesn’t allow. It allows :paths. Someone who can manage settings can change that in Integrations.', [
+            'name' => $name,
+            'path' => $path,
+            'label' => $account->label,
+            'paths' => implode(', ', self::allowedPaths($account)),
+        ]);
     }
 
     /**
