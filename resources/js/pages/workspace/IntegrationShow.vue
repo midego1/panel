@@ -114,6 +114,7 @@ const props = defineProps<{
         paths: string[];
         stale: string[];
         mount: string;
+        kv: number;
     } | null;
 }>();
 
@@ -776,6 +777,7 @@ const fieldClass =
                     :paths="openBaoPaths.paths"
                     :stale="openBaoPaths.stale"
                     :mount="openBaoPaths.mount"
+                    :kv="openBaoPaths.kv"
                     :integration-id="integration.id"
                 />
 

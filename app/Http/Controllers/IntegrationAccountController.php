@@ -87,6 +87,7 @@ class IntegrationAccountController extends Controller
                 'paths' => SecretReferences::allowedPaths($integration),
                 'stale' => SecretReferences::stalePaths($integration),
                 'mount' => (string) ($integration->meta['mount'] ?? ''),
+                'kv' => (int) ($integration->meta['kv'] ?? 2) === 1 ? 1 : 2,
             ] : null,
             'account' => $provider instanceof HasAccountPage ? Inertia::defer(fn () => $provider->accountPage($integration)) : null,
             'operations' => $integration->operations()->latest('id')->limit(8)->get()

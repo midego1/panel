@@ -12,11 +12,12 @@ import { onWorkspace } from '@/lib/workspaceRoute';
 import openBaoPathRoutes from '@/routes/workspace/integrations/openbao-paths';
 import type { Workspace } from '@/types';
 
-const { paths, stale, mount, integrationId } = defineProps<{
+const { paths, stale, mount, kv, integrationId } = defineProps<{
     paths: string[];
     // Saved before the mount was changed: they allow nothing.
     stale: string[];
     mount: string;
+    kv: number;
     integrationId: number;
 }>();
 const page = usePage<{ workspace: Workspace }>();
@@ -33,6 +34,11 @@ const url = computed(
 const editing = ref(false);
 const text = ref('');
 const form = useForm<{ paths: string[] }>({ paths: [] });
+const lines = computed(() =>
+    text.value.split('\n').filter((line) => line.trim() !== ''),
+);
+// Emptying a list that had paths opens every path again: say so before it's saved.
+const clearing = computed(() => paths.length > 0 && lines.value.length === 0);
 
 watch(editing, (open) => {
     if (!open) return;
@@ -42,7 +48,7 @@ watch(editing, (open) => {
 
 function save(): void {
     form.transform(() => ({
-        paths: text.value.split('\n').filter((line) => line.trim() !== ''),
+        paths: lines.value,
     })).put(url.value, {
         preserveScroll: true,
         onSuccess: () => (editing.value = false),
@@ -131,6 +137,14 @@ const error = computed(
                         :placeholder="`${mount}/apps`"
                         class="min-h-[88px] w-full rounded-[7px] border-[0.5px] border-edge-field bg-surface-field px-2.5 py-1.5 font-ui-mono text-[12px]/[18px] text-fg-primary shadow-field outline-none placeholder:text-fg-faint focus:border-[rgba(51,97,255,0.7)]"
                     />
+                    <p v-if="kv === 2" class="text-[12px]/4 text-fg-muted">
+                        {{
+                            $t(
+                                'On this mount :mount/data is the secret named data, not the whole mount. Write :mount for the whole mount.',
+                                { mount },
+                            )
+                        }}
+                    </p>
                     <p
                         v-if="stale.length"
                         class="text-[12px]/4 text-status-pending"
@@ -139,6 +153,16 @@ const error = computed(
                             $t(
                                 'Paths not in :mount are from before its mount changed and allow nothing. You can save with them or take them out.',
                                 { mount },
+                            )
+                        }}
+                    </p>
+                    <p
+                        v-if="clearing"
+                        class="text-[12px]/4 text-status-pending"
+                    >
+                        {{
+                            $t(
+                                'With no paths, settings can point at any secret the sign-in can read.',
                             )
                         }}
                     </p>
