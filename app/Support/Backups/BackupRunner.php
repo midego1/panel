@@ -359,6 +359,10 @@ class BackupRunner
             return;
         }
 
+        // Only a restore that worked lists its pre-restore snapshot, which is
+        // when the daemon starts counting it toward those kept. A failed
+        // one's stays on the machine uncounted, so retrying never pushes out
+        // the backup being restored.
         $safety = $job->result['pre_restore_snapshot'] ?? null;
         if ($state === 'succeeded' && is_string($safety) && $safety !== '') {
             $backup->machine->backups()->create([

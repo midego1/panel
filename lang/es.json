@@ -731,7 +731,7 @@
     "A language runtime.": "Un runtime de lenguaje.",
     "A line under the name": "Una línea bajo el nombre",
     "A line under the name.": "Una línea bajo el nombre.",
-    "A lower number removes the oldest at the next backup or restore. The snapshot taken before a restore counts too.": "Un número menor elimina los más antiguos en la próxima copia o restauración. La instantánea previa a una restauración también cuenta.",
+    "A lower number removes the oldest at the next backup or restore. A restore that works uses one too, for the snapshot taken before it.": "Un número menor elimina los más antiguos en la próxima copia o restauración. Una restauración que funciona también ocupa uno, por la instantánea tomada antes.",
     "A machine can have up to :max labels.": "Una máquina puede tener hasta :max etiquetas.",
     "A machine can’t keep its own backups, and :value.": "Una máquina no puede guardar sus propias copias, y :value.",
     "A machine restarts after its install only if an update needs it. Alerts about it are held for 10 minutes.": "Una máquina solo se reinicia tras su instalación si una actualización lo necesita. Las alertas sobre ella se retienen 10 minutos.",

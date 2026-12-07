@@ -461,7 +461,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                                     >
                                         {{
                                             $t(
-                                                'A lower number removes the oldest at the next backup or restore. The snapshot taken before a restore counts too.',
+                                                'A lower number removes the oldest at the next backup or restore. A restore that works uses one too, for the snapshot taken before it.',
                                             )
                                         }}
                                     </p>

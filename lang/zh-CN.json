@@ -731,7 +731,7 @@
     "A language runtime.": "语言运行时。",
     "A line under the name": "名称下方的一行文字",
     "A line under the name.": "名称下方的一行文字。",
-    "A lower number removes the oldest at the next backup or restore. The snapshot taken before a restore counts too.": "调低数量后，下次备份或恢复时会删除最旧的备份。恢复前创建的快照也会计入。",
+    "A lower number removes the oldest at the next backup or restore. A restore that works uses one too, for the snapshot taken before it.": "调低数量后，下次备份或恢复时会删除最旧的备份。成功的恢复也会占用一个名额，用于恢复前创建的快照。",
     "A machine can have up to :max labels.": "一台机器最多可以有 :max 个标签。",
     "A machine can’t keep its own backups, and :value.": "机器不能自行保存备份，并且 :value。",
     "A machine restarts after its install only if an update needs it. Alerts about it are held for 10 minutes.": "仅当更新需要时，机器才会在安装完成后重启。关于该机器的告警会暂缓 10 分钟。",

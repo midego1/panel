@@ -636,6 +636,39 @@ test('a daemon that can keeps the number chosen, which decides what can still be
         ->assertInertia(fn (Assert $page) => $page->where('machines.0.keep', 3)->where('machines.0.canChooseKeep', true)->etc());
 });
 
+test('a failed restore’s pre-restore snapshot never counts, so retrying it still finds the backup', function () {
+    config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
+    [$workspace, $machine, $base] = backupWorkspace();
+    $machine->forceFill(['daemon_version' => '0.1.1-pre.60', 'backup_keep' => 2])->save();
+    $a = finishedBackup($machine, 'a');
+    $b = finishedBackup($machine, 'b');
+    $restoreA = function () use ($workspace, $base, $a) {
+        $this->actingAs($workspace->owner)->postJson($base."/backups/{$a->id}/restore", ['confirm' => 'serveros-mc-mc-1'])->assertAccepted();
+
+        return DaemonJob::query()->findOrFail($a->fresh()->restore_job_id);
+    };
+
+    // The daemon keeps a failed restore's snapshot but leaves it uncounted,
+    // and the panel doesn't list it, so A stays one of the 2 kept.
+    foreach (['pre-1', 'pre-2'] as $pre) {
+        ingestJob($machine, $restoreA(), ['state' => 'failed', 'error' => ['phase' => 'restore', 'message' => "import failed; the data from before the restore is in pre-restore snapshot {$pre}"]]);
+        expect(Backup::query()->where('trigger', 'pre-restore')->exists())->toBeFalse()
+            ->and(app(BackupRunner::class)->cannotRestore($a->fresh()))->toBeNull();
+    }
+
+    $retry = $restoreA();
+    ingestJob($machine, $retry, ['state' => 'running']);
+    ingestJob($machine, $retry, ['state' => 'succeeded', 'result' => ['restored' => 'a', 'pre_restore_snapshot' => 'pre-3']]);
+    expect(collect(commandsSent())->pluck('command.job')->all())->each->toMatchArray(['type' => 'restore', 'snapshot' => 'a', 'keep' => 2]);
+
+    // Only the restore that worked counts: its snapshot and B are the 2 kept.
+    $undo = Backup::query()->where('trigger', 'pre-restore')->sole();
+    expect($undo->snapshot)->toBe('pre-3')
+        ->and(BackupRunner::keptOnMachine($machine->id, 'docker:mc', false, 2))->toBe([$undo->id, $b->id])
+        ->and(app(BackupRunner::class)->cannotRestore($b->fresh()))->toBeNull()
+        ->and(app(BackupRunner::class)->cannotRestore($a->fresh()))->toContain('no longer kept on game-box');
+});
+
 test('a restore the machine can’t find says why, in the activity too', function () {
     [$workspace, $machine, $base] = backupWorkspace();
     $backup = finishedBackup($machine, 'gone');
