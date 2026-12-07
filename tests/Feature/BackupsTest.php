@@ -13,6 +13,7 @@ use App\Support\Backups\BackupRunner;
 use App\Support\Backups\S3Probe;
 use App\Support\Monitors\HostResolver;
 use Illuminate\Http\Client\Request as GatewayRequest;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -611,11 +612,13 @@ test('a machine keeps fewer only once each service has backed up on a daemon tha
 
     // Before the update: one good backup, then six whose uploads failed. The
     // old daemon counted all seven, and the new one can't tell them apart.
-    $good = finishedBackup($machine, 'good');
+    $good = backedUp($workspace, $machine, $base, 'good');
     foreach (range(1, 6) as $i) {
-        $machine->backups()->create(['service' => 'docker:mc', 'service_name' => 'serveros-mc-mc-1', 'trigger' => 'scheduled', 'state' => 'failed']);
+        expect(backedUp($workspace, $machine, $base, "failed-{$i}", 'failed')->keep)->toBeNull();
     }
     $machine->forceFill(['daemon_version' => '0.1.1-pre.60'])->save();
+    $restorable = fn () => app(BackupRunner::class)->cannotRestore($good->fresh());
+    expect($restorable())->toBeNull();
 
     $why = 'Back up serveros-mc-mc-1 once more before game-box keeps fewer. Its daemon can’t tell failed uploads from before its update apart from good ones, so a lower number now could remove the only backup that worked.';
     $keep = fn (int $n) => $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'daily', 'keep' => $n]);
@@ -628,15 +631,56 @@ test('a machine keeps fewer only once each service has backed up on a daemon tha
     $keep(10)->assertSessionHasErrors(['keep' => $why]);
 
     // A failed upload on the new daemon doesn't count, so it doesn't help.
-    backedUp($workspace, $machine, $base, 'failed', 'failed');
+    expect(backedUp($workspace, $machine, $base, 'failed', 'failed')->keep)->toBe(14);
     $keep(3)->assertSessionHasErrors(['keep' => $why]);
 
-    backedUp($workspace, $machine, $base, 'new');
+    // At 14 the machine still has all 8 that count, the good one included.
+    $new = backedUp($workspace, $machine, $base, 'new');
+    expect($restorable())->toBeNull();
     $this->actingAs($workspace->owner)->get($base.'/backups')
         ->assertInertia(fn (Assert $page) => $page->where('machines.0.cannotKeepFewer', null)->etc());
+
+    // At 3 it keeps the new one and the two newest failed uploads, so the
+    // good one is no longer offered: the daemon removes it at its next prune.
     $keep(3)->assertSessionHasNoErrors();
     expect($machine->fresh()->backup_keep)->toBe(3)
-        ->and(app(BackupRunner::class)->cannotRestore($good->fresh()))->toBeNull();
+        ->and(BackupRunner::keptOnMachine($machine->fresh(), 'docker:mc'))->toBe([$new->id])
+        ->and($restorable())->toContain('no longer kept on game-box');
+});
+
+test('a failed upload on a daemon that wasn’t sent the number takes one of the places kept', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $machine->forceFill(['backup_destination_id' => s3Destination($workspace)->id])->save();
+    $good = array_map(fn (int $i) => backedUp($workspace, $machine, $base, "good-{$i}")->id, range(1, 6));
+    backedUp($workspace, $machine, $base, 'failed', 'failed');
+    // One the panel couldn't even send to the machine never took a place.
+    $machine->backups()->create(['service' => 'docker:mc', 'service_name' => 'serveros-mc-mc-1', 'trigger' => 'manual', 'state' => 'failed']);
+
+    // 7 places: the failed upload and the 6 good ones. The oldest of those
+    // goes with the snapshot taken before a restore.
+    expect(BackupRunner::keptOnMachine($machine->fresh(), 'docker:mc'))->toBe(array_reverse($good))
+        ->and(app(BackupRunner::class)->cannotRestore(Backup::query()->findOrFail($good[0])))->toContain('oldest backup game-box keeps')
+        ->and(app(BackupRunner::class)->cannotRestore(Backup::query()->findOrFail($good[1])))->toBeNull();
+
+    backedUp($workspace, $machine, $base, 'good-7');
+    expect(app(BackupRunner::class)->cannotRestore(Backup::query()->findOrFail($good[0])))->toContain('no longer kept on game-box');
+});
+
+test('remembering where a service’s backups start never drops another service’s', function () {
+    config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
+    [, $machine] = backupWorkspace();
+    $machine->forceFill(['daemon_version' => '0.1.1-pre.60'])->save();
+    $first = finishedBackup($machine, 'snap-1');
+    finishedBackup($machine, 'snap-2');
+
+    // Loaded before another request saved a place for a different service.
+    $stale = $machine->fresh();
+    DB::table('machines')->where('id', $machine->id)->update(['backup_kept_from' => json_encode(['docker:db' => 42])]);
+    BackupRunner::keep($stale, 14);
+
+    expect($machine->fresh()->backup_kept_from)->toBe(['docker:db' => 42, 'docker:mc' => $first->id])
+        ->and($stale->backup_kept_from)->toBe(['docker:db' => 42, 'docker:mc' => $first->id])
+        ->and($stale->isDirty('backup_kept_from'))->toBeFalse();
 });
 
 test('a backup queued before keeping more still prunes to the number it was sent', function () {

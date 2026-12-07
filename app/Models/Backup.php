@@ -16,6 +16,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string $service
  * @property string $service_name
  * @property string $trigger
+ * @property int|null $keep how many the daemon was told to keep when it took this, or null when it wasn't told
  * @property string $state
  * @property int|null $bytes
  * @property string|null $location
@@ -30,13 +31,13 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property-read Machine $machine
  * @property-read BackupDestination|null $destination
  */
-#[Fillable(['backup_destination_id', 'daemon_job_id', 'service', 'service_name', 'trigger', 'state'])]
+#[Fillable(['backup_destination_id', 'daemon_job_id', 'service', 'service_name', 'trigger', 'keep', 'state'])]
 class Backup extends Model
 {
     /** @return array<string, string> */
     protected function casts(): array
     {
-        return ['finished_at' => 'datetime', 'restored_at' => 'datetime'];
+        return ['finished_at' => 'datetime', 'restored_at' => 'datetime', 'keep' => 'integer'];
     }
 
     /** @return BelongsTo<Machine, $this> */
