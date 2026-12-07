@@ -122,15 +122,15 @@ test('allowed paths are saved without extra slashes, and . or .., wildcards or a
     $account = pathsAccount($workspace);
     $url = $workspace->url('/integrations/'.$account->id.'/openbao-paths');
 
-    $this->actingAs($workspace->owner)->put($url, ['paths' => ['/secret//apps/', 'secret/apps', '', 'secret/data/web']])->assertSessionHasNoErrors();
-    expect(SecretReferences::allowedPaths($account->refresh()))->toBe(['secret/apps', 'secret/data/web'])
+    $this->actingAs($workspace->owner)->put($url, ['paths' => ['/secret//apps/', 'secret/apps', '', 'secret/web']])->assertSessionHasNoErrors();
+    expect(SecretReferences::allowedPaths($account->refresh()))->toBe(['secret/apps', 'secret/web'])
         ->and(ActivityLine::describe(Activity::query()->where('action', 'integration.openbao_paths')->sole(), false))
-        ->toMatchArray(['verb' => 'changed the paths settings can point at in', 'after' => 'to secret/apps, secret/data/web']);
+        ->toMatchArray(['verb' => 'changed the paths settings can point at in', 'after' => 'to secret/apps, secret/web']);
 
     foreach (['secret/apps/../infra', 'secret/./apps', 'secret/apps/*', 'other/apps', 'Secret/apps'] as $bad) {
         $this->actingAs($workspace->owner)->put($url, ['paths' => [$bad]])->assertSessionHasErrors('paths');
     }
-    expect(SecretReferences::allowedPaths($account->refresh()))->toBe(['secret/apps', 'secret/data/web']);
+    expect(SecretReferences::allowedPaths($account->refresh()))->toBe(['secret/apps', 'secret/web']);
 
     // Emptied, any path is allowed again.
     $this->actingAs($workspace->owner)->put($url, ['paths' => []])->assertSessionHasNoErrors();
@@ -218,6 +218,24 @@ test('with no list, any path the sign-in can read is saved and deployed as befor
     expect(pathsSent())->toHaveCount(1)
         ->and($bao->called())->toBe(['GET secret/data/infra/root']);
 });
+
+test('on a version 2 mount a path is saved without data/, so both spellings are one entry', function (array $typed, array $saved, string $inside, string $outside, int $kv = 2) {
+    $workspace = Workspace::factory()->create();
+    $account = pathsAccount($workspace, kv: $kv);
+
+    $this->actingAs($workspace->owner)->put($workspace->url('/integrations/'.$account->id.'/openbao-paths'), ['paths' => $typed])->assertSessionHasNoErrors();
+
+    // What the saved path allows is what it allowed as typed.
+    expect(SecretReferences::allowedPaths($account->refresh()))->toBe($saved)
+        ->and(SecretReferences::allows($account, $inside))->toBeTrue()
+        ->and(SecretReferences::allows($account, $outside))->toBeFalse();
+})->with([
+    'with and without data/' => [['secret/apps', 'secret/data/apps', 'secret/data/apps/'], ['secret/apps'], 'secret/apps/shop', 'secret/web/shop'],
+    'the secret named data' => [['secret/data', 'secret/data/data'], ['secret/data'], 'secret/data/data/x', 'secret/data/x'],
+    'a secret whose name starts with data/' => [['secret/data/data/x'], ['secret/data/data/x'], 'secret/data/data/x/y', 'secret/data/x'],
+    'the whole mount' => [['secret'], ['secret'], 'secret/web/shop', 'other/web/shop'],
+    'version 1 keeps data/ as typed' => [['secret/apps', 'secret/data/apps'], ['secret/apps', 'secret/data/apps'], 'secret/data/apps/shop', 'secret/web/shop', 1],
+]);
 
 test('with no OpenBao connected, a setting that starts with bao:// is saved and deployed as plain text', function () {
     $bao = pathsBao();

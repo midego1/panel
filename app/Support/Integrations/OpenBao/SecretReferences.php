@@ -312,17 +312,34 @@ final class SecretReferences
     /**
      * A path as an allowed path is saved: no leading or trailing slash, no
      * empty segments, and null when it isn't one, like one with a . or ..
-     * segment, a wildcard, or outside the account's mount.
+     * segment, a wildcard, or outside the account's mount. On a version 2
+     * mount it's saved the way a reference is usually written, without
+     * data/ (secret/data/apps is saved as secret/apps), so the two spellings
+     * are one entry. A secret whose own name starts with data/ keeps data/
+     * twice, as its reference does.
      */
     public static function allowedPath(Integration $account, string $path): ?string
     {
-        $path = trim((string) preg_replace('#/+#', '/', trim($path)), '/');
+        $path = self::tidy($path);
         if (array_intersect(explode('/', $path), ['.', '..']) !== [] || preg_match(self::PREFIX, $path) !== 1) {
             return null;
         }
         $mount = (string) ($account->meta['mount'] ?? '');
+        if ($mount === '' || ($path !== $mount && ! str_starts_with($path, $mount.'/'))) {
+            return null;
+        }
+        if ($path === $mount || (int) ($account->meta['kv'] ?? 2) === 1) {
+            return $path;
+        }
+        $secret = substr(self::apiPath($mount, 2, $path), strlen($mount.'/data/'));
 
-        return $mount !== '' && ($path === $mount || str_starts_with($path, $mount.'/')) ? $path : null;
+        return $mount.'/'.(str_starts_with($secret, 'data/') ? 'data/'.$secret : $secret);
+    }
+
+    /** A typed path without spaces around it, a slash at either end or empty segments. */
+    public static function tidy(string $path): string
+    {
+        return trim((string) preg_replace('#/+#', '/', trim($path)), '/');
     }
 
     /**
