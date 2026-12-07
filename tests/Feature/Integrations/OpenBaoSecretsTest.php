@@ -217,6 +217,16 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
         ['DB_PASSWORD' => 'bao://secret/shop'],
         'DB_PASSWORD isn’t a secret reference ServerOS can read. Write it like bao://secret/shop#DB_PASSWORD: the mount, the secret, then the key.',
     ],
+    'a reference with a newline at the end' => [
+        fn (Workspace $w) => secretsAccount($w),
+        ['DB_PASSWORD' => "bao://secret/shop#DB_PASSWORD\n"],
+        'DB_PASSWORD isn’t a secret reference ServerOS can read. Write it like bao://secret/shop#DB_PASSWORD: the mount, the secret, then the key.',
+    ],
+    'a reference with a newline before its key' => [
+        fn (Workspace $w) => secretsAccount($w),
+        ['DB_PASSWORD' => "bao://secret/shop\n#DB_PASSWORD"],
+        'DB_PASSWORD isn’t a secret reference ServerOS can read. Write it like bao://secret/shop#DB_PASSWORD: the mount, the secret, then the key.',
+    ],
     'a key longer than machines take' => [
         fn (Workspace $w) => secretsAccount($w),
         ['DB_PASSWORD' => 'bao://secret/shop#'.str_repeat('k', 129)],

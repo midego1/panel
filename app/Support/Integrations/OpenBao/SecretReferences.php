@@ -37,10 +37,11 @@ final class SecretReferences
     /** How long, in seconds, the same app on the same machine gets no second entry for that event. */
     public const int TOKEN_USED_QUIET = 300;
 
-    private const string PATH = '/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)+$/';
+    // \z, not $: $ also matches before a newline at the end, which the daemon would refuse.
+    private const string PATH = '/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)+\z/';
 
     // As long as the daemon takes (valid_key): a longer one is refused here, before anything is sent.
-    private const string KEY = '/^[A-Za-z0-9_.-]{1,128}$/';
+    private const string KEY = '/^[A-Za-z0-9_.-]{1,128}\z/';
 
     /**
      * The settings in $env that are references, by name.
