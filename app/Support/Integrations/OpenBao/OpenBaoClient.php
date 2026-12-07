@@ -5,6 +5,7 @@ namespace App\Support\Integrations\OpenBao;
 use App\Support\Integrations\IntegrationFailed;
 use App\Support\Integrations\PinnedAddress;
 use App\Support\Integrations\ProviderClient;
+use ArrayObject;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -24,6 +25,7 @@ final class OpenBaoClient extends ProviderClient
     /** OpenBao's own words for the last failed response, null when its body had none. */
     private ?string $said = null;
 
+    /** @param  ArrayObject<string, array<string, mixed>>|null  $pinned  the host's lookup, shared by the clients made from one quick() */
     public function __construct(
         private readonly string $address,
         #[\SensitiveParameter] private readonly string $token = '',
@@ -31,6 +33,7 @@ final class OpenBaoClient extends ProviderClient
         private readonly int $wrapTtl = 0,
         private readonly bool $quick = false,
         private readonly ?float $deadline = null,
+        private readonly ?ArrayObject $pinned = null,
     ) {}
 
     /** How long a deploy waits for OpenBao, in seconds, once, before it's refused: see quick(). */
@@ -49,10 +52,17 @@ final class OpenBaoClient extends ProviderClient
      * seconds from now: each waits at most what's left of it, and none is
      * made once it has passed. Many secrets then can't hold the request for
      * minutes, and the first token is still fresh when the job goes.
+     *
+     * The host is looked up once for all of them, before the first call, and
+     * every call is pinned to that answer (PinnedAddress). No lookup is
+     * started once the deadline has passed, and one that ends after it
+     * refuses the deploy before anything is sent. PHP's lookups take no
+     * timeout, so a lookup already under way is bounded only by the
+     * system's resolver (the timeout and attempts in resolv.conf).
      */
     public function quick(int $within = self::DEADLINE): self
     {
-        return new self($this->address, $this->token, $this->namespace, $this->wrapTtl, true, self::now() + $within);
+        return new self($this->address, $this->token, $this->namespace, $this->wrapTtl, true, self::now() + $within, new ArrayObject);
     }
 
     /** The address as it's kept, from what was typed (a /v1 on the end is dropped). */
@@ -90,7 +100,7 @@ final class OpenBaoClient extends ProviderClient
      */
     public function login(string $roleId, #[\SensitiveParameter] string $secretId, string $path = 'approle'): array
     {
-        $bare = new self($this->address, '', $this->namespace, 0, $this->quick, $this->deadline);
+        $bare = new self($this->address, '', $this->namespace, 0, $this->quick, $this->deadline, $this->pinned);
         try {
             $auth = $bare->post('auth/'.$path.'/login', ['role_id' => $roleId, 'secret_id' => $secretId])['auth'] ?? null;
         } catch (IntegrationFailed $e) {
@@ -168,7 +178,7 @@ final class OpenBaoClient extends ProviderClient
 
     public function withToken(#[\SensitiveParameter] string $token): self
     {
-        return new self($this->address, $token, $this->namespace, 0, $this->quick, $this->deadline);
+        return new self($this->address, $token, $this->namespace, 0, $this->quick, $this->deadline, $this->pinned);
     }
 
     /**
@@ -185,7 +195,7 @@ final class OpenBaoClient extends ProviderClient
      */
     public function wrapped(string $path, int $ttl): array
     {
-        $answer = (new self($this->address, $this->token, $this->namespace, max(1, $ttl), $this->quick, $this->deadline))->get($path);
+        $answer = (new self($this->address, $this->token, $this->namespace, max(1, $ttl), $this->quick, $this->deadline, $this->pinned))->get($path);
         $info = $answer['wrap_info'] ?? null;
         $token = is_array($info) ? ($info['token'] ?? null) : null;
         // A proxy that drops X-Vault-Wrap-TTL gets the plain secret here instead: it's refused, never kept, logged or put in the message.
@@ -250,20 +260,55 @@ final class OpenBaoClient extends ProviderClient
 
     protected function request(): PendingRequest
     {
-        $request = parent::request()->withOptions(PinnedAddress::options($this->address));
         if (! $this->quick) {
-            return $request;
+            return parent::request()->withOptions(PinnedAddress::options($this->address));
         }
-        $wait = self::QUICK_TIMEOUT;
-        if ($this->deadline !== null) {
-            $left = round($this->deadline - self::now(), 3);
-            if ($left <= 0) {
-                throw $this->late();
-            }
-            $wait = min($wait, $left);
+        // The deadline before the host is looked up, and again after: a slow lookup counts too.
+        $this->timeLeft();
+        $options = $this->pinnedOptions();
+        $wait = min(self::QUICK_TIMEOUT, $this->timeLeft());
+
+        return parent::request()->withOptions($options)->timeout($wait)->connectTimeout($wait)->retry(1, 0, throw: false);
+    }
+
+    /**
+     * Seconds left before the deadline, to the millisecond, or QUICK_TIMEOUT
+     * when there's none.
+     *
+     * @throws IntegrationFailed once it has passed
+     */
+    private function timeLeft(): float
+    {
+        if ($this->deadline === null) {
+            return self::QUICK_TIMEOUT;
+        }
+        $left = round($this->deadline - self::now(), 3);
+        if ($left <= 0) {
+            throw $this->late();
         }
 
-        return $request->timeout($wait)->connectTimeout($wait)->retry(1, 0, throw: false);
+        return $left;
+    }
+
+    /**
+     * PinnedAddress's options for the address, looked up once and kept for
+     * every client made from the same quick() one, so a deploy waits on one
+     * lookup however many calls it makes.
+     *
+     * @return array<string, mixed>
+     *
+     * @throws IntegrationFailed
+     */
+    private function pinnedOptions(): array
+    {
+        if ($this->pinned === null) {
+            return PinnedAddress::options($this->address);
+        }
+        if (! $this->pinned->offsetExists('options')) {
+            $this->pinned->offsetSet('options', PinnedAddress::options($this->address));
+        }
+
+        return $this->pinned->offsetGet('options');
     }
 
     private function late(): IntegrationFailed

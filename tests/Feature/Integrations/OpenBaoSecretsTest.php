@@ -16,6 +16,7 @@ use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Monitors\HostResolver;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
@@ -554,4 +555,74 @@ test('a build argument that is a reference pasted in quotes is refused, not give
     expect(fn () => secretsDeploy(secretsMachine($workspace), ['APP_ENV' => 'production'], ['build' => ['method' => 'dockerfile', 'args' => ['SITE_KEY' => "'bao://secret/shop#site'"]]]))
         ->toThrow(RuntimeException::class, 'SITE_KEY has spaces or quotes around a secret reference. Take them out, so it reads like bao://secret/shop#DB_PASSWORD.');
     expect(secretsSent())->toBe([]);
+});
+
+/** A resolver that counts its lookups of OpenBao's host, each taking $takes seconds on the app's clock. */
+function countingResolver(float $takes = 0): HostResolver
+{
+    $resolver = new class extends HostResolver
+    {
+        public int $lookups = 0;
+
+        public float $takes = 0;
+
+        protected function addresses(string $host): array
+        {
+            if ($host === 'bao.example.com') {
+                $this->lookups++;
+                if ($this->takes > 0) {
+                    Carbon::setTestNow(Carbon::now()->addMilliseconds((int) round($this->takes * 1000)));
+                }
+            }
+
+            return ['93.184.215.14'];
+        }
+    };
+    $resolver->takes = $takes;
+    app()->instance(HostResolver::class, $resolver);
+
+    return $resolver;
+}
+
+test('a deploy looks OpenBao’s host up once, however many calls it makes', function () {
+    $bao = secretsBao();
+    $bao->secrets['secret/data/web'] = ['KEY' => 'value-the-panel-never-sees'];
+    $bao->secrets['secret/data/api'] = ['KEY' => 'value-the-panel-never-sees'];
+    $resolver = countingResolver();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace, ['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID, 'auth_mount' => 'approle']);
+
+    secretsDeploy(secretsMachine($workspace), ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD', 'WEB' => 'bao://secret/web#KEY', 'API' => 'bao://secret/api#KEY']);
+
+    // The sign-in, three wrapped reads and the revoke, all pinned to one lookup.
+    expect($bao->called())->toHaveCount(5)
+        ->and($resolver->lookups)->toBe(1)
+        ->and(secretsSent())->toHaveCount(1);
+});
+
+test('a lookup of OpenBao’s host that ends after the deadline refuses the deploy before anything is sent', function () {
+    $bao = secretsBao();
+    $resolver = countingResolver(takes: OpenBaoClient::DEADLINE + 5);
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $this->freezeTime();
+
+    expect(fn () => secretsDeploy(secretsMachine($workspace), ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))
+        ->toThrow(RuntimeException::class, 'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). OpenBao took longer than 20 seconds in all to answer for this deploy. Check it’s answering quickly, then deploy again.');
+
+    expect($resolver->lookups)->toBe(1)
+        ->and($bao->calls)->toBe([])
+        ->and(DaemonJob::query()->sole()->state)->toBe('refused')
+        ->and(secretsSent())->toBe([]);
+});
+
+test('no lookup of OpenBao’s host is started once the deadline has passed', function () {
+    $bao = secretsBao();
+    $resolver = countingResolver();
+
+    expect(fn () => (new OpenBaoClient('https://bao.example.com:8200', FakeOpenBao::TOKEN))->quick(within: 0)->wrapped('secret/data/shop', SecretReferences::WRAP_TTL))
+        ->toThrow(IntegrationFailed::class, 'OpenBao took longer than 20 seconds in all to answer for this deploy.');
+
+    expect($resolver->lookups)->toBe(0)
+        ->and($bao->calls)->toBe([]);
 });
