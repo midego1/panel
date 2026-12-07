@@ -56,6 +56,7 @@ class BackupController extends Controller
                 'schedule' => $machine->backup_schedule,
                 'keep' => BackupRunner::keeps($machine),
                 'canChooseKeep' => DaemonJobQueue::canChooseBackupKeep($machine),
+                'cannotKeepFewer' => DaemonJobQueue::canChooseBackupKeep($machine) ? BackupRunner::cannotKeepFewer($machine) : null,
                 'lastBackup' => $machine->last_backup_at?->toIso8601String(),
                 'services' => count($machine->backupableServices()),
                 'serviceList' => array_map(function (array $service) use ($machine, $latest, $cannot) {
@@ -276,6 +277,9 @@ class BackupController extends Controller
         $keep = self::keepAsked($machine, $data['keep'] ?? null);
         if ($keep === false) {
             throw ValidationException::withMessages(['keep' => self::cannotChooseKeep($machine)]);
+        }
+        if ($keep !== null && $keep < BackupRunner::keeps($machine) && ($why = BackupRunner::cannotKeepFewer($machine)) !== null) {
+            throw ValidationException::withMessages(['keep' => $why]);
         }
         $keptBefore = BackupRunner::keeps($machine);
 

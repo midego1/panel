@@ -427,6 +427,18 @@ function finishedBackup(Machine $machine, string $snapshot, array $extra = []): 
     return $backup;
 }
 
+/** A backup run from the panel that the daemon finished, as it ran it (with the number to keep, when it can take one). */
+function backedUp(Workspace $workspace, Machine $machine, string $base, string $snapshot, string $state = 'succeeded'): Backup
+{
+    test()->actingAs($workspace->owner)->postJson($base."/machines/{$machine->id}/backups/run")->assertAccepted();
+    $backup = Backup::query()->where('machine_id', $machine->id)->where('state', 'queued')->latest('id')->firstOrFail();
+    ingestJob($machine, DaemonJob::query()->findOrFail($backup->daemon_job_id), $state === 'succeeded'
+        ? ['state' => 'succeeded', 'result' => ['snapshot' => $snapshot]]
+        : ['state' => 'failed', 'error' => ['phase' => 'upload', 'message' => 'upload failed']]);
+
+    return $backup->fresh();
+}
+
 test('a backup keeps the snapshot the daemon took, so it can be restored', function () {
     [$workspace, $machine, $base] = backupWorkspace();
     $machine->forceFill(['backup_destination_id' => s3Destination($workspace)->id])->save();
@@ -581,7 +593,7 @@ test('keeping more never offers backups the machine already removed, even after 
         ->assertStatus(409)->assertJsonPath('error', fn (string $e) => str_contains($e, 'no longer kept on game-box'));
 
     // New backups fill the higher number, up to 14.
-    $new = array_map(fn (int $i) => finishedBackup($machine, "new-{$i}")->id, range(1, 9));
+    $new = [...array_map(fn (int $i) => finishedBackup($machine, "new-{$i}")->id, range(1, 8)), backedUp($workspace, $machine, $base, 'new-9')->id];
     expect($kept())->toBe(array_reverse([...array_slice($ids, 5), ...$new]));
 
     // Lowering then raising again before a backup prunes is safe too: it
@@ -589,6 +601,42 @@ test('keeping more never offers backups the machine already removed, even after 
     $keep(3);
     $keep(14);
     expect($kept())->toBe(array_reverse(array_slice($new, 6)));
+});
+
+test('a machine keeps fewer only once each service has backed up on a daemon that was sent the number', function () {
+    config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => '0.1.1-pre.55'])->save();
+
+    // Before the update: one good backup, then six whose uploads failed. The
+    // old daemon counted all seven, and the new one can't tell them apart.
+    $good = finishedBackup($machine, 'good');
+    foreach (range(1, 6) as $i) {
+        $machine->backups()->create(['service' => 'docker:mc', 'service_name' => 'serveros-mc-mc-1', 'trigger' => 'scheduled', 'state' => 'failed']);
+    }
+    $machine->forceFill(['daemon_version' => '0.1.1-pre.60'])->save();
+
+    $why = 'Back up serveros-mc-mc-1 once more before game-box keeps fewer. Its daemon can’t tell failed uploads from before its update apart from good ones, so a lower number now could remove the only backup that worked.';
+    $keep = fn (int $n) => $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'daily', 'keep' => $n]);
+    $keep(3)->assertSessionHasErrors(['keep' => $why]);
+    $this->actingAs($workspace->owner)->get($base.'/backups')
+        ->assertInertia(fn (Assert $page) => $page->where('machines.0.cannotKeepFewer', $why)->etc());
+
+    // Keeping more is still fine, and keeping fewer than that isn't.
+    $keep(14)->assertSessionHasNoErrors();
+    $keep(10)->assertSessionHasErrors(['keep' => $why]);
+
+    // A failed upload on the new daemon doesn't count, so it doesn't help.
+    backedUp($workspace, $machine, $base, 'failed', 'failed');
+    $keep(3)->assertSessionHasErrors(['keep' => $why]);
+
+    backedUp($workspace, $machine, $base, 'new');
+    $this->actingAs($workspace->owner)->get($base.'/backups')
+        ->assertInertia(fn (Assert $page) => $page->where('machines.0.cannotKeepFewer', null)->etc());
+    $keep(3)->assertSessionHasNoErrors();
+    expect($machine->fresh()->backup_keep)->toBe(3)
+        ->and(app(BackupRunner::class)->cannotRestore($good->fresh()))->toBeNull();
 });
 
 test('a backup queued before keeping more still prunes to the number it was sent', function () {
@@ -614,7 +662,8 @@ test('History reloaded after the number kept changes says which backups can stil
     [$workspace, $machine, $base] = backupWorkspace();
     $destination = s3Destination($workspace);
     $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => '0.1.1-pre.60'])->save();
-    array_map(fn (int $i) => finishedBackup($machine, "snap-{$i}"), range(1, 5));
+    array_map(fn (int $i) => finishedBackup($machine, "snap-{$i}"), range(1, 4));
+    backedUp($workspace, $machine, $base, 'snap-5');
 
     $version = (string) $this->actingAs($workspace->owner)->get($base.'/backups')->viewData('page')['version'];
     $reload = function () use ($workspace, $base, $version) {

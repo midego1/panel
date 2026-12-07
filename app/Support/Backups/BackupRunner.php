@@ -81,6 +81,35 @@ class BackupRunner
         $machine->backup_keep = $keep;
     }
 
+    /**
+     * Why the machine can't keep fewer backups yet, or null. A daemon from
+     * before it could be told how many to keep counted failed uploads too,
+     * and nothing on the machine tells those apart from good ones, so a
+     * lower number could keep them and remove the only backup that worked.
+     * Once a backup of the service works on a daemon that was sent the
+     * number, it's the newest one kept, and it stays.
+     */
+    public static function cannotKeepFewer(Machine $machine): ?string
+    {
+        foreach ($machine->backupableServices() as $service) {
+            $backups = Backup::query()->where('machine_id', $machine->id)->where('service', $service['key'])
+                ->where('state', 'succeeded')->whereNotNull('snapshot')->where('trigger', '!=', 'pre-deploy');
+            if (! $backups->exists()) {
+                continue;
+            }
+            $newest = $backups->whereNotNull('daemon_job_id')->latest('id')->first();
+            $job = $newest === null ? null : DaemonJob::query()->find($newest->daemon_job_id);
+            if (! is_int($job?->command['job']['keep'] ?? null)) {
+                return __('Back up :service once more before :machine keeps fewer. Its daemon can’t tell failed uploads from before its update apart from good ones, so a lower number now could remove the only backup that worked.', [
+                    'service' => $newest->service_name ?? $service['name'] ?? $service['key'],
+                    'machine' => $machine->name,
+                ]);
+            }
+        }
+
+        return null;
+    }
+
     /** Remembers the oldest of the service's backups the machine keeps now, or of the newest $upTo of them. */
     private static function rememberOldestKept(Machine $machine, string $service, ?int $upTo = null): void
     {

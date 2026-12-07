@@ -169,6 +169,25 @@ test('update_backup_settings sets how many backups the machine keeps, once its d
         ->and($machine->fresh()->backup_keep)->toBe(30);
 });
 
+test('update_backup_settings won’t keep fewer until each service has backed up since the daemon update', function () {
+    config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
+    [$workspace, $machine, $key] = backupLogSetup();
+    $machine->forceFill(['backup_destination_id' => backupLogS3($workspace)->id, 'backup_schedule' => 'daily', 'daemon_version' => '0.1.1-pre.60'])->save();
+    $machine->backups()->create(['service' => 'docker:mc', 'service_name' => 'serveros-mc-mc-1', 'trigger' => 'manual', 'state' => 'succeeded'])
+        ->forceFill(['snapshot' => 'from-before', 'finished_at' => now()])->save();
+    $why = 'Back up serveros-mc-mc-1 once more before game-box keeps fewer.';
+
+    expect(mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 3])['text'])->toContain($why)
+        ->and(mcpCall($workspace, $key, 'list_backups', [])['data']['machines'][0]['cannotKeepFewer'])->toContain($why)
+        ->and($machine->fresh()->backup_keep)->toBe(7);
+
+    [, $apiKey] = McpToken::issueKey($workspace, $workspace->owner, 'CI', Scopes::ALL, McpToken::API);
+    $this->withToken($apiKey)->patchJson("/api/v1/machines/{$machine->id}/backup-settings", ['keep' => 3])
+        ->assertStatus(422)->assertJsonPath('error.message', fn (string $e) => str_contains($e, $why));
+    expect($machine->fresh()->backup_keep)->toBe(7)
+        ->and(mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 30])['data']['changed'])->toBeTrue();
+});
+
 test('list_backup_destinations shows where backups go, never the keys', function () {
     [$workspace, $machine, $key] = backupLogSetup();
     $r2 = backupLogS3($workspace);

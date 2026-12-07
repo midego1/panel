@@ -1258,6 +1258,7 @@
     "Back up": "备份",
     "Back up :count machines": "备份 :count 台机器",
     "Back up :machineName": "备份 :machineName",
+    "Back up :service once more before :machine keeps fewer. Its daemon can’t tell failed uploads from before its update apart from good ones, so a lower number now could remove the only backup that worked.": "在 :machine 减少保留数量之前，请再备份一次 :service。它的守护进程无法区分更新前上传失败的备份和成功的备份，所以现在调低数量可能会删除唯一成功的备份。",
     "Back up a machine": "备份一台机器",
     "Back up now": "立即备份",
     "Back up, or copy data to Staging.": "备份，或复制数据到预发布环境。",

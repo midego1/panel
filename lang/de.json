@@ -1258,6 +1258,7 @@
     "Back up": "Sichern",
     "Back up :count machines": ":count Maschinen sichern",
     "Back up :machineName": ":machineName sichern",
+    "Back up :service once more before :machine keeps fewer. Its daemon can’t tell failed uploads from before its update apart from good ones, so a lower number now could remove the only backup that worked.": "Sichern Sie :service noch einmal, bevor :machine weniger behält. Sein Daemon kann fehlgeschlagene Uploads von vor dem Update nicht von guten unterscheiden, daher könnte eine kleinere Zahl jetzt das einzige Backup entfernen, das funktioniert hat.",
     "Back up a machine": "Eine Maschine sichern",
     "Back up now": "Jetzt sichern",
     "Back up, or copy data to Staging.": "Sichern oder Daten nach Staging kopieren.",

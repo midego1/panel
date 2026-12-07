@@ -465,9 +465,19 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                                             )
                                         }}
                                     </p>
+                                    <p
+                                        v-if="machine.cannotKeepFewer"
+                                        class="max-w-52 px-2 pb-1 text-[12px]/4 text-fg-tertiary"
+                                    >
+                                        {{ machine.cannotKeepFewer }}
+                                    </p>
                                     <DropdownMenuItem
                                         v-for="count in keepOptions(machine)"
                                         :key="count"
+                                        :disabled="
+                                            count < machine.keep &&
+                                            machine.cannotKeepFewer !== null
+                                        "
                                         @select="
                                             emit('save', machine, {
                                                 keep: count,

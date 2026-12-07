@@ -48,6 +48,8 @@ export type BackupMachine = {
     schedule: Schedule;
     keep: number;
     canChooseKeep: boolean;
+    // Why it can't keep fewer yet, or null.
+    cannotKeepFewer: string | null;
     lastBackup: string | null;
     services: number;
     serviceList: BackupService[];

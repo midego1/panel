@@ -1258,6 +1258,7 @@
     "Back up": "बैकअप लें",
     "Back up :count machines": ":count मशीनों का बैकअप लें",
     "Back up :machineName": ":machineName का बैकअप लें",
+    "Back up :service once more before :machine keeps fewer. Its daemon can’t tell failed uploads from before its update apart from good ones, so a lower number now could remove the only backup that worked.": ":machine के कम रखने से पहले :service का एक बार और बैकअप लें। इसका डेमन अपडेट से पहले के विफल अपलोड को अच्छे अपलोड से अलग नहीं कर सकता, इसलिए अभी कम संख्या करने पर वह इकलौता बैकअप हट सकता है जो सफल रहा।",
     "Back up a machine": "मशीन का बैकअप लें",
     "Back up now": "अभी बैकअप लें",
     "Back up, or copy data to Staging.": "बैकअप लें, या स्टेजिंग में डेटा कॉपी करें।",

@@ -74,6 +74,7 @@ final class BackupView
             'schedule' => $machine->backup_schedule ?? 'off',
             'keep' => BackupRunner::keeps($machine),
             'canChooseKeep' => DaemonJobQueue::canChooseBackupKeep($machine),
+            'cannotKeepFewer' => DaemonJobQueue::canChooseBackupKeep($machine) ? BackupRunner::cannotKeepFewer($machine) : null,
             'destination' => $destination === null ? null : [
                 'id' => $destination->id,
                 'name' => $destination->name,
