@@ -220,12 +220,22 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
     'a reference with a newline at the end' => [
         fn (Workspace $w) => secretsAccount($w),
         ['DB_PASSWORD' => "bao://secret/shop#DB_PASSWORD\n"],
-        'DB_PASSWORD isn’t a secret reference ServerOS can read. Write it like bao://secret/shop#DB_PASSWORD: the mount, the secret, then the key.',
+        'DB_PASSWORD has spaces or quotes around a secret reference. Take them out, so it reads like bao://secret/shop#DB_PASSWORD.',
     ],
     'a reference with a newline before its key' => [
         fn (Workspace $w) => secretsAccount($w),
         ['DB_PASSWORD' => "bao://secret/shop\n#DB_PASSWORD"],
         'DB_PASSWORD isn’t a secret reference ServerOS can read. Write it like bao://secret/shop#DB_PASSWORD: the mount, the secret, then the key.',
+    ],
+    'a reference pasted with a space in front' => [
+        fn (Workspace $w) => secretsAccount($w),
+        ['DB_PASSWORD' => ' bao://secret/shop#DB_PASSWORD'],
+        'DB_PASSWORD has spaces or quotes around a secret reference. Take them out, so it reads like bao://secret/shop#DB_PASSWORD.',
+    ],
+    'a reference pasted in quotes' => [
+        fn (Workspace $w) => secretsAccount($w),
+        ['DB_PASSWORD' => '"bao://secret/shop#DB_PASSWORD"'],
+        'DB_PASSWORD has spaces or quotes around a secret reference. Take them out, so it reads like bao://secret/shop#DB_PASSWORD.',
     ],
     'a key longer than machines take' => [
         fn (Workspace $w) => secretsAccount($w),
@@ -525,4 +535,14 @@ test('a deploy reading many secrets inside the 20 seconds is sent, and an AppRol
     expect($bao->called())->toHaveCount(8)
         ->and(end($bao->calls)['path'])->toBe('auth/token/revoke-self')
         ->and(secretsSent()[0]['secrets']['wraps'])->toHaveCount(6);
+});
+
+test('a build argument that is a reference pasted in quotes is refused, not given to the build as text', function () {
+    secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+
+    expect(fn () => secretsDeploy(secretsMachine($workspace), ['APP_ENV' => 'production'], ['build' => ['method' => 'dockerfile', 'args' => ['SITE_KEY' => "'bao://secret/shop#site'"]]]))
+        ->toThrow(RuntimeException::class, 'SITE_KEY has spaces or quotes around a secret reference. Take them out, so it reads like bao://secret/shop#DB_PASSWORD.');
+    expect(secretsSent())->toBe([]);
 });

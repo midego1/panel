@@ -43,18 +43,22 @@ final class SecretReferences
     // As long as the daemon takes (valid_key): a longer one is refused here, before anything is sent.
     private const string KEY = '/^[A-Za-z0-9_.-]{1,128}\z/';
 
+    /** What a reference pasted with something around it has there: spaces, line breaks, quotes. */
+    private const string AROUND = " \t\n\r\0\x0B\"'`";
+
     /**
      * The settings in $env that are references, by name.
      *
      * @param  array<array-key, mixed>  $env
      * @return array<string, array{path: string, key: string}>
      *
-     * @throws RuntimeException when one starts with bao:// and isn't a reference
+     * @throws RuntimeException when one starts with bao:// and isn't a reference, or is one with spaces or quotes around it
      */
     public static function in(array $env): array
     {
         $found = [];
         foreach ($env as $name => $value) {
+            self::refusePadded($name, $value);
             if (! is_string($value) || ! str_starts_with($value, self::SCHEME)) {
                 continue;
             }
@@ -67,6 +71,25 @@ final class SecretReferences
         }
 
         return $found;
+    }
+
+    /**
+     * A reference pasted with a space, a line break or quotes around it would
+     * otherwise reach the container as that text, so it's refused, saying
+     * what to take out. Trimming it here instead would deploy something other
+     * than what the setting says.
+     *
+     * @throws RuntimeException
+     */
+    private static function refusePadded(int|string $name, mixed $value): void
+    {
+        if (! is_string($value)) {
+            return;
+        }
+        $trimmed = trim($value, self::AROUND);
+        if ($trimmed !== $value && str_starts_with($trimmed, self::SCHEME)) {
+            throw new RuntimeException(self::say(':name has spaces or quotes around a secret reference. Take them out, so it reads like bao://secret/shop#DB_PASSWORD.', ['name' => (string) $name]));
+        }
     }
 
     /**
@@ -88,6 +111,9 @@ final class SecretReferences
         $env = (array) ($job['env'] ?? []);
         if (is_array($job['build'] ?? null) && isset($job['build']['args'])) {
             $args = (array) $job['build']['args'];
+            foreach ($args as $name => $value) {
+                self::refusePadded($name, $value);
+            }
             $references = array_filter($args, $isReference);
             foreach (array_keys($references) as $name) {
                 if (! $isReference($env[$name] ?? null)) {
