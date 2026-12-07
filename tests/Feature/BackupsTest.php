@@ -1,6 +1,7 @@
 <?php
 
 use App\Actions\Machines\MoveMachines;
+use App\Http\Middleware\ThrottlePerRoute;
 use App\Models\Activity;
 use App\Models\Backup;
 use App\Models\BackupDestination;
@@ -12,9 +13,11 @@ use App\Support\Activity\ActivityLine;
 use App\Support\Backups\BackupRunner;
 use App\Support\Backups\S3Probe;
 use App\Support\Monitors\HostResolver;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Request as GatewayRequest;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia as Assert;
 
@@ -646,6 +649,58 @@ test('a machine keeps fewer only once each service has backed up on a daemon tha
     expect($machine->fresh()->backup_keep)->toBe(3)
         ->and(BackupRunner::keptOnMachine($machine->fresh(), 'docker:mc'))->toBe([$new->id])
         ->and($restorable())->toContain('no longer kept on game-box');
+});
+
+/** Runs a backup from the panel and has the machine answer its job with $payload. */
+function backupAnswered(Workspace $workspace, Machine $machine, string $base, array $payload): Backup
+{
+    test()->actingAs($workspace->owner)->postJson($base."/machines/{$machine->id}/backups/run")->assertAccepted();
+    $backup = Backup::query()->where('machine_id', $machine->id)->where('state', 'queued')->latest('id')->firstOrFail();
+    ingestJob($machine, DaemonJob::query()->findOrFail($backup->daemon_job_id), $payload);
+
+    return $backup->fresh();
+}
+
+test('a refused run, or one that failed before its snapshot, takes no place', function () {
+    $this->withoutMiddleware(ThrottlePerRoute::class);
+    [$workspace, $machine, $base] = backupWorkspace();
+    $machine->forceFill(['backup_destination_id' => s3Destination($workspace)->id])->save();
+    $good = backedUp($workspace, $machine, $base, 'good');
+    $restorable = fn () => app(BackupRunner::class)->cannotRestore($good->fresh());
+
+    foreach (range(1, 7) as $i) {
+        expect(backupAnswered($workspace, $machine, $base, ['state' => 'refused', 'error' => ['phase' => 'busy', 'message' => 'another job is running']]))
+            ->state->toBe('failed')->failed_after_snapshot->toBeFalse();
+    }
+    foreach (['backup', 'prepare', 'disk'] as $phase) {
+        expect(backupAnswered($workspace, $machine, $base, ['state' => 'failed', 'error' => ['phase' => $phase, 'message' => 'it broke']]))
+            ->failed_after_snapshot->toBeFalse();
+    }
+    expect($restorable())->toBeNull();
+
+    // A failed upload did leave a snapshot, which the daemon counts: six of
+    // them fill the places ahead of the good one.
+    foreach (range(1, 6) as $i) {
+        expect(backedUp($workspace, $machine, $base, "failed-{$i}", 'failed')->failed_after_snapshot)->toBeTrue();
+    }
+    expect($restorable())->toContain('oldest backup game-box keeps');
+});
+
+test('the migration marks the failed runs from before that may have left a snapshot', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $machine->forceFill(['backup_destination_id' => s3Destination($workspace)->id])->save();
+    $upload = backedUp($workspace, $machine, $base, 'a', 'failed');
+    $refused = backupAnswered($workspace, $machine, $base, ['state' => 'refused', 'error' => ['phase' => 'busy', 'message' => 'busy']]);
+    $early = backupAnswered($workspace, $machine, $base, ['state' => 'failed', 'error' => ['phase' => 'prepare', 'message' => 'no space']]);
+    $timedOut = backupAnswered($workspace, $machine, $base, ['state' => 'timed_out']);
+    $gone = backedUp($workspace, $machine, $base, 'b', 'failed');
+    DaemonJob::query()->whereKey($gone->daemon_job_id)->delete();
+
+    Schema::table('backups', fn (Blueprint $table) => $table->dropColumn('failed_after_snapshot'));
+    (require base_path('database/migrations/2026_12_31_010900_add_failed_after_snapshot_to_backups.php'))->up();
+
+    expect(Backup::query()->whereIn('id', [$upload->id, $refused->id, $early->id, $timedOut->id, $gone->id])->orderBy('id')->pluck('failed_after_snapshot')->all())
+        ->toBe([true, false, false, true, true]);
 });
 
 test('a failed upload on a daemon that wasn’t sent the number takes one of the places kept', function () {

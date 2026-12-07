@@ -18,6 +18,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string $trigger
  * @property int|null $keep how many the daemon was told to keep when it took this, or null when it wasn't told
  * @property string $state
+ * @property bool $failed_after_snapshot a failed run that may have left a snapshot on the machine
  * @property int|null $bytes
  * @property string|null $location
  * @property string|null $error
@@ -37,7 +38,7 @@ class Backup extends Model
     /** @return array<string, string> */
     protected function casts(): array
     {
-        return ['finished_at' => 'datetime', 'restored_at' => 'datetime', 'keep' => 'integer'];
+        return ['finished_at' => 'datetime', 'restored_at' => 'datetime', 'keep' => 'integer', 'failed_after_snapshot' => 'boolean'];
     }
 
     /** @return BelongsTo<Machine, $this> */

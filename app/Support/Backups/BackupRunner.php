@@ -27,6 +27,13 @@ class BackupRunner
 
     public const int PRE_DEPLOYS_KEPT = 3;
 
+    /**
+     * The phases a backup_to job fails in before its snapshot is taken: the
+     * panel's own refusal, working out how to copy the service, and the dump
+     * and disk checks. A failure in any other phase may have left one.
+     */
+    private const array BEFORE_SNAPSHOT = ['queue', 'backup', 'prepare', 'disk'];
+
     public function __construct(private readonly DaemonJobQueue $queue) {}
 
     /** How many backups of each service the machine keeps to restore from. */
@@ -259,6 +266,7 @@ class BackupRunner
             'bytes' => is_numeric($job->result['bytes'] ?? null) ? (int) $job->result['bytes'] : $backup->bytes,
             'location' => is_string($job->result['location'] ?? null) ? substr($job->result['location'], 0, 1000) : $backup->location,
             'error' => $state === 'failed' ? substr($error ?: 'The backup failed.', 0, 1000) : null,
+            'failed_after_snapshot' => $state === 'failed' && self::failedAfterSnapshot($job),
             'finished_at' => in_array($state, ['succeeded', 'failed', 'skipped'], true) ? now() : null,
         ])->save();
 
@@ -274,6 +282,19 @@ class BackupRunner
         if ($newlyFinished) {
             app(JobAlerts::class)->backupFinished($backup);
         }
+    }
+
+    /**
+     * Whether a failed job may have left a snapshot on the machine. A daemon
+     * that wasn't sent a number counts that one toward those kept, as it
+     * can't tell a failed upload from a good one. A refused job, or one that
+     * failed before its snapshot, left nothing.
+     */
+    private static function failedAfterSnapshot(DaemonJob $job): bool
+    {
+        $phase = is_array($job->error) ? ($job->error['phase'] ?? null) : null;
+
+        return $job->state !== 'refused' && ! in_array($phase, self::BEFORE_SNAPSHOT, true);
     }
 
     public function cannotRestore(Backup $backup): ?string
@@ -339,7 +360,8 @@ class BackupRunner
      * lists each one. The panel lists a backup only once its upload worked,
      * as a daemon sent the number counts them. A daemon that wasn't sent it
      * counted failed uploads as well, since nothing on disk told them apart,
-     * so those take a place too, though they can't be restored.
+     * so those take a place too, though they can't be restored. A refused
+     * job, or one that failed before its snapshot, left nothing and doesn't.
      *
      * @return list<array{id: int, listed: bool}>
      */
@@ -352,7 +374,7 @@ class BackupRunner
             ->where('service', $service)
             ->when($preDeploy, fn ($q) => $q->where('trigger', 'pre-deploy'), fn ($q) => $q->where('trigger', '!=', 'pre-deploy'))
             ->where(fn ($q) => $q->where(fn ($q) => $q->where('state', 'succeeded')->whereNotNull('snapshot'))
-                ->orWhere(fn ($q) => $q->where('state', 'failed')->whereNull('keep')->whereNotNull('daemon_job_id')))
+                ->orWhere(fn ($q) => $q->where('state', 'failed')->whereNull('keep')->where('failed_after_snapshot', true)))
             ->when(is_int($from), fn ($q) => $q->where('id', '>=', $from))
             ->latest('id')
             ->limit($limit ?? ($preDeploy ? self::PRE_DEPLOYS_KEPT : self::keeps($machine)))
