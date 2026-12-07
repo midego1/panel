@@ -457,3 +457,62 @@ test('a proxy that drops the wrap header gets the deploy refused, and the plain 
     expect($kept)->not->toContain('value-the-panel-never-sees');
     Exceptions::assertNothingReported();
 });
+
+test('a deploy reading many secrets from a slow OpenBao waits 20 seconds in all, then it is refused', function (array $credentials) {
+    $bao = secretsBao();
+    $env = [];
+    foreach (range(1, 10) as $n) {
+        $bao->secrets["secret/data/app{$n}"] = ['KEY' => 'value-the-panel-never-sees'];
+        $env["SETTING_{$n}"] = "bao://secret/app{$n}#KEY";
+    }
+    // Each call answers, just before its own 5 second timeout would.
+    $bao->takes = 4;
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace, $credentials);
+    $machine = secretsMachine($workspace);
+    $timeouts = [];
+    Http::globalMiddleware(function (callable $handler) use (&$timeouts) {
+        return function ($request, array $options) use ($handler, &$timeouts) {
+            if (str_contains((string) $request->getUri(), '/v1/')) {
+                $timeouts[] = $options['timeout'] ?? null;
+            }
+
+            return $handler($request, $options);
+        };
+    });
+    $this->freezeTime();
+
+    expect(fn () => secretsDeploy($machine, $env))->toThrow(RuntimeException::class, 'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). OpenBao took longer than 20 seconds in all to answer for this deploy. Check it’s answering quickly, then deploy again.');
+
+    // Five calls of 4 seconds fill the 20: the last is given only what was left, and nothing is asked after it, not even to give the token back.
+    expect($timeouts)->toBe([5, 5, 5, 5, 4.0])
+        ->and(count($bao->calls))->toBe(5)
+        ->and($bao->called())->not->toContain('POST auth/token/revoke-self')
+        ->and(DaemonJob::query()->sole()->state)->toBe('refused')
+        ->and(secretsSent())->toBe([]);
+    // Well inside the 3 minutes a token lasts, so the first one is still good when the job goes.
+    expect(OpenBaoClient::DEADLINE)->toBeLessThan(SecretReferences::WRAP_TTL / 2);
+})->with([
+    'a token' => [[]],
+    'an AppRole' => [['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID, 'auth_mount' => 'approle']],
+]);
+
+test('a deploy reading many secrets inside the 20 seconds is sent, and an AppRole gives its token back', function () {
+    $bao = secretsBao();
+    $env = [];
+    foreach (range(1, 6) as $n) {
+        $bao->secrets["secret/data/app{$n}"] = ['KEY' => 'value-the-panel-never-sees'];
+        $env["SETTING_{$n}"] = "bao://secret/app{$n}#KEY";
+    }
+    $bao->takes = 2;
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace, ['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID, 'auth_mount' => 'approle']);
+    $this->freezeTime();
+
+    secretsDeploy(secretsMachine($workspace), $env);
+
+    // The sign-in, six reads and the revoke: 16 seconds.
+    expect($bao->called())->toHaveCount(8)
+        ->and(end($bao->calls)['path'])->toBe('auth/token/revoke-self')
+        ->and(secretsSent()[0]['secrets']['wraps'])->toHaveCount(6);
+});

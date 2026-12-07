@@ -4075,6 +4075,7 @@
     "OpenBao has no AppRole sign-in at auth/:path. Turn AppRole on there, or check the AppRole path and the namespace.": "OpenBao 在 auth/:path 上没有 AppRole 登录。请在该路径启用 AppRole，或检查 AppRole 路径和命名空间。",
     "OpenBao has no mount at :mount.": "OpenBao 在 :mount 上没有挂载点。",
     "OpenBao has no namespace :namespace. Check its path, or leave it empty for the root namespace.": "OpenBao 没有命名空间 :namespace。请检查其路径，或留空以使用根命名空间。",
+    "OpenBao took longer than :seconds seconds in all to answer for this deploy. Check it’s answering quickly, then deploy again.": "OpenBao 为此次部署作出响应的总时间超过了 :seconds 秒。请检查它是否能快速响应，然后重新部署。",
     "OpenBao turned the role ID and secret ID down. Check both are copied in full and the secret ID hasn’t expired or run out of uses.": "OpenBao 拒绝了该 role ID 和 secret ID。请确认两者都已完整复制，且 secret ID 未过期、使用次数未用完。",
     "OpenBao turned the sign-in down: :reason": "OpenBao 拒绝了登录：:reason",
     "OpenBao turned the token down. Check it’s copied in full, hasn’t expired and has the default policy.": "OpenBao 拒绝了该令牌。请确认它已完整复制、未过期，并带有 default 策略。",

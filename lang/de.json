@@ -4075,6 +4075,7 @@
     "OpenBao has no AppRole sign-in at auth/:path. Turn AppRole on there, or check the AppRole path and the namespace.": "OpenBao hat unter auth/:path keine AppRole-Anmeldung. Aktivieren Sie AppRole dort, oder prüfen Sie den AppRole-Pfad und den Namespace.",
     "OpenBao has no mount at :mount.": "OpenBao hat keinen Mount unter :mount.",
     "OpenBao has no namespace :namespace. Check its path, or leave it empty for the root namespace.": "OpenBao hat keinen Namespace :namespace. Prüfen Sie den Pfad, oder lassen Sie ihn für den Root-Namespace leer.",
+    "OpenBao took longer than :seconds seconds in all to answer for this deploy. Check it’s answering quickly, then deploy again.": "OpenBao hat für dieses Deployment insgesamt länger als :seconds Sekunden zum Antworten gebraucht. Prüfen Sie, dass es schnell antwortet, und deployen Sie dann erneut.",
     "OpenBao turned the role ID and secret ID down. Check both are copied in full and the secret ID hasn’t expired or run out of uses.": "OpenBao hat die Role-ID und die Secret-ID abgelehnt. Prüfen Sie, ob beide vollständig kopiert sind und die Secret-ID weder abgelaufen noch aufgebraucht ist.",
     "OpenBao turned the sign-in down: :reason": "OpenBao hat die Anmeldung abgelehnt: :reason",
     "OpenBao turned the token down. Check it’s copied in full, hasn’t expired and has the default policy.": "OpenBao hat das Token abgelehnt. Prüfen Sie, ob es vollständig kopiert ist, nicht abgelaufen ist und die default-Policy hat.",

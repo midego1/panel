@@ -6,6 +6,7 @@ use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 
 /**
@@ -66,6 +67,9 @@ final class FakeOpenBao
     /** @var list<string> API paths where it takes the connection and never answers, so the client times out */
     public array $hanging = [];
 
+    /** How long each call takes, in seconds, by moving the app's clock on: a slow OpenBao without a slow test. */
+    public float $takes = 0;
+
     /** Whether something in front of it drops X-Vault-Wrap-TTL, so a read the panel asked for wrapped answers with the plain secret */
     public bool $dropsWrapHeader = false;
 
@@ -116,6 +120,9 @@ final class FakeOpenBao
         ];
         $known = in_array($token, [self::TOKEN, self::LOGIN_TOKEN], true);
         $namespace = end($this->calls)['namespace'];
+        if ($this->takes > 0) {
+            Carbon::setTestNow(Carbon::now()->addMilliseconds((int) round($this->takes * 1000)));
+        }
         if (in_array($path, $this->hanging, true)) {
             return Create::rejectionFor(new ConnectException('cURL error 28: Operation timed out after 5001 milliseconds with 0 bytes received', $request->toPsrRequest()));
         }
