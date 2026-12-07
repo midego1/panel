@@ -202,11 +202,6 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
         ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
         'This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.',
     ],
-    'no OpenBao connected' => [
-        fn () => null,
-        ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
-        'DB_PASSWORD points at a secret in OpenBao, but this workspace has no OpenBao connected. Connect one in Integrations.',
-    ],
     'a reference outside the connected mount' => [
         fn (Workspace $w) => secretsAccount($w),
         ['DB_PASSWORD' => 'bao://kv/shop#DB_PASSWORD'],
@@ -535,6 +530,20 @@ test('a deploy reading many secrets inside the 20 seconds is sent, and an AppRol
     expect($bao->called())->toHaveCount(8)
         ->and(end($bao->calls)['path'])->toBe('auth/token/revoke-self')
         ->and(secretsSent()[0]['secrets']['wraps'])->toHaveCount(6);
+});
+
+test('with no OpenBao connected, a value that starts with bao:// is a plain value and goes as it is', function () {
+    $bao = secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $machine = secretsMachine($workspace, deploySecrets: false);
+
+    secretsDeploy($machine, ['NOTE' => 'bao://secret/shop#DB_PASSWORD', 'SITE_KEY' => ' bao://x'], ['build' => ['method' => 'dockerfile', 'args' => ['SITE_KEY' => ' bao://x']]]);
+
+    $job = secretsSent()[0];
+    expect($job['env'])->toBe(['NOTE' => 'bao://secret/shop#DB_PASSWORD', 'SITE_KEY' => ' bao://x'])
+        ->and($job['build']['args'])->toBe(['SITE_KEY' => ' bao://x'])
+        ->and($job)->not->toHaveKey('secrets')
+        ->and($bao->calls)->toBe([]);
 });
 
 test('a build argument that is a reference pasted in quotes is refused, not given to the build as text', function () {

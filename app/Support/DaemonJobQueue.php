@@ -554,7 +554,8 @@ class DaemonJobQueue
      */
     private function withSecrets(Machine $machine, array $command): array
     {
-        if (($command['job']['type'] ?? null) !== 'deploy') {
+        // With no OpenBao connected, bao:// is only text: nothing to fetch, so a plain value that starts with it isn't refused.
+        if (($command['job']['type'] ?? null) !== 'deploy' || ! SecretReferences::usedBy($machine->workspace)) {
             return $command;
         }
         $command['job'] = SecretReferences::outOfBuild((array) $command['job']);

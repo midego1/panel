@@ -74,6 +74,16 @@ final class SecretReferences
     }
 
     /**
+     * Whether the workspace has an OpenBao connected. Without one a deploy
+     * doesn't look for references at all: a value that starts with bao://
+     * is then a plain value, sent as it is.
+     */
+    public static function usedBy(Workspace $workspace): bool
+    {
+        return $workspace->integrations()->where('provider', 'openbao')->exists();
+    }
+
+    /**
      * A reference pasted with a space, a line break or quotes around it would
      * otherwise reach the container as that text, so it's refused, saying
      * what to take out. Trimming it here instead would deploy something other
