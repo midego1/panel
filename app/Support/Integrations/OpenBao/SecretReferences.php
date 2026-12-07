@@ -336,6 +336,18 @@ final class SecretReferences
         return $mount.'/'.(str_starts_with($secret, 'data/') ? 'data/'.$secret : $secret);
     }
 
+    /**
+     * The saved paths that aren't in the account's mount any more, after
+     * the mount was changed: they allow nothing. They're kept, and shown as
+     * that, so a narrowed list never turns into one that allows everything.
+     *
+     * @return list<string>
+     */
+    public static function stalePaths(Integration $account): array
+    {
+        return array_values(array_filter(self::allowedPaths($account), fn (string $path) => self::allowedPath($account, $path) === null));
+    }
+
     /** A typed path without spaces around it, a slash at either end or empty segments. */
     public static function tidy(string $path): string
     {

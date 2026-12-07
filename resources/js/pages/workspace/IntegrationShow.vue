@@ -110,7 +110,11 @@ const props = defineProps<{
     incidents?: OpenIncident[] | null;
     linkedApps?: LinkedApp[] | null;
     account?: Record<string, unknown> | null;
-    openBaoPaths?: { paths: string[]; mount: string } | null;
+    openBaoPaths?: {
+        paths: string[];
+        stale: string[];
+        mount: string;
+    } | null;
 }>();
 
 const args = computed(() => ({
@@ -770,6 +774,7 @@ const fieldClass =
                 <OpenBaoPaths
                     v-if="openBaoPaths"
                     :paths="openBaoPaths.paths"
+                    :stale="openBaoPaths.stale"
                     :mount="openBaoPaths.mount"
                     :integration-id="integration.id"
                 />

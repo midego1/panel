@@ -12,8 +12,10 @@ import { onWorkspace } from '@/lib/workspaceRoute';
 import openBaoPathRoutes from '@/routes/workspace/integrations/openbao-paths';
 import type { Workspace } from '@/types';
 
-const { paths, mount, integrationId } = defineProps<{
+const { paths, stale, mount, integrationId } = defineProps<{
     paths: string[];
+    // Saved before the mount was changed: they allow nothing.
+    stale: string[];
     mount: string;
     integrationId: number;
 }>();
@@ -80,9 +82,22 @@ const error = computed(
             <li
                 v-for="path in paths"
                 :key="path"
-                class="truncate font-ui-mono text-[12px]/4 text-fg-secondary"
+                class="flex min-w-0 items-baseline gap-2 text-[12px]/4"
             >
-                {{ path }}
+                <span
+                    class="truncate font-ui-mono"
+                    :class="
+                        stale.includes(path)
+                            ? 'text-fg-muted line-through'
+                            : 'text-fg-secondary'
+                    "
+                    >{{ path }}</span
+                >
+                <span
+                    v-if="stale.includes(path)"
+                    class="shrink-0 text-status-pending"
+                    >{{ $t('Not in :mount, allows nothing', { mount }) }}</span
+                >
             </li>
         </ul>
     </section>
@@ -116,6 +131,17 @@ const error = computed(
                         :placeholder="`${mount}/apps`"
                         class="min-h-[88px] w-full rounded-[7px] border-[0.5px] border-edge-field bg-surface-field px-2.5 py-1.5 font-ui-mono text-[12px]/[18px] text-fg-primary shadow-field outline-none placeholder:text-fg-faint focus:border-[rgba(51,97,255,0.7)]"
                     />
+                    <p
+                        v-if="stale.length"
+                        class="text-[12px]/4 text-status-pending"
+                    >
+                        {{
+                            $t(
+                                'Paths not in :mount are from before its mount changed and allow nothing. You can save with them or take them out.',
+                                { mount },
+                            )
+                        }}
+                    </p>
                     <span
                         v-if="error"
                         class="text-[12px]/4 text-status-down"

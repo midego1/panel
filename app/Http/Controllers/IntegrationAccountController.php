@@ -83,7 +83,11 @@ class IntegrationAccountController extends Controller
             'regions' => $provider instanceof ChoosesRegions ? Inertia::defer(fn () => CloudRegions::props($integration, $provider)) : null,
             'tailscale' => $provider instanceof TailscaleProvider ? Inertia::defer(fn () => app(TailscaleDevices::class)->accountProps($integration)) : null,
             'dockerHub' => $provider instanceof DockerHubProvider ? Inertia::defer(fn () => app(DockerHubApps::class)->accountProps($integration)) : null,
-            'openBaoPaths' => $provider instanceof OpenBaoProvider ? ['paths' => SecretReferences::allowedPaths($integration), 'mount' => (string) ($integration->meta['mount'] ?? '')] : null,
+            'openBaoPaths' => $provider instanceof OpenBaoProvider ? [
+                'paths' => SecretReferences::allowedPaths($integration),
+                'stale' => SecretReferences::stalePaths($integration),
+                'mount' => (string) ($integration->meta['mount'] ?? ''),
+            ] : null,
             'account' => $provider instanceof HasAccountPage ? Inertia::defer(fn () => $provider->accountPage($integration)) : null,
             'operations' => $integration->operations()->latest('id')->limit(8)->get()
                 ->map(fn (IntegrationOperation $op) => ServerOperations::props($op))->all(),

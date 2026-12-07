@@ -31,8 +31,15 @@ class OpenBaoPathsController extends Controller
         ], [], ['paths' => __('allowed paths')]);
 
         $paths = [];
+        // Saved before the mount was changed: kept as they are (they allow nothing), so the list can still be saved.
+        $stale = SecretReferences::stalePaths($integration);
         foreach ($data['paths'] as $line) {
             if ($line === null || trim($line) === '') {
+                continue;
+            }
+            if (in_array(SecretReferences::tidy($line), $stale, true)) {
+                $paths[] = SecretReferences::tidy($line);
+
                 continue;
             }
             $paths[] = SecretReferences::allowedPath($integration, $line) ?? throw ValidationException::withMessages([
