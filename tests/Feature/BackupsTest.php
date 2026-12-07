@@ -561,6 +561,54 @@ test('the oldest backup a machine keeps can’t be restored on a daemon whose pr
 
 });
 
+test('keeping more never offers backups the machine already removed, even after a second raise', function () {
+    config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => '0.1.1-pre.60'])->save();
+    $ids = array_map(fn (int $i) => finishedBackup($machine, "snap-{$i}")->id, range(1, 10));
+    $kept = fn () => BackupRunner::keptOnMachine($machine->fresh(), 'docker:mc');
+    $keep = fn (int $n) => $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'daily', 'keep' => $n])->assertSessionHasNoErrors();
+    expect($kept())->toBe(array_reverse(array_slice($ids, 3)));
+
+    // 7 were kept; going to 10, then 14, removes nothing more but brings
+    // back none of the 3 already removed.
+    $keep(10);
+    $keep(14);
+    expect($machine->fresh()->backup_kept_from)->toBe(['docker:mc' => $ids[3]])
+        ->and($kept())->toBe(array_reverse(array_slice($ids, 3)));
+    $this->actingAs($workspace->owner)->postJson($base."/backups/{$ids[2]}/restore", ['confirm' => 'serveros-mc-mc-1'])
+        ->assertStatus(409)->assertJsonPath('error', fn (string $e) => str_contains($e, 'no longer kept on game-box'));
+
+    // New backups fill the higher number, up to 14.
+    $new = array_map(fn (int $i) => finishedBackup($machine, "new-{$i}")->id, range(1, 9));
+    expect($kept())->toBe(array_reverse([...array_slice($ids, 5), ...$new]));
+
+    // Lowering then raising again before a backup prunes is safe too: it
+    // counts what the lower number left.
+    $keep(3);
+    $keep(14);
+    expect($kept())->toBe(array_reverse(array_slice($new, 6)));
+});
+
+test('a backup queued before keeping more still prunes to the number it was sent', function () {
+    config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => '0.1.1-pre.60', 'backup_keep' => 3])->save();
+    $ids = array_map(fn (int $i) => finishedBackup($machine, "snap-{$i}")->id, range(1, 3));
+
+    $this->actingAs($workspace->owner)->postJson($base."/machines/{$machine->id}/backups/run")->assertAccepted();
+    $running = Backup::query()->where('state', 'queued')->sole();
+    expect(commandsSent()[0]['command']['job'])->toMatchArray(['keep' => 3]);
+
+    $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'daily', 'keep' => 14])
+        ->assertSessionHasNoErrors();
+    ingestJob($machine, DaemonJob::query()->findOrFail($running->daemon_job_id), ['state' => 'succeeded', 'result' => ['snapshot' => 'snap-4']]);
+
+    expect(BackupRunner::keptOnMachine($machine->fresh(), 'docker:mc'))->toBe([$running->id, $ids[2], $ids[1]]);
+});
+
 test('History reloaded after the number kept changes says which backups can still be restored', function () {
     config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
     [$workspace, $machine, $base] = backupWorkspace();
@@ -664,7 +712,7 @@ test('a failed restore’s pre-restore snapshot never counts, so retrying it sti
     // Only the restore that worked counts: its snapshot and B are the 2 kept.
     $undo = Backup::query()->where('trigger', 'pre-restore')->sole();
     expect($undo->snapshot)->toBe('pre-3')
-        ->and(BackupRunner::keptOnMachine($machine->id, 'docker:mc', false, 2))->toBe([$undo->id, $b->id])
+        ->and(BackupRunner::keptOnMachine($machine->fresh(), 'docker:mc'))->toBe([$undo->id, $b->id])
         ->and(app(BackupRunner::class)->cannotRestore($b->fresh()))->toBeNull()
         ->and(app(BackupRunner::class)->cannotRestore($a->fresh()))->toContain('no longer kept on game-box');
 });

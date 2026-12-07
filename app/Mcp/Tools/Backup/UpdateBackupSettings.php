@@ -102,8 +102,10 @@ final class UpdateBackupSettings extends Tool
         $machine->forceFill([
             'backup_destination_id' => $destination?->id,
             'backup_schedule' => $schedule,
-            'backup_keep' => $keep ?? $machine->backup_keep,
         ]);
+        if ($keep !== null) {
+            BackupRunner::keep($machine, $keep);
+        }
         $changed = $machine->isDirty(['backup_destination_id', 'backup_schedule', 'backup_keep']);
         if ($changed) {
             $context->record('backups.schedule', $machine->name, $machine, ['schedule' => $schedule, 'destination' => $destination?->name, ...BackupController::keepChange($keptBefore, $keep)]);
