@@ -177,7 +177,7 @@ final class ActivityLine
                 : $set('restored', isset($meta['from']) ? $t('from the backup of :name', ['name' => $meta['from']]) : null, 'warn'),
             'backup.restore_failed' => $set('couldn’t be restored', null, 'bad'),
             'backups.schedule' => $set('set backups for', self::keeping($t, $meta, match ($meta['schedule'] ?? null) {
-                'off' => 'to manual only',
+                'off' => $t('to manual only'),
                 null => null,
                 default => $t(isset($meta['destination']) ? 'to :schedule to :destination' : 'to :schedule', ['schedule' => $t($meta['schedule']), 'destination' => $meta['destination'] ?? '']),
             })),
@@ -578,8 +578,8 @@ final class ActivityLine
     }
 
     /**
-     * A backup schedule's change, with how many the machine now keeps when
-     * that changed too.
+     * A backup schedule's change, already translated, with how many the
+     * machine now keeps when that changed too.
      *
      * @param  Closure(string, array<string, mixed>=): string  $t
      * @param  array<string, mixed>  $meta
@@ -591,7 +591,7 @@ final class ActivityLine
         }
         $keeping = $t('keeping the last :count', ['count' => (string) (int) $meta['keep']]);
 
-        return $change === null ? $keeping : $t(':change, :keeping', ['change' => $t($change), 'keeping' => $keeping]);
+        return $change === null ? $keeping : $t(':change, :keeping', ['change' => $change, 'keeping' => $keeping]);
     }
 
     /** @param  array<string, mixed>  $meta */

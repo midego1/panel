@@ -710,7 +710,11 @@ test('a daemon that can keeps the number chosen, which decides what can still be
         ->and(ActivityLine::describe($activity, false)['after'])->toBe('to daily to R2, keeping the last 3');
     app()->setLocale('zh-CN');
     expect(ActivityLine::describe($activity, false)['after'])->toBe('改为 每天，目标为 R2，保留最近 3 个');
+    $manual = (new Activity)->forceFill(['action' => 'backups.schedule', 'subject' => 'game-box', 'meta' => ['schedule' => 'off', 'keep' => 3]]);
+    app()->setLocale('es');
+    expect(ActivityLine::describe($manual, false)['after'])->toBe('a solo manual, conservando las últimas 3');
     app()->setLocale('en');
+    expect(ActivityLine::describe($manual, false)['after'])->toBe('to manual only, keeping the last 3');
 
     $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'weekly'])
         ->assertSessionHasNoErrors();
