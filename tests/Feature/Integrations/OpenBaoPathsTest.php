@@ -218,3 +218,26 @@ test('with no list, any path the sign-in can read is saved and deployed as befor
     expect(pathsSent())->toHaveCount(1)
         ->and($bao->called())->toBe(['GET secret/data/infra/root']);
 });
+
+test('with no OpenBao connected, a setting that starts with bao:// is saved and deployed as plain text', function () {
+    $bao = pathsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $machine = pathsApp($workspace);
+
+    $this->actingAs($workspace->owner)->putJson($workspace->url()."/machines/{$machine->id}/apps/shop/env", ['set' => ['NOTE' => 'bao://not a reference']])->assertAccepted();
+
+    expect(pathsSent()[0]['env']['NOTE'])->toBe('bao://not a reference')
+        ->and($bao->calls)->toBe([]);
+});
+
+test('a reference in quotes is refused as it is saved', function () {
+    pathsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    pathsAccount($workspace);
+    $machine = pathsApp($workspace);
+
+    $this->actingAs($workspace->owner)->putJson($workspace->url()."/machines/{$machine->id}/apps/shop/env", ['set' => ['DB_PASSWORD' => '"bao://secret/apps/shop#DB_PASSWORD"']])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['set' => 'DB_PASSWORD has spaces or quotes around a secret reference. Take them out, so it reads like bao://secret/shop#DB_PASSWORD.']);
+    expect(pathsSent())->toBe([]);
+});

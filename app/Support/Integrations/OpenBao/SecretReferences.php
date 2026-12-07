@@ -50,7 +50,7 @@ final class SecretReferences
     public const int MAX_PATHS = 50;
 
     // An allowed path: like a reference's, and may be only the mount.
-    private const string PREFIX = '/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)*$/';
+    private const string PREFIX = '/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)*\z/';
 
     /**
      * The settings in $env that are references, by name.
@@ -273,6 +273,10 @@ final class SecretReferences
      */
     public static function refusal(Workspace $workspace, array $set): ?string
     {
+        // With no OpenBao, bao:// is only text, as it is when deployed.
+        if (! self::usedBy($workspace)) {
+            return null;
+        }
         try {
             $references = self::in($set);
         } catch (RuntimeException $e) {
