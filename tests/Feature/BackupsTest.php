@@ -703,6 +703,49 @@ test('the migration marks the failed runs from before that may have left a snaps
         ->toBe([true, false, false, true, true]);
 });
 
+test('a restore queued before keeping more offers what its own prune left, and its snapshot', function () {
+    config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
+    [$workspace, $machine, $base] = backupWorkspace();
+    $machine->forceFill(['daemon_version' => '0.1.1-pre.60', 'backup_keep' => 2])->save();
+    $a = finishedBackup($machine, 'a');
+    $b = finishedBackup($machine, 'b');
+
+    $this->actingAs($workspace->owner)->postJson($base."/backups/{$a->id}/restore", ['confirm' => 'serveros-mc-mc-1'])->assertAccepted();
+    $job = DaemonJob::query()->findOrFail($a->fresh()->restore_job_id);
+    expect($job->command['job']['keep'])->toBe(2);
+    $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['schedule' => 'off', 'keep' => 14])->assertSessionHasNoErrors();
+
+    // daemon#49 prunes when it takes the pre-restore snapshot, while that one
+    // is still marked restore-unfinished and doesn't count: with keep 2, A and
+    // B stay. A restore that works only removes the mark and prunes nothing,
+    // so the machine has all three, and the next prune keeps 14.
+    ingestJob($machine, $job, ['state' => 'running']);
+    ingestJob($machine, $job, ['state' => 'succeeded', 'result' => ['restored' => 'a', 'pre_restore_snapshot' => 'p']]);
+
+    $p = Backup::query()->where('trigger', 'pre-restore')->sole();
+    expect(BackupRunner::keptOnMachine($machine->fresh(), 'docker:mc'))->toBe([$p->id, $b->id, $a->id])
+        ->and(app(BackupRunner::class)->cannotRestore($a->fresh()))->toBeNull();
+});
+
+test('a restore on a daemon that wasn’t sent the number counts its snapshot at once', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $kept = array_map(fn (int $i) => finishedBackup($machine, "snap-{$i}")->id, range(1, 7));
+
+    $this->actingAs($workspace->owner)->postJson($base."/backups/{$kept[1]}/restore", ['confirm' => 'serveros-mc-mc-1'])->assertAccepted();
+    $job = DaemonJob::query()->findOrFail(Backup::query()->findOrFail($kept[1])->restore_job_id);
+    expect($job->command['job'])->not->toHaveKey('keep');
+
+    // That daemon counts the pre-restore snapshot as soon as it's taken and
+    // keeps 7, leaving out the one restored: the oldest goes.
+    ingestJob($machine, $job, ['state' => 'running']);
+    ingestJob($machine, $job, ['state' => 'succeeded', 'result' => ['restored' => 'snap-2', 'pre_restore_snapshot' => 'p']]);
+
+    $p = Backup::query()->where('trigger', 'pre-restore')->sole();
+    expect(BackupRunner::keptOnMachine($machine->fresh(), 'docker:mc'))->toBe([$p->id, ...array_reverse(array_slice($kept, 1))])
+        ->and(app(BackupRunner::class)->cannotRestore(Backup::query()->findOrFail($kept[0])))->toContain('no longer kept on game-box')
+        ->and(app(BackupRunner::class)->cannotRestore(Backup::query()->findOrFail($kept[1])))->toContain('oldest backup game-box keeps');
+});
+
 test('a failed upload on a daemon that wasn’t sent the number takes one of the places kept', function () {
     [$workspace, $machine, $base] = backupWorkspace();
     $machine->forceFill(['backup_destination_id' => s3Destination($workspace)->id])->save();
