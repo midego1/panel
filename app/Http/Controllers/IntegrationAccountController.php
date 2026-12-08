@@ -23,6 +23,8 @@ use App\Support\Integrations\IntegrationCatalogue;
 use App\Support\Integrations\IntegrationFailed;
 use App\Support\Integrations\IntegrationProviders;
 use App\Support\Integrations\KeepsCredentials;
+use App\Support\Integrations\Netbird\NetbirdDevices;
+use App\Support\Integrations\Netbird\NetbirdProvider;
 use App\Support\Integrations\OpenBao\OpenBaoProvider;
 use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Integrations\Provider;
@@ -82,6 +84,7 @@ class IntegrationAccountController extends Controller
             'projects' => $provider instanceof HostsRepositories ? Inertia::defer(fn () => $provider->projects($integration)) : null,
             'regions' => $provider instanceof ChoosesRegions ? Inertia::defer(fn () => CloudRegions::props($integration, $provider)) : null,
             'tailscale' => $provider instanceof TailscaleProvider ? Inertia::defer(fn () => app(TailscaleDevices::class)->accountProps($integration)) : null,
+            'netbird' => $provider instanceof NetbirdProvider ? Inertia::defer(fn () => app(NetbirdDevices::class)->accountProps($integration)) : null,
             'dockerHub' => $provider instanceof DockerHubProvider ? Inertia::defer(fn () => app(DockerHubApps::class)->accountProps($integration)) : null,
             'openBaoPaths' => $provider instanceof OpenBaoProvider ? [
                 'paths' => SecretReferences::allowedPaths($integration),

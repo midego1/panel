@@ -323,7 +323,7 @@ final class OpenBaoClient extends ProviderClient
     }
 
     // A certificate problem is kept to be said in words, and not tried again: it won't fix itself in a second.
-    protected function retryable(Throwable $e, ?string $method): bool
+    protected function retryable(?Throwable $e, ?string $method): bool
     {
         if ($e instanceof ConnectionException) {
             $this->transportError = $e->getMessage();

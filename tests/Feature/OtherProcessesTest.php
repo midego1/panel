@@ -31,7 +31,8 @@ test('what runs outside the services is kept and shown on the machine page', fun
         'top' => [
             ['name' => 'claude', 'user' => 'deploy', 'cpu_percent' => 41.256, 'mem_used' => 1 << 30, 'processes' => 3],
             ['name' => 'kernel', 'user' => 'root', 'kernel' => true, 'cpu_percent' => 250, 'mem_used' => 0, 'processes' => 180],
-            ['name' => str_repeat('x', 200), 'cpu_percent' => 'lots'],
+            ['name' => str_repeat('x', 200), 'cpu_percent' => 'lots', 'mem_used' => 1 << 30],
+            ['name' => 'bash', 'user' => 'deploy', 'cpu_percent' => 0.1, 'mem_used' => 3 << 20, 'processes' => 2],
             ['user' => 'nameless'],
             'not a group',
         ],
@@ -47,7 +48,8 @@ test('what runs outside the services is kept and shown on the machine page', fun
         ->and($other['top'][1]['kernel'])->toBeTrue()
         ->and($other['top'][1]['cpu'])->toEqual(100)
         ->and(mb_strlen($other['top'][2]['name']))->toBe(64)
-        ->and($other['top'][2]['cpu'])->toEqual(0);
+        ->and($other['top'][2]['cpu'])->toEqual(0)
+        ->and(array_column($other['top'], 'name'))->not->toContain('bash');
 
     $workspace = $machine->workspace;
     $this->actingAs($workspace->owner)

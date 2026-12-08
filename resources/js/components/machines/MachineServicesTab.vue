@@ -14,8 +14,7 @@ import ToolbarButton from '@/components/dash/ToolbarButton.vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import DeployWorkflowsMenu from '@/components/machines/DeployWorkflowsMenu.vue';
 import type { DaemonJob } from '@/components/machines/JobLogDialog.vue';
-import OtherProcessesTable from '@/components/machines/OtherProcessesTable.vue';
-import type { OtherProcesses } from '@/components/machines/OtherProcessesTable.vue';
+import type { OtherProcesses } from '@/components/machines/serviceFormat';
 import ServicesTable from '@/components/machines/ServicesTable.vue';
 import type {
     ServiceGroup,
@@ -237,6 +236,7 @@ function serviceUrl(key: string): string {
                 :services="services"
                 :building="building"
                 :stats="machine.serviceStats ?? {}"
+                :other="machine.otherProcesses ?? null"
                 :machine-id="machine.id!"
                 :groups="serviceGroups"
                 :can-manage="canManage"
@@ -253,11 +253,6 @@ function serviceUrl(key: string): string {
                 }}
             </p>
         </section>
-
-        <OtherProcessesTable
-            v-if="machine.otherProcesses?.top.length"
-            :other="machine.otherProcesses"
-        />
 
         <section
             id="deployments"

@@ -39,7 +39,7 @@ import type {
     MachineTraffic,
     UsagePoint,
 } from '@/components/machines/MachineOverview.vue';
-import type { OtherProcesses } from '@/components/machines/OtherProcessesTable.vue';
+import type { OtherProcesses } from '@/components/machines/serviceFormat';
 import MachineServicesTab from '@/components/machines/MachineServicesTab.vue';
 import type { ScheduledTask } from '@/components/machines/MachineServicesTab.vue';
 import MachineUpdatesTab from '@/components/machines/MachineUpdatesTab.vue';
@@ -119,6 +119,8 @@ const props = defineProps<{
     files: { places: FilePlace[]; maxWrite: number; maxRead: number };
     consoleLock: {
         twoFactorEnabled: boolean;
+        authenticator: boolean;
+        passkey: boolean;
         unlockedUntil: string | null;
         minutes: number;
     };

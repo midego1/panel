@@ -56,6 +56,11 @@ use function Illuminate\Support\defer;
 
 class DaemonGatewayController extends Controller
 {
+    /** A group of other processes is listed once it uses this much CPU (percent of the machine) or memory. */
+    private const OTHER_PROCESS_CPU = 0.5;
+
+    private const OTHER_PROCESS_MEMORY = 64 * 1024 * 1024;
+
     private const FINISHED_JOB_STATES = ['succeeded', 'failed', 'cancelled', 'timed_out', 'refused'];
 
     private const RESCAN_AFTER = ['deploy', 'rollback', 'service_remove', 'service_repair', 'service_action', 'service_clone', 'adopt', 'image_update', 'docker_prune', 'docker_install'];
@@ -605,12 +610,16 @@ class DaemonGatewayController extends Controller
             if (! is_array($group) || ! is_string($group['name'] ?? null) || $group['name'] === '') {
                 continue;
             }
-            $top[] = [
+            $row = [
                 'name' => mb_substr($group['name'], 0, 64),
                 'user' => is_string($group['user'] ?? null) ? mb_substr($group['user'], 0, 64) : '',
                 'kernel' => ($group['kernel'] ?? false) === true,
                 ...$usage($group),
             ];
+            // Idle shells and session helpers say nothing about what is using the machine.
+            if ($row['cpu'] >= self::OTHER_PROCESS_CPU || $row['memUsed'] >= self::OTHER_PROCESS_MEMORY) {
+                $top[] = $row;
+            }
         }
 
         return [...$usage($other), 'at' => now()->getTimestamp(), 'top' => $top];
