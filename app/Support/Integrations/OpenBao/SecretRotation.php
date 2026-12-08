@@ -7,7 +7,6 @@ use App\Models\DaemonJob;
 use App\Models\Integration;
 use App\Models\Machine;
 use App\Support\Integrations\IntegrationFailed;
-use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
@@ -183,16 +182,11 @@ final class SecretRotation
      */
     private static function change(int $id, callable $change): void
     {
-        DB::transaction(function () use ($id, $change) {
-            $integration = Integration::query()->lockForUpdate()->find($id);
-            if ($integration === null) {
-                return;
-            }
+        Integration::changeSettings($id, function (Integration $integration) use ($change): array {
             $apps = self::apps($integration);
             $changed = $change($apps);
-            if ($changed !== $apps) {
-                $integration->forceFill(['settings' => [...($integration->settings ?? []), 'apps' => $changed]])->save();
-            }
+
+            return $changed === $apps ? ($integration->settings ?? []) : [...($integration->settings ?? []), 'apps' => $changed];
         });
     }
 
