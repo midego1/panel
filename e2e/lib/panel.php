@@ -24,6 +24,9 @@ use App\Models\Workspace;
 use App\Support\Install\Installer;
 use App\Support\Projects\Previews;
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
 
 $base = getenv('E2E_PANEL') ?: '/opt/serveros-e2e/panel';
 require $base.'/vendor/autoload.php';
@@ -187,6 +190,33 @@ switch ($command) {
         $project = Project::query()->where('workspace_id', $workspace($slug)->id)->where('name', $name)->firstOrFail();
         app(Previews::class)->closed($project, (int) $number);
         $out(['ok' => true]);
+        break;
+
+    // decrypted  (everything the database holds encrypted or encoded, in the
+    // clear, so the leak search can read it: job commands among them)
+    case 'decrypted':
+        $tables = DB::select("select table_name from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'");
+        foreach ($tables as $table) {
+            foreach (DB::table($table->table_name)->cursor() as $row) {
+                foreach ((array) $row as $column => $value) {
+                    if (! is_string($value)) {
+                        continue;
+                    }
+                    $where = "{$table->table_name}.{$column}";
+                    if ($where === 'sessions.payload') {
+                        echo $where, ': ', base64_decode($value), "\n";
+                    }
+                    preg_match_all('/eyJpdiI6[A-Za-z0-9+\/=]+/', str_replace('\\/', '/', $value), $found);
+                    foreach ($found[0] as $payload) {
+                        try {
+                            echo $where, ': ', Crypt::decryptString($payload), "\n";
+                        } catch (DecryptException) {
+                            echo "UNREADABLE {$where}\n";
+                        }
+                    }
+                }
+            }
+        }
         break;
 
     default:

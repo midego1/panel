@@ -620,6 +620,8 @@ scn_no_leaks() {
 
     install -d "$tmp/panel-db" "$tmp/panel-logs"
     runuser -u postgres -- pg_dump "$DB_NAME" >"$tmp/panel-db/dump.sql"
+    # Job commands and more are encrypted in the dump: searched in the clear too.
+    helper decrypted >"$tmp/panel-db/decrypted.txt"
     cp -r "$PANEL_DIR/storage/logs/." "$tmp/panel-logs/"
     cp -r "$LOGS/panel/." "$tmp/panel-logs/"
     [ ! -f /var/log/php8.4-fpm.log ] || cp /var/log/php8.4-fpm.log "$tmp/panel-logs/"
@@ -631,13 +633,20 @@ scn_no_leaks() {
         docker cp "$node:/var/log/serveros/." "$tmp/$node-logs/"
         docker cp "$node:/var/lib/serveros/state.db" "$tmp/$node-state/state.db"
         docker cp "$node:/var/lib/serveros/state.db-wal" "$tmp/$node-state/state.db-wal" 2>/dev/null || true
-        sqlite3 "$tmp/$node-state/state.db" .dump >"$tmp/$node-state/dump.sql"
+        # Dumped from a copy: opening it folds the write-ahead log in, and the raw files are searched too.
+        install -d "$tmp/$node-copy"
+        cp "$tmp/$node-state/"state.db* "$tmp/$node-copy/"
+        sqlite3 "$tmp/$node-copy/state.db" .dump >"$tmp/$node-state/dump.sql"
     done
 
-    # JSON columns escape the slashes, and the dump escapes the backslashes.
-    check "control: the search reads the panel's database (it has the reference)" grep -qE 'bao:\\*/\\*/secret\\*/shop#DB_PASSWORD' "$tmp/panel-db/dump.sql"
+    check "control: the search reads the panel's database (it names $app)" grep -qF "$app" "$tmp/panel-db/dump.sql"
+    # JSON escapes the slashes.
+    check "control: it reads the encrypted job commands (they have the reference)" grep -qE '^daemon_jobs\.command: .*bao:\\*/\\*/secret\\*/shop#DB_PASSWORD' "$tmp/panel-db/decrypted.txt"
+    refute "every encrypted value could be read" grep -q '^UNREADABLE' "$tmp/panel-db/decrypted.txt"
+    note "decrypted: $(cut -d: -f1 "$tmp/panel-db/decrypted.txt" | sort | uniq -c | tr '\n' ' ')"
     check "control: the search reads the daemon's logs (they name $app)" grep -rqaF "$app" "$tmp/$NODE-logs"
-    check "control: the search reads state.db (it has jobs)" grep -qi 'insert into' "$tmp/$NODE-state/dump.sql"
+    check "control: the search reads state.db (it has the shop job)" grep -qF "$job_id" "$tmp/$NODE-state/dump.sql"
+    check "the daemon's job ledger has the token as [redacted]" grep -qE '"token":"\[redacted\]"' "$tmp/$NODE-state/dump.sql"
 
     local what dir count
     for what in tokens values; do
