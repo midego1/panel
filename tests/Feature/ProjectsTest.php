@@ -2,6 +2,7 @@
 
 use App\Models\Activity;
 use App\Models\DaemonJob;
+use App\Models\Integration;
 use App\Models\Machine;
 use App\Models\Project;
 use App\Models\ProjectEnvironment;
@@ -109,6 +110,61 @@ test('a postgres deploy is recognised by its template and gives an app its setti
     expect($env['DATABASE_URL'])->toBe('postgres://app:s3cret@10.64.1.3:5432/app')
         ->and($env['DB_HOST'])->toBe('10.64.1.3')
         ->and($env['DB_CONNECTION'])->toBe('pgsql');
+});
+
+/** Connects an OpenBao to the workspace, so a setting that starts with bao:// points at a secret there. */
+function projectOpenBao(Workspace $workspace): void
+{
+    $credentials = ['url' => 'https://bao.example.com:8200', 'secret' => 'hvs.token', 'mount' => 'secret', 'namespace' => ''];
+    Integration::query()->create([
+        'workspace_id' => $workspace->id, 'provider' => 'openbao', 'label' => 'bao.example.com',
+        'fingerprint' => Integration::fingerprintOf('openbao', $credentials), 'credentials' => $credentials,
+        'meta' => ['address' => $credentials['url'], 'mount' => 'secret', 'kv' => 2, 'auth' => 'token'], 'status' => Integration::CONNECTED,
+    ]);
+}
+
+test('an app is given a database’s secret reference as it is, and no URL built from it, once an OpenBao is connected', function () {
+    [$workspace, , $db] = projectSetup();
+    $deploy = DaemonJob::query()->where('service', 'shop-db')->sole();
+    $job = $deploy->command['job'];
+    $job['env']['POSTGRES_PASSWORD'] = 'bao://secret/shop-db#password';
+    $connections = app(Connections::class);
+
+    // Without OpenBao, bao:// is the password itself, as the database was deployed with it.
+    expect($connections->env('postgres', $job, '10.64.1.3')['DATABASE_URL'])->toBe('postgres://app:bao%3A%2F%2Fsecret%2Fshop-db%23password@10.64.1.3:5432/app');
+
+    $env = $connections->env('postgres', $job, '10.64.1.3', openBao: true);
+    expect($env)->not->toHaveKey('DATABASE_URL')
+        ->and($env['DB_PASSWORD'])->toBe('bao://secret/shop-db#password')
+        ->and($env['DB_USERNAME'])->toBe('app');
+
+    $job['env'] = ['VALKEY_PASSWORD' => 'bao://secret/cache#password'];
+    expect($connections->env('valkey', $job, '10.64.1.3', openBao: true))->not->toHaveKey('REDIS_URL')
+        ->toMatchArray(['REDIS_PASSWORD' => 'bao://secret/cache#password', 'REDIS_HOST' => '10.64.1.3']);
+});
+
+test('a copy whose original signs in with a secret in OpenBao is refused, since the panel never has its value', function () {
+    [$workspace, $web, , $base] = projectSetup(sameMachine: true);
+    $web->forceFill(['daemon_version' => '0.1.1-pre.40'])->save();
+    $project = $workspace->projects()->create(['name' => 'Shop']);
+    foreach (['shop', 'shop-db'] as $name) {
+        $this->actingAs($workspace->owner)->post($base."/projects/{$project->uid}/nodes", ['machine' => $web->id, 'name' => $name])->assertRedirect();
+    }
+    $this->actingAs($workspace->owner)->post($base."/projects/{$project->uid}/environments", [
+        'name' => 'Staging', 'source' => $project->production()->id, 'copy_data' => true,
+    ])->assertSessionHasNoErrors();
+    $copy = ProjectNode::query()->where('name', 'shop-db-staging')->sole();
+    DaemonJob::query()->where('service', 'shop-db-staging')->sole()->forceFill(['state' => 'succeeded'])->save();
+    $web->forceFill(['inventory' => ['services' => [...$web->inventory['services'], ['key' => 'docker:copy1', 'name' => 'serveros-shop-db-staging-postgres-1', 'kind' => 'container', 'status' => 'running', 'details' => ['compose_project' => 'serveros-shop-db-staging']]]]])->save();
+    $source = DaemonJob::query()->where('service', 'shop-db')->sole();
+    $source->forceFill(['command' => ['job' => [...$source->command['job'], 'env' => [...$source->command['job']['env'], 'POSTGRES_PASSWORD' => 'bao://secret/shop-db#password']]]])->save();
+    projectOpenBao($workspace);
+
+    app(ProjectData::class)->start($copy->fresh(), $workspace->owner);
+
+    expect($copy->fresh()->data_state)->toBe('failed')
+        ->and($copy->fresh()->data_error)->toBe('POSTGRES_PASSWORD on shop-db points at a secret in OpenBao, which ServerOS never reads, so it can’t sign in to copy the data. Copy it yourself, or give shop-db plain values.')
+        ->and(DaemonJob::query()->where('kind', 'service_exec')->exists())->toBeFalse();
 });
 
 test('across two machines the app is connected over the project network once both are up', function () {

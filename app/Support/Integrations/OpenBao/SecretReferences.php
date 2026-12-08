@@ -3,6 +3,7 @@
 namespace App\Support\Integrations\OpenBao;
 
 use App\Models\Activity;
+use App\Models\DaemonJob;
 use App\Models\Integration;
 use App\Models\Machine;
 use App\Models\Workspace;
@@ -80,6 +81,18 @@ final class SecretReferences
     }
 
     /**
+     * Whether $value is a setting that points at a secret, as a deploy
+     * reads it: one that starts with bao://. What it points at is only
+     * fetched by the machine, so the panel has the reference, never the
+     * value, and anything that would use the value here has to leave it
+     * out or say it can't.
+     */
+    public static function isReference(mixed $value): bool
+    {
+        return is_string($value) && str_starts_with($value, self::SCHEME);
+    }
+
+    /**
      * Whether the workspace has an OpenBao connected. Without one a deploy
      * doesn't look for references at all: a value that starts with bao://
      * is then a plain value, sent as it is.
@@ -123,7 +136,7 @@ final class SecretReferences
      */
     public static function outOfBuild(array $job): array
     {
-        $isReference = fn (mixed $value): bool => is_string($value) && str_starts_with($value, self::SCHEME);
+        $isReference = self::isReference(...);
         $env = (array) ($job['env'] ?? []);
         if (is_array($job['build'] ?? null) && isset($job['build']['args'])) {
             $args = (array) $job['build']['args'];
@@ -188,7 +201,7 @@ final class SecretReferences
         }
         $meta = $integration->meta ?? [];
         $address = (string) ($meta['address'] ?? $integration->credential('url'));
-        if (preg_match('#^https://[A-Za-z0-9.\-\[\]:]+$#', $address) !== 1) {
+        if (preg_match('#^https://[A-Za-z0-9.\-\[\]:]+\z#', $address) !== 1) {
             throw new RuntimeException(self::say('Machines fetch secrets from OpenBao over https at its own address, and :address isn’t one. Connect it at an address like https://bao.example.com:8200.', ['address' => $address]));
         }
         $mount = (string) ($meta['mount'] ?? '');
@@ -445,9 +458,12 @@ final class SecretReferences
      */
     public static function tokenUsed(Machine $machine, array $event): void
     {
-        $service = is_string($event['service'] ?? null) ? $event['service'] : null;
+        $named = is_string($event['service'] ?? null) ? mb_substr($event['service'], 0, 100) : null;
+        $app = self::deployedApp($machine, $named);
         // Once per app and machine every few minutes: a daemon that sends the event again adds nothing.
-        if (! Cache::add('openbao:token-used:'.$machine->id.':'.hash('sha256', (string) $service), true, self::TOKEN_USED_QUIET)) {
+        // Keyed on an app the panel deployed there, not on the name the daemon sends, so a machine
+        // can't fill the activity log by changing it: every name the panel doesn't know shares one key.
+        if (! Cache::add('openbao:token-used:'.$machine->id.':'.($app === null ? 'other' : hash('sha256', $app)), true, self::TOKEN_USED_QUIET)) {
             return;
         }
         $data = is_array($event['data'] ?? null) ? $event['data'] : [];
@@ -455,10 +471,31 @@ final class SecretReferences
             array_map(fn (string $name) => mb_substr(trim($name), 0, 100), explode(',', is_string($data['settings'] ?? null) ? $data['settings'] : '')),
             fn (string $name) => $name !== '',
         ));
-        Activity::system($machine->workspace_id, 'secret.token_used', $service, $machine, [
+        Activity::system($machine->workspace_id, 'secret.token_used', $app ?? $named, $machine, [
             'host' => is_string($data['host'] ?? null) ? mb_substr($data['host'], 0, 255) : null,
             'settings' => array_slice($settings, 0, 50),
         ]);
+    }
+
+    /**
+     * The app $service names, as the panel knows it: one it sent this
+     * machine a deploy for lately. Tokens are only good for minutes, so the
+     * deploy that carried the used one is recent. Null for any other name.
+     */
+    private static function deployedApp(Machine $machine, ?string $service): ?string
+    {
+        if ($service === null || $service === '') {
+            return null;
+        }
+        $deploy = DaemonJob::query()
+            ->where('machine_id', $machine->id)
+            ->where('kind', 'deploy')
+            ->where('service', $service)
+            ->where('updated_at', '>=', now()->subDay())
+            ->latest('updated_at')
+            ->first();
+
+        return $deploy?->service;
     }
 
     /** @param  array<string, string>  $replace */

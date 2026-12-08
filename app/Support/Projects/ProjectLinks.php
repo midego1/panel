@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Support\DaemonFacts;
 use App\Support\DaemonJobQueue;
 use App\Support\Deploys\AppDeploys;
+use App\Support\Integrations\OpenBao\SecretReferences;
 use RuntimeException;
 
 class ProjectLinks
@@ -53,7 +54,7 @@ class ProjectLinks
             return;
         }
 
-        $set = $this->connections->env($template, (array) $resourceDeploy->command['job'], $host);
+        $set = $this->connections->env($template, (array) $resourceDeploy->command['job'], $host, SecretReferences::usedBy($link->project->workspace));
         $this->write($link, $app, $set, [], $user, array_keys($set));
     }
 

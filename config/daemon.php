@@ -70,6 +70,12 @@ return [
     // make an upload fail (a wrong bucket) after two good backups, and the
     // machine should still have both good ones afterwards.
     'backup_keep_since' => env('DAEMON_BACKUP_KEEP_SINCE'),
+    // The first daemon release that says deploy_secrets in its hello
+    // (serveroshq/daemon#51). Unset until one carries it. A machine at or
+    // past it whose hello still lacks deploy_secrets went through a gateway
+    // that drops it, so a bao:// deploy is refused naming the gateway, not
+    // the machine. Unset, the refusal names both.
+    'deploy_secrets_since' => env('DAEMON_DEPLOY_SECRETS_SINCE'),
     'install_url' => env('DAEMON_INSTALL_URL', rtrim((string) env('APP_URL', ''), '/').'/install.sh'),
     'install_script' => null,
     'releases_url' => env('DAEMON_RELEASES_URL', 'https://releases.serveros.com'),

@@ -8,6 +8,7 @@ use App\Models\Machine;
 use App\Models\Workspace;
 use App\Support\Activity\ActivityLine;
 use App\Support\DaemonJobQueue;
+use App\Support\Deploys\AppDatabase;
 use App\Support\Deploys\BuildSettings;
 use App\Support\Integrations\IntegrationFailed;
 use App\Support\Integrations\OpenBao\OpenBaoClient;
@@ -201,7 +202,7 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
     'a daemon that can’t fetch secrets yet' => [
         fn (Workspace $w) => tap(secretsMachine($w, deploySecrets: false), fn () => secretsAccount($w)),
         ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
-        'This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.',
+        'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.',
     ],
     'a reference outside the connected mount' => [
         fn (Workspace $w) => secretsAccount($w),
@@ -255,6 +256,11 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
         },
         ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
         'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). Its sign-in can’t read the secret for DB_PASSWORD. Give its policy read on secret/data/shop.',
+    ],
+    'an OpenBao address with a newline at the end' => [
+        fn (Workspace $w) => secretsAccount($w, ['url' => "https://bao.example.com:8200\n"]),
+        ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
+        "Machines fetch secrets from OpenBao over https at its own address, and https://bao.example.com:8200\n isn’t one. Connect it at an address like https://bao.example.com:8200.",
     ],
     'an OpenBao machines can’t reach over https' => [
         fn (Workspace $w) => secretsAccount($w, ['url' => 'https://bao.example.com:8200/bao']),
@@ -313,9 +319,28 @@ test('a daemon says in its hello whether deploys can carry secrets, and one that
     $hello([]);
     expect($machine->refresh()->deploy_secrets)->toBeFalse()
         ->and(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))
-        ->toThrow(RuntimeException::class, 'This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.')
+        ->toThrow(RuntimeException::class, 'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.')
         ->and(secretsSent())->toHaveCount(1);
 });
+
+test('a machine that isn’t sent secrets is told which side to update, once the first daemon release that says so is known', function (?string $since, string $version, string $message) {
+    secretsBao();
+    config()->set('daemon.deploy_secrets_since', $since);
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace, deploySecrets: false);
+    $machine->forceFill(['daemon_version' => $version])->save();
+
+    expect(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))->toThrow(RuntimeException::class, $message)
+        ->and(DaemonJob::query()->sole()->error['message'])->toBe($message)
+        ->and(secretsSent())->toBe([]);
+})->with([
+    // The daemon says deploy_secrets from 0.1.1-pre.60, so one at or past it lost it on the way: the gateway is older.
+    'a daemon that says it, through a gateway that drops it' => ['0.1.1-pre.60', '0.1.1-pre.61', 'This machine’s daemon can fetch secrets from OpenBao, but the gateway between it and ServerOS is older and leaves that out. Update the gateway, then deploy again.'],
+    'a daemon older than that' => ['0.1.1-pre.60', '0.1.1-pre.59', 'This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.'],
+    'a daemon version the panel can’t read' => ['0.1.1-pre.60', 'nightly', 'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.'],
+    'no release known to say it yet' => [null, '0.1.1-pre.61', 'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.'],
+]);
 
 test('a token something else unwrapped first is in the activity log by app, machine and setting, and other events are left alone', function () {
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
@@ -337,6 +362,45 @@ test('a token something else unwrapped first is in the activity log by app, mach
             'after' => '(API_KEY, DB_PASSWORD from OpenBao at bao.example.com:8200). Something else unwrapped it first, so the deploy stopped. OpenBao’s audit log shows who.',
             'tone' => 'bad',
         ]);
+});
+
+test('a machine can’t fill the activity log by changing the app it names: names the panel never deployed there share one limit', function () {
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $machine = secretsMachine($workspace);
+    $other = secretsMachine($workspace);
+    foreach ([[$machine, 'shop'], [$machine, 'blog'], [$other, 'made-up-0']] as [$on, $service]) {
+        DaemonJob::query()->create(['id' => (string) Str::uuid(), 'machine_id' => $on->id, 'kind' => 'deploy', 'service' => $service, 'state' => 'failed', 'log' => [], 'command' => ['job' => ['type' => 'deploy', 'service' => $service]]]);
+    }
+    $used = fn (Machine $on, string $service) => SecretReferences::tokenUsed($on, ['kind' => 'secret_token_used', 'service' => $service, 'data' => ['host' => 'bao.example.com:8200', 'settings' => 'DB_PASSWORD']]);
+
+    // Twenty names it was never sent a deploy for, one of them deployed on another machine: one entry.
+    foreach (range(0, 19) as $i) {
+        $used($machine, "made-up-{$i}");
+    }
+    expect(Activity::query()->pluck('subject')->all())->toBe(['made-up-0']);
+
+    // Each app it was sent a deploy for gets its own entry, once.
+    $used($machine, 'shop');
+    $used($machine, 'shop');
+    $used($machine, 'blog');
+    expect(Activity::query()->orderBy('id')->pluck('subject')->all())->toBe(['made-up-0', 'shop', 'blog']);
+
+    // An app's deploy from long ago doesn't count.
+    DaemonJob::query()->where('service', 'blog')->update(['updated_at' => now()->subDays(2)]);
+    $this->travel(10)->minutes();
+    $used($machine, 'blog');
+    $used($machine, 'made-up-5');
+    expect(Activity::query()->orderBy('id')->pluck('subject')->all())->toBe(['made-up-0', 'shop', 'blog', 'blog']);
+});
+
+test('an app’s database is never found from a setting that points at a secret', function () {
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $machine = secretsMachine($workspace);
+    $machine->forceFill(['inventory' => ['services' => [['key' => 'docker:pg', 'name' => 'secret', 'kind' => 'database', 'ports' => [5432], 'details' => ['managed' => 'true', 'backup' => 'pg_dumpall']]]]])->save();
+
+    // Read as a URL, bao://secret/shop#url is at the host secret, which is the database's name here.
+    expect(AppDatabase::detect($machine, ['DATABASE_URL' => 'bao://secret/shop#url', 'DB_HOST' => 'bao://secret/shop#host']))->toBeNull()
+        ->and(AppDatabase::detect($machine, ['DATABASE_URL' => 'postgres://app:pw@secret:5432/app'])['key'] ?? null)->toBe('docker:pg');
 });
 
 test('a build is never given a reference, only the running app its value', function () {
@@ -434,6 +498,9 @@ test('a deploy whose settings are all references still sends its settings as a m
 test('a daemon that says a token was used again and again gets one entry per app and machine every 5 minutes', function () {
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     $machine = secretsMachine($workspace);
+    foreach (['shop', 'blog'] as $service) {
+        DaemonJob::query()->create(['id' => (string) Str::uuid(), 'machine_id' => $machine->id, 'kind' => 'deploy', 'service' => $service, 'state' => 'failed', 'log' => [], 'command' => ['job' => ['type' => 'deploy', 'service' => $service]]]);
+    }
     $used = fn (string $service) => test()->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [['v' => 1, 'kind' => 'event', 'payload' => [
         'kind' => 'secret_token_used', 'severity' => 'warning', 'summary' => 'A one-time OpenBao token was already used', 'service' => $service,
         'data' => ['host' => 'bao.example.com:8200', 'settings' => 'DB_PASSWORD'],

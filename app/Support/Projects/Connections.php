@@ -3,7 +3,9 @@
 namespace App\Support\Projects;
 
 use App\Models\DaemonJob;
+use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\ServiceTemplates\ServiceTemplateCatalog;
+use Closure;
 
 final class Connections
 {
@@ -42,16 +44,34 @@ final class Connections
     }
 
     /**
+     * The settings an app needs to connect to it. One of its settings that
+     * points at a secret in OpenBao (with $openBao, the workspace has one
+     * connected) is passed on as that reference, which the app's machine
+     * fetches when it deploys. A URL built from one is left out: the panel
+     * never has the value to put in it.
+     *
      * @param  array<string, mixed>  $spec
      * @return array<string, string>
      */
-    public function env(string $template, array $spec, string $host): array
+    public function env(string $template, array $spec, string $host, bool $openBao = false): array
     {
         $env = array_map('strval', (array) ($spec['env'] ?? []));
         $port = (string) ($spec['port'] ?? $env['PORT'] ?? '');
         $get = fn (string $key, string $default = '') => $env[$key] ?? $default;
-        $url = fn (string $scheme, string $user, string $password, string $path = '') => $scheme.'://'.rawurlencode($user).':'.rawurlencode($password)."@{$host}:{$port}{$path}";
+        $url = fn (string $scheme, string $user, string $password, string $path = '') => $openBao && array_filter([$user, $password, ltrim($path, '/')], SecretReferences::isReference(...)) !== []
+            ? null
+            : $scheme.'://'.rawurlencode($user).':'.rawurlencode($password)."@{$host}:{$port}{$path}";
 
+        return array_filter($this->settings($template, $get, $url, $host, $port), fn (?string $value) => $value !== null);
+    }
+
+    /**
+     * @param  Closure(string, string=): string  $get
+     * @param  Closure(string, string, string, string=): ?string  $url
+     * @return array<string, string|null>
+     */
+    private function settings(string $template, Closure $get, Closure $url, string $host, string $port): array
+    {
         return match ($template) {
             'postgres' => [
                 'DATABASE_URL' => $url('postgres', $get('POSTGRES_USER', 'postgres'), $get('POSTGRES_PASSWORD'), '/'.$get('POSTGRES_DB', 'postgres')),
@@ -78,11 +98,11 @@ final class Connections
             'mongodb' => [
                 'MONGODB_URI' => $url('mongodb', $get('MONGO_USER'), $get('MONGO_PASSWORD')),
             ],
-            'redis', 'valkey' => (function () use ($template, $get, $host, $port) {
+            'redis', 'valkey' => (function () use ($template, $get, $url, $host, $port) {
                 $password = $get($template === 'redis' ? 'REDIS_PASSWORD' : 'VALKEY_PASSWORD');
 
                 return [
-                    'REDIS_URL' => 'redis://:'.rawurlencode($password)."@{$host}:{$port}",
+                    'REDIS_URL' => $url('redis', '', $password),
                     'REDIS_HOST' => $host,
                     'REDIS_PORT' => $port,
                     'REDIS_PASSWORD' => $password,
