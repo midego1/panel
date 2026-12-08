@@ -49,6 +49,14 @@ disk_gb=$(df -BG --output=avail "$E2E_ROOT" | tail -n1 | tr -dc '0-9')
 [ "$mem_mb" -ge 7400 ] || die_setup "needs 8 GB of memory, this has ${mem_mb} MB"
 [ "$disk_gb" -ge 25 ] || die_setup "needs 25 GB of free disk, this has ${disk_gb} GB"
 [ -d /run/systemd/system ] || die_setup "needs systemd on the VM"
+# Something else on a port the kit needs shows up here, not as a puzzle later.
+for port in 443 8200 8443 9443 "$GATEWAY_INTERNAL_PORT" 18200 18201 19000; do
+    holder=$(ss -ltnpH "sport = :$port")
+    case $holder in
+        ''|*'"caddy"'*|*'"serveros-gatewa'*|*'"docker-proxy"'*|*'"python3"'*) ;;
+        *) die_setup "port $port is taken: $holder" ;;
+    esac
+done
 ok "$cores cores, ${mem_mb} MB, ${disk_gb} GB free"
 
 # ---------------------------------------------------------------- packages
@@ -415,7 +423,7 @@ DAEMON_INSTALL_READY=true
 DAEMON_COMMANDS_ENABLED=true
 DAEMON_GATEWAY_HOST=$GATEWAY_HOST:8443
 DAEMON_GATEWAY_SECRET=$(secret_get GATEWAY_SECRET)
-DAEMON_GATEWAY_INTERNAL_URL=http://127.0.0.1:8090
+DAEMON_GATEWAY_INTERNAL_URL=http://127.0.0.1:$GATEWAY_INTERNAL_PORT
 DAEMON_PANEL_URL=$PANEL_URL
 DAEMON_INSTALL_URL=$PANEL_URL/install.sh
 DAEMON_RELEASES_URL=$PANEL_URL/releases/daemon
@@ -484,7 +492,7 @@ WantedBy=multi-user.target
 UNIT
 (umask 077 && cat >"$STATE/gateway.env") <<GATEWAY
 GATEWAY_LISTEN=$HOST_IP:8443
-GATEWAY_INTERNAL=127.0.0.1:8090
+GATEWAY_INTERNAL=127.0.0.1:$GATEWAY_INTERNAL_PORT
 GATEWAY_CA=$GW_CERTS/ca.crt
 GATEWAY_CERT=$GW_CERTS/gateway.crt
 GATEWAY_KEY=$GW_CERTS/gateway.key
@@ -514,7 +522,7 @@ systemctl daemon-reload
 systemctl enable php8.4-fpm serveros-e2e-queue serveros-e2e-gateway >/dev/null 2>&1
 systemctl restart php8.4-fpm serveros-e2e-queue serveros-e2e-gateway
 wait_until 60 "the panel" curl -fsS --cacert "$CA" "$PANEL_URL/up"
-wait_until 60 "the gateway" curl -fsS http://127.0.0.1:8090/healthz
+wait_until 60 "the gateway" curl -fsS "http://127.0.0.1:$GATEWAY_INTERNAL_PORT/healthz"
 ok "$PANEL_URL"
 
 step "owner account and API key"

@@ -33,6 +33,8 @@ BAO_HOST=bao.e2e.test
 S3_HOST=s3.e2e.test
 ALL_HOSTS="$PANEL_HOST $GATEWAY_HOST $BAO_HOST $S3_HOST"
 PANEL_URL=https://$PANEL_HOST
+# The gateway's own API, on loopback. Not 8090: cloud VMs often have something there.
+GATEWAY_INTERNAL_PORT=${E2E_GATEWAY_INTERNAL_PORT:-18090}
 BAO_URL=https://$BAO_HOST:8200
 S3_ENDPOINT=$S3_HOST:9443
 

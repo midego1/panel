@@ -29,7 +29,8 @@ conflict was `docs/integrations.md`.
   Composer, npm, crates.io, nodejs.org.
 - No inbound ports and no DNS. Nothing listens on the VM's public address.
 - Not a machine that already runs Caddy, a panel or anything on ports
-  443, 8200, 8443 or 9443: setup replaces `/etc/caddy/Caddyfile`.
+  443, 8200, 8443 or 9443: setup replaces `/etc/caddy/Caddyfile`. It also
+  uses loopback ports 18090, 18200, 18201 and 19000.
 
 ## Running it
 
@@ -150,7 +151,7 @@ Exit status is 0 only if every selected scenario passed. Logs are in
 
 - Setup: `/opt/serveros-e2e/logs/setup-*.log`.
 - Panel: `/opt/serveros-e2e/panel/storage/logs/`, `journalctl -u serveros-e2e-queue`.
-- Gateway: `journalctl -u serveros-e2e-gateway`; `curl http://127.0.0.1:8090/healthz`.
+- Gateway: `journalctl -u serveros-e2e-gateway`; `curl http://127.0.0.1:18090/healthz`.
 - A machine: `docker exec -it e2e-node bash`, then `serverosd status`,
   `journalctl -u serverosd -n 100`.
 - What reached OpenBao: `/opt/serveros-e2e/state/tap/requests.log`.
