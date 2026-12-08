@@ -36,7 +36,13 @@ PANEL_URL=https://$PANEL_HOST
 # The gateway's own API, on loopback. Not 8090: cloud VMs often have something there.
 GATEWAY_INTERNAL_PORT=${E2E_GATEWAY_INTERNAL_PORT:-18090}
 BAO_URL=https://$BAO_HOST:8200
-S3_ENDPOINT=$S3_HOST:9443
+# On 443, so the endpoint has no port: the daemon signs an S3 upload for
+# host:port but sends "Host: host", so any other port fails with
+# SignatureDoesNotMatch (daemon-http, also on upstream main). To see it:
+# E2E_S3_PORT=9443, then run setup.sh and the backups scenario.
+S3_PORT=${E2E_S3_PORT:-443}
+S3_ENDPOINT=$S3_HOST
+[ "$S3_PORT" = 443 ] || S3_ENDPOINT=$S3_HOST:$S3_PORT
 
 OPENBAO_IMAGE=${OPENBAO_IMAGE:-openbao/openbao:2.6.6}
 # MinIO no longer publishes images; this is the community build.

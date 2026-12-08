@@ -29,7 +29,7 @@ conflict was `docs/integrations.md`.
   Composer, npm, crates.io, nodejs.org.
 - No inbound ports and no DNS. Nothing listens on the VM's public address.
 - Not a machine that already runs Caddy, a panel or anything on ports
-  443, 8200, 8443 or 9443: setup replaces `/etc/caddy/Caddyfile`. It also
+  443, 8200 or 8443: setup replaces `/etc/caddy/Caddyfile`. It also
   uses loopback ports 18090, 18200, 18201 and 19000.
 
 ## Running it
@@ -52,7 +52,7 @@ removes the containers and volumes earlier runs left on the test machines.
 Ubuntu 24.04 VM
 ├── Caddy               https://panel.e2e.test        panel (PHP-FPM 8.4, PostgreSQL, queue worker)
 │                       https://bao.e2e.test:8200     → relay → OpenBao (Docker, dev mode)
-│                       https://s3.e2e.test:9443      → MinIO (Docker)
+│                       https://s3.e2e.test           → MinIO (Docker)
 ├── serveros-gateway    gateway.e2e.test:8443         built from the merged daemon
 ├── e2e-node            systemd container + own Docker, merged daemon  (v0.1.1-pre.900)
 └── e2e-old             the same, daemon without deploy_secrets        (v0.1.1-pre.899)
@@ -75,6 +75,10 @@ Dev tokens and passwords are generated on the VM and kept in
 - **A relay in front of OpenBao** (`lib/bao-tap.py`). It logs which requests
   were made, keeps the one-time tokens it sees (root only) so they can be
   searched for, and on request unwraps a token first or makes it expire.
+- **MinIO is on port 443.** The daemon signs an S3 upload for `host:port`
+  but sends `Host` without the port, so a destination on another port passes
+  the panel's test upload and then fails every backup with
+  `SignatureDoesNotMatch`. `E2E_S3_PORT=9443` shows it.
 - **MinIO** is the community build `pgsty/minio`, since MinIO stopped
   publishing images. Override with `MINIO_IMAGE`.
 - **Made-up daemon versions**, with `DAEMON_BACKUP_KEEP_SINCE=0.1.1-pre.900`,

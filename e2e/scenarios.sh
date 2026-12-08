@@ -192,8 +192,9 @@ scn_secret_deploy() {
 
     requests=$(secret_requests_since "$mark")
     show <<<"$requests"
-    check "the panel asked for the secret wrapped" jq -se --arg host "$HOST_IP" \
-        'any(.[]; .path == "/v1/secret/data/shop" and .wrapped and .from == $host and .status == 200)' <<<"$requests"
+    # Which of its own addresses the VM calls from varies, so: not from either machine.
+    check "the panel asked for the secret wrapped" jq -se --arg node "$(node_ip "$NODE")" --arg old "$(node_ip "$OLD_NODE")" \
+        'any(.[]; .path == "/v1/secret/data/shop" and .wrapped and .from != $node and .from != $old and .status == 200)' <<<"$requests"
     check "the machine unwrapped it, from its own address" jq -se --arg node "$(node_ip "$NODE")" \
         'any(.[]; .path == "/v1/sys/wrapping/unwrap" and .from == $node and .status == 200)' <<<"$requests"
     refute "nothing read a secret's data unwrapped" jq -se \
@@ -449,6 +450,10 @@ on_disk() { # BACKUP_ID
     on_node "$NODE" sh -c "ls -d /var/lib/serveros/backups/*/'$snapshot' >/dev/null 2>&1"
 }
 
+gone_from_machine() { # BACKUP_ID: it had a snapshot, and the machine no longer has it
+    [ -n "$(row "$1" snapshot)" ] && ! on_disk "$1"
+}
+
 show_disk() {
     note "snapshots on the machine:"
     on_node "$NODE" sh -c "for dir in /var/lib/serveros/backups/*'$APP'*; do
@@ -517,7 +522,7 @@ scn_backups() {
     run_one_backup v3; b3=$BID
     check "all three backups succeeded" equals "$(row "$b1" state) $(row "$b2" state) $(row "$b3" state)" "succeeded succeeded succeeded"
     expect_restorable "after 3 backups" "$b2" "$b3"
-    refute "the first one is gone from the machine" on_disk "$b1"
+    check "the first one is gone from the machine" gone_from_machine "$b1"
     note "#$b1: $(cannot_restore "$b1")"
     objects=$(uploads)
     tail -n 8 <<<"$objects" | show
@@ -552,7 +557,7 @@ scn_backups() {
     sleep 2
     run_one_backup v6; b6=$BID
     expect_restorable "after the next backup" "$pre" "$b6"
-    refute "the restored backup has been pruned by now" on_disk "$b2"
+    check "the restored backup has been pruned by now" gone_from_machine "$b2"
 
     echo "  -- raising keep never offers what was already removed"
     expect_keep 4
@@ -569,7 +574,7 @@ scn_backups() {
     expect_restorable "straight after lowering to 2" "$b8" "$b9"
     run_one_backup v10; b10=$BID
     expect_restorable "after the next backup" "$b9" "$b10"
-    refute "the older ones are gone from the machine" eval "on_disk $b6 || on_disk $b7 || on_disk $b8"
+    check "the older ones are gone from the machine" eval "gone_from_machine $b6 && gone_from_machine $b7 && gone_from_machine $b8"
 
     echo "  -- backups made before the daemon could be told a number"
     note "DAEMON_BACKUP_KEEP_SINCE unset, as before a daemon update"
@@ -629,7 +634,8 @@ scn_no_leaks() {
         sqlite3 "$tmp/$node-state/state.db" .dump >"$tmp/$node-state/dump.sql"
     done
 
-    check "control: the search reads the panel's database (it has the reference)" grep -qF 'bao://secret/shop#DB_PASSWORD' "$tmp/panel-db/dump.sql"
+    # JSON columns escape the slashes, and the dump escapes the backslashes.
+    check "control: the search reads the panel's database (it has the reference)" grep -qE 'bao:\\*/\\*/secret\\*/shop#DB_PASSWORD' "$tmp/panel-db/dump.sql"
     check "control: the search reads the daemon's logs (they name $app)" grep -rqaF "$app" "$tmp/$NODE-logs"
     check "control: the search reads state.db (it has jobs)" grep -qi 'insert into' "$tmp/$NODE-state/dump.sql"
 

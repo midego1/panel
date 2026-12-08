@@ -50,7 +50,7 @@ disk_gb=$(df -BG --output=avail "$E2E_ROOT" | tail -n1 | tr -dc '0-9')
 [ "$disk_gb" -ge 25 ] || die_setup "needs 25 GB of free disk, this has ${disk_gb} GB"
 [ -d /run/systemd/system ] || die_setup "needs systemd on the VM"
 # Something else on a port the kit needs shows up here, not as a puzzle later.
-for port in 443 8200 8443 9443 "$GATEWAY_INTERNAL_PORT" 18200 18201 19000; do
+for port in 443 8200 8443 "$S3_PORT" "$GATEWAY_INTERNAL_PORT" 18200 18201 19000; do
     holder=$(ss -ltnpH "sport = :$port")
     case $holder in
         ''|*'"caddy"'*|*'"serveros-gatewa'*|*'"docker-proxy"'*|*'"python3"'*) ;;
@@ -375,7 +375,7 @@ https://$BAO_HOST:8200 {
 	reverse_proxy 127.0.0.1:18201
 }
 
-https://$S3_HOST:9443 {
+https://$S3_HOST:$S3_PORT {
 	bind $HOST_IP
 	tls /etc/caddy/e2e/server.crt /etc/caddy/e2e/server.key
 	reverse_proxy 127.0.0.1:19000
@@ -560,11 +560,17 @@ fi
 ok
 
 step "add the MinIO backup destination (the Backups page's Add destination)"
-if [ -z "$(helper destination "$WORKSPACE" "$DESTINATION" | jq -r '.id // empty')" ]; then
+destination_id=$(helper destination "$WORKSPACE" "$DESTINATION" | jq -r '.id // empty')
+if [ -n "$destination_id" ] && [ "$(cat "$STATE/destination.endpoint" 2>/dev/null)" != "$S3_ENDPOINT" ]; then
+    web DELETE "/$WORKSPACE/backup-destinations/$destination_id"
+    destination_id=
+fi
+if [ -z "$destination_id" ]; then
     body=$(S3_KEY=$(secret_get S3_SECRET_KEY) jq -n --arg name "$DESTINATION" --arg endpoint "$S3_ENDPOINT" \
         --arg bucket "$S3_BUCKET" --arg user "$S3_USER" \
         '{type: "s3", name: $name, endpoint: $endpoint, region: "us-east-1", bucket: $bucket, access_key: $user, secret_key: env.S3_KEY, path_style: true, prefix: "e2e"}')
     web POST "/$WORKSPACE/backup-destinations" "$body"
+    echo "$S3_ENDPOINT" >"$STATE/destination.endpoint"
 fi
 [ "$(helper destination "$WORKSPACE" "$DESTINATION" | jq -r '.status')" = ready ] || die_setup "the destination is not ready"
 ok "$(helper destination "$WORKSPACE" "$DESTINATION" | jq -r '.where') (the panel's test upload went through)"
