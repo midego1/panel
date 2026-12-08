@@ -644,6 +644,8 @@ scn_no_leaks() {
     check "control: it reads the encrypted job commands (they have the reference)" grep -qE '^daemon_jobs\.command: .*bao:\\*/\\*/secret\\*/shop#DB_PASSWORD' "$tmp/panel-db/decrypted.txt"
     refute "every encrypted value could be read" grep -q '^UNREADABLE' "$tmp/panel-db/decrypted.txt"
     note "decrypted: $(cut -d: -f1 "$tmp/panel-db/decrypted.txt" | sort | uniq -c | tr '\n' ' ')"
+    check "control: the search reads the panel's side journals (the gateway's log is there)" grep -rqaF 'daemon connected' "$tmp/panel-logs"
+    note "panel log files searched: $(cd "$tmp/panel-logs" && wc -c -- * | tr -s ' ' | tr '\n' ';')"
     check "control: the search reads the daemon's logs (they name $app)" grep -rqaF "$app" "$tmp/$NODE-logs"
     check "control: the search reads state.db (it has the shop job)" grep -qF "$job_id" "$tmp/$NODE-state/dump.sql"
     check "the daemon's job ledger has the token as [redacted]" grep -qE '"token":"\[redacted\]"' "$tmp/$NODE-state/dump.sql"

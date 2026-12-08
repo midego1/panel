@@ -5,9 +5,8 @@ under review on one throwaway VM, then checks the OpenBao and backup work
 against real OpenBao, S3 and Docker. It lives on its own branch and is not
 meant for a pull request.
 
-**It has not been run yet.** The scripts pass `bash -n` and `shellcheck`, and
-the test patch applies to the merged daemon, but the first run on a VM is the
-first real run. Expect to fix something in the kit.
+Run on a 4 vCPU, 8 GB Ubuntu 24.04 VM: setup takes about 10 minutes the first
+time, all scenarios about 6.
 
 ## Code under test
 
