@@ -23,7 +23,7 @@ return new class extends Migration
                     $phase = $job === null ? null : (json_decode((string) $job->error, true)['phase'] ?? null);
 
                     // Without its job there's no telling, so it counts.
-                    return $job === null || ($job->state !== 'refused' && ! in_array($phase, ['queue', 'backup', 'prepare', 'disk'], true));
+                    return $job === null || ($job->state !== 'refused' && ! in_array($phase, ['queue', 'backup', 'prepare', 'disk', 'dump', 'checksum'], true));
                 });
                 DB::table('backups')->whereIn('id', $after->pluck('id'))->update(['failed_after_snapshot' => true]);
             });

@@ -28,11 +28,13 @@ class BackupRunner
     public const int PRE_DEPLOYS_KEPT = 3;
 
     /**
-     * The phases a backup_to job fails in before its snapshot is taken: the
-     * panel's own refusal, working out how to copy the service, and the dump
-     * and disk checks. A failure in any other phase may have left one.
+     * The phases a backup_to job fails in before its snapshot counts on the
+     * machine: the panel's own refusal, working out how to copy the service,
+     * the disk check, and the dump and its checksum, which fail before the
+     * machine records the snapshot. A failure in any later phase may have
+     * left one.
      */
-    private const array BEFORE_SNAPSHOT = ['queue', 'backup', 'prepare', 'disk'];
+    private const array BEFORE_SNAPSHOT = ['queue', 'backup', 'prepare', 'disk', 'dump', 'checksum'];
 
     public function __construct(private readonly DaemonJobQueue $queue) {}
 

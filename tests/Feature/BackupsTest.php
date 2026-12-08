@@ -672,7 +672,7 @@ test('a refused run, or one that failed before its snapshot, takes no place', fu
         expect(backupAnswered($workspace, $machine, $base, ['state' => 'refused', 'error' => ['phase' => 'busy', 'message' => 'another job is running']]))
             ->state->toBe('failed')->failed_after_snapshot->toBeFalse();
     }
-    foreach (['backup', 'prepare', 'disk'] as $phase) {
+    foreach (['backup', 'prepare', 'disk', 'dump', 'checksum'] as $phase) {
         expect(backupAnswered($workspace, $machine, $base, ['state' => 'failed', 'error' => ['phase' => $phase, 'message' => 'it broke']]))
             ->failed_after_snapshot->toBeFalse();
     }
