@@ -32,6 +32,11 @@ if [ -f /etc/caddy/Caddyfile.before-e2e ]; then
 fi
 rm -rf /etc/caddy/e2e
 
+log "firewall rule"
+if command -v ufw >/dev/null; then
+    ufw delete allow in on sos-e2e0 from "$SUBNET" >/dev/null 2>&1 || true
+fi
+
 log "containers, volumes, network"
 if command -v docker >/dev/null; then
     docker rm -f "$NODE" "$OLD_NODE" e2e-openbao e2e-minio >/dev/null 2>&1 || true

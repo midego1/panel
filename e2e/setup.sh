@@ -106,7 +106,8 @@ fi
 if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
     tmp=$(mktemp -d)
     curl -fsSL https://sh.rustup.rs -o "$tmp/rustup-init.sh"
-    sh "$tmp/rustup-init.sh" -y --profile minimal --default-toolchain stable --no-modify-path
+    # Some images ship their own Rust; this one lives beside it, in $E2E_ROOT.
+    RUSTUP_INIT_SKIP_PATH_CHECK=yes sh "$tmp/rustup-init.sh" -y --profile minimal --default-toolchain stable --no-modify-path
     rm -rf "$tmp"
 fi
 chmod -R a+rX "$E2E_ROOT/node"
@@ -284,7 +285,13 @@ sed -i '/# serveros-e2e$/d' /etc/hosts
 printf '%s %s # serveros-e2e\n' "$HOST_IP" "$ALL_HOSTS" >>/etc/hosts
 docker network inspect "$NET" >/dev/null 2>&1 \
     || docker network create --subnet "$SUBNET" --gateway "$HOST_IP" --opt com.docker.network.bridge.name=sos-e2e0 "$NET" >/dev/null
-ok
+# With ufw on (some cloud images), the machines couldn't reach the panel.
+if command -v ufw >/dev/null && [[ $(ufw status) == "Status: active"* ]]; then
+    ufw allow in on sos-e2e0 from "$SUBNET" comment serveros-e2e >/dev/null
+    ok "ufw lets the test network in"
+else
+    ok
+fi
 
 # ---------------------------------------------------------------- OpenBao
 step "OpenBao (dev mode, kv v2 at secret/, AppRole)"
