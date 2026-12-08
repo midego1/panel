@@ -1,0 +1,203 @@
+# shellcheck shell=bash
+# Settings and helpers shared by setup.sh, scenarios.sh and teardown.sh.
+# Every default can be overridden from the environment.
+# shellcheck disable=SC2034  # the variables are used by the scripts that source this
+
+E2E_ROOT=${E2E_ROOT:-/opt/serveros-e2e}
+
+# Where the code under test comes from.
+PANEL_REPO=${PANEL_REPO:-https://github.com/midego1/panel.git}
+DAEMON_REPO=${DAEMON_REPO:-https://github.com/midego1/daemon.git}
+DAEMON_UPSTREAM=${DAEMON_UPSTREAM:-https://github.com/serveroshq/daemon.git}
+# The first branch is checked out, the others are merged into it.
+PANEL_BRANCHES=${PANEL_BRANCHES:-"openbao-secret-rotation-app-v4 openbao-secret-allowlist backups-retention-offsite"}
+# Already inside the first branch; setup checks that they are.
+PANEL_STACK=${PANEL_STACK:-"openbao-secret-refs-v4 openbao-secret-audit-v4 openbao-secret-rotation-v4"}
+DAEMON_BRANCHES=${DAEMON_BRANCHES:-"openbao-secret-refs midego1/backups-164-daemon-keep-v2"}
+TEST_BRANCH=e2e-test
+
+# Versions stamped on the two daemons built here. The panel turns the keep
+# feature on from DAEMON_VERSION, so the old one is below it.
+DAEMON_VERSION=v0.1.1-pre.900
+OLD_DAEMON_VERSION=v0.1.1-pre.899
+BACKUP_KEEP_SINCE=0.1.1-pre.900
+
+# A private network for the machines. The panel, gateway, OpenBao and MinIO
+# listen only on its host address, never on the VM's public one.
+NET=serveros-e2e
+SUBNET=${E2E_SUBNET:-10.231.250.0/24}
+HOST_IP=${E2E_HOST_IP:-10.231.250.1}
+PANEL_HOST=panel.e2e.test
+GATEWAY_HOST=gateway.e2e.test
+BAO_HOST=bao.e2e.test
+S3_HOST=s3.e2e.test
+ALL_HOSTS="$PANEL_HOST $GATEWAY_HOST $BAO_HOST $S3_HOST"
+PANEL_URL=https://$PANEL_HOST
+BAO_URL=https://$BAO_HOST:8200
+S3_ENDPOINT=$S3_HOST:9443
+
+OPENBAO_IMAGE=${OPENBAO_IMAGE:-openbao/openbao:2.6.6}
+# MinIO no longer publishes images; this is the community build.
+MINIO_IMAGE=${MINIO_IMAGE:-pgsty/minio:RELEASE.2026-08-04T00-00-00Z}
+S3_BUCKET=serveros-e2e
+S3_USER=e2ebackup
+
+# A small public repository with a Dockerfile (port 8000), for builds and previews.
+TEST_REPO=${TEST_REPO:-https://github.com/crccheck/docker-hello-world.git}
+TEST_REPO_NAME=${TEST_REPO_NAME:-crccheck/docker-hello-world}
+TEST_REPO_PORT=${TEST_REPO_PORT:-8000}
+TEST_REPO_COMMIT=${TEST_REPO_COMMIT:-bbed28cb775515c10d98d8e807aae4ac06e0fa8c}
+
+NODE=e2e-node
+OLD_NODE=e2e-old
+PANEL_USER=serveros-e2e
+OWNER_EMAIL=owner@e2e.test
+WORKSPACE=e2ekit
+DB_NAME=serveros_e2e
+DESTINATION=e2e-minio
+
+PANEL_DIR=$E2E_ROOT/panel
+DAEMON_DIR=$E2E_ROOT/daemon
+OLD_DAEMON_DIR=$E2E_ROOT/daemon-old
+STATE=$E2E_ROOT/state
+LOGS=$E2E_ROOT/logs
+LIB=$E2E_ROOT/lib
+CERTS=$E2E_ROOT/certs
+CA=$CERTS/ca.crt
+SECRETS=$STATE/secrets.env
+TAP=$STATE/tap
+export CARGO_HOME=$E2E_ROOT/cargo
+export RUSTUP_HOME=$E2E_ROOT/rustup
+export PATH=$E2E_ROOT/node/bin:$CARGO_HOME/bin:$PATH
+
+log() { printf '%s [e2e] %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
+die_setup() { log "ERROR: $*"; exit 1; }
+
+require_root() { [ "$(id -u)" -eq 0 ] || die_setup "run this as root (sudo)"; }
+
+# --- generated secrets, kept root-only outside the repository ---
+
+secret_get() { [ -f "$SECRETS" ] && sed -n "s/^$1=//p" "$SECRETS" | tail -n1; }
+
+secret_set() {
+    local tmp
+    tmp=$(mktemp "$STATE/.secrets.XXXXXX")
+    grep -v "^$1=" "$SECRETS" >"$tmp" 2>/dev/null || true
+    printf '%s=%s\n' "$1" "$2" >>"$tmp"
+    mv "$tmp" "$SECRETS"
+}
+
+secret_ensure() { [ -n "$(secret_get "$1")" ] || secret_set "$1" "$(openssl rand -hex "${2:-24}")"; }
+
+# --- the panel ---
+
+# A command as the panel's user, in the panel's folder.
+panel_run() {
+    (cd "$PANEL_DIR" && runuser -u "$PANEL_USER" -- env HOME="$E2E_ROOT/home" PATH="$PATH" "$@")
+}
+
+artisan() { panel_run php artisan "$@"; }
+
+# Reads (and the few writes with no API) through lib/panel.php.
+helper() { panel_run env E2E_PANEL="$PANEL_DIR" php "$LIB/panel.php" "$@"; }
+
+# KEY=value in the panel's .env, replacing the line if there is one.
+panel_env() {
+    local key=$1 value=$2 file=$PANEL_DIR/.env
+    if grep -qE "^#? ?${key}=" "$file"; then
+        sed -i -E "s|^#? ?${key}=.*|${key}=${value}|" "$file"
+    else
+        printf '%s=%s\n' "$key" "$value" >>"$file"
+    fi
+    chown "$PANEL_USER:$PANEL_USER" "$file"
+}
+
+restart_panel() {
+    artisan config:clear >/dev/null
+    systemctl restart php8.4-fpm serveros-e2e-queue
+}
+
+# --- the panel's HTTP API (bearer key) ---
+
+# api TOOL JSON: sets API_STATUS and API_BODY. Never call it in $( ).
+api() {
+    local out
+    out=$(printf '%s' "$2" | curl -sS --max-time 90 --cacert "$CA" -H @"$STATE/api.headers" \
+        -H 'Content-Type: application/json' -H 'Accept: application/json' \
+        --data-binary @- -w '\n%{http_code}' "$PANEL_URL/api/v1/tools/$1")
+    API_STATUS=${out##*$'\n'}
+    API_BODY=${out%$'\n'*}
+}
+
+api_ok() {
+    api "$@"
+    [ "$API_STATUS" = 200 ] && return 0
+    log "API $1 answered $API_STATUS: $API_BODY"
+    return 1
+}
+
+api_error() { jq -r '.error.message // empty' <<<"$API_BODY"; }
+
+# --- the panel's web routes, for what has no API tool (what a click would do) ---
+
+xsrf() {
+    awk '$6 == "XSRF-TOKEN" { print $7 }' "$STATE/web.cookies" | tail -n1 \
+        | python3 -I -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.stdin.read().strip()))'
+}
+
+web_raw() {
+    local method=$1 path=$2 body=${3:-} out
+    out=$(printf '%s' "$body" | curl -sS --max-time 90 --cacert "$CA" -c "$STATE/web.cookies" -b "$STATE/web.cookies" \
+        -X "$method" -H "X-XSRF-TOKEN: $(xsrf)" -H 'Accept: application/json' -H 'Content-Type: application/json' \
+        --data-binary @- -w '\n%{http_code}' "$PANEL_URL$path")
+    WEB_STATUS=${out##*$'\n'}
+    WEB_BODY=${out%$'\n'*}
+}
+
+web_login() {
+    local body
+    rm -f "$STATE/web.cookies"
+    (umask 077 && : >"$STATE/web.cookies")
+    curl -sS --max-time 60 --cacert "$CA" -c "$STATE/web.cookies" -b "$STATE/web.cookies" -o /dev/null "$PANEL_URL/login"
+    body=$(OWNER_PASSWORD=$(secret_get OWNER_PASSWORD) jq -n --arg email "$OWNER_EMAIL" '{email: $email, password: env.OWNER_PASSWORD}')
+    web_raw POST /login "$body"
+    [ "$WEB_STATUS" = 200 ] || { log "sign-in answered $WEB_STATUS: ${WEB_BODY:0:300}"; return 1; }
+}
+
+# web METHOD PATH [JSON]: succeeds on 2xx or a redirect. Sets WEB_STATUS, WEB_BODY.
+web() {
+    web_raw "$@"
+    case $WEB_STATUS in
+        2??|30?) return 0 ;;
+        *) log "$1 $2 answered $WEB_STATUS: ${WEB_BODY:0:500}"; return 1 ;;
+    esac
+}
+
+# --- OpenBao, MinIO, machines ---
+
+bao() {
+    docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN="$(secret_get BAO_ROOT_TOKEN)" e2e-openbao bao "$@"
+}
+
+# bao_put PATH KEY VALUE (the value goes over stdin, not the command line)
+bao_put() { E2E_VALUE=$3 jq -n --arg key "$2" '{($key): env.E2E_VALUE}' | bao kv put "$1" - >/dev/null; }
+
+mc() {
+    docker exec -e MC_HOST_local="http://e2eroot:$(secret_get MINIO_ROOT_PASSWORD)@127.0.0.1:9000" e2e-minio mc "$@"
+}
+
+on_node() { local node=$1; shift; docker exec "$node" "$@"; }
+
+# wait_until SECONDS DESCRIPTION COMMAND...
+wait_until() {
+    local deadline=$((SECONDS + $1)) what=$2
+    shift 2
+    until "$@" >/dev/null 2>&1; do
+        [ "$SECONDS" -lt "$deadline" ] || { log "timed out waiting for $what"; return 1; }
+        sleep 2
+    done
+}
+
+machine_json() { helper machine "$WORKSPACE" "$1"; }
+
+machine_online() { [ "$(machine_json "$1" | jq -r '.status // empty')" = online ]; }

@@ -1,0 +1,18 @@
+diff --git a/crates/daemon-http/src/lib.rs b/crates/daemon-http/src/lib.rs
+index 49eae73..7847961 100644
+--- a/crates/daemon-http/src/lib.rs
++++ b/crates/daemon-http/src/lib.rs
+@@ -92,6 +92,13 @@ impl Trust {
+             Trust::WebPki => {
+                 let mut store = RootCertStore::empty();
+                 store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
++                // e2e test builds only: also trust the test CA, so OpenBao and
++                // MinIO on a private certificate can be reached.
++                if let Ok(pem) = std::fs::read("/etc/serveros-e2e/extra-ca.pem") {
++                    for cert in rustls_pemfile::certs(&mut &pem[..]).flatten() {
++                        let _ = store.add(cert);
++                    }
++                }
+                 Arc::new(store)
+             }
+             Trust::Pinned(store) => Arc::clone(store),
