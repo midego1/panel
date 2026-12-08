@@ -48,6 +48,7 @@ final class SecretRotation
         'deploying' => 'it was deploying already',
         'newer_live' => 'a newer deploy is live',
         'rolled_back' => 'it was rolled back since',
+        'not_allowed' => 'a secret it reads is outside the account’s allowed paths',
         'no_one' => 'no one in the workspace can deploy it',
         'failed' => 'something went wrong sending it',
     ];
@@ -181,7 +182,7 @@ final class SecretRotation
                     // its deploy was made before what failed (like the activity log), so it's running.
                     $before = self::sentAgain($machine, $app['service']);
                     try {
-                        $meta['redeploy'] = self::redeploy($machine, $app);
+                        $meta['redeploy'] = self::redeploy($integration, $machine, $app);
                     } catch (Throwable $e) {
                         report($e);
                         $meta['redeploy'] = self::sentAgain($machine, $app['service']) > $before ? 'started' : 'failed';
@@ -256,7 +257,7 @@ final class SecretRotation
      *
      * @param  App  $app
      */
-    private static function redeploy(Machine $machine, array $app): string
+    private static function redeploy(Integration $integration, Machine $machine, array $app): string
     {
         $job = $app['job'] === null ? null : DaemonJob::query()->where('machine_id', $machine->id)->find($app['job']);
         if ($job === null || ! $job->isRetryable()) {
@@ -269,6 +270,12 @@ final class SecretRotation
         $live = AppNodes::liveJob($machine, $app['service']);
         if ($live?->id !== $job->id) {
             return $live?->kind === 'rollback' ? 'rolled_back' : 'newer_live';
+        }
+        // Narrowed since that deploy: it would only be refused as it's sent, at every new version.
+        foreach (array_keys($app['versions']) as $path) {
+            if (! SecretReferences::allows($integration, $path)) {
+                return 'not_allowed';
+            }
         }
         $queue = app(DaemonJobQueue::class);
         if (($reason = $queue->unavailable($machine, 'deploy')) !== null) {

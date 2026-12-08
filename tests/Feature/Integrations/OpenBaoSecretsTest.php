@@ -1102,6 +1102,24 @@ test('a changed secret isn’t deployed again while the app is deploying, after 
     'rolled back' => ['rollback', 'succeeded', [], 'rolled_back', 'it was rolled back since'],
 ]);
 
+test('a changed secret the allowed paths now leave out is still said, but not deployed again', function () {
+    [$bao, , $account, $machine] = rotatingApp();
+    $machine->forceFill(['app_settings' => ['shop' => ['redeploy_on_secret_change' => true]]])->save();
+    $account->refresh()->forceFill(['settings' => [...($account->settings ?? []), 'paths' => ['secret/apps']]])->save();
+
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    expect(secretsSent())->toHaveCount(1)
+        ->and(DaemonJob::query()->where('trigger', SecretRotation::TRIGGER)->exists())->toBeFalse();
+    $changed = Activity::query()->where('action', 'secret.changed')->sole();
+    expect($changed->meta['redeploy'])->toBe('not_allowed')
+        ->and(ActivityLine::describe($changed, true))->toMatchArray([
+            'after' => '(secret/shop). It wasn’t deployed again: a secret it reads is outside the account’s allowed paths. Deploy it again to pick it up.',
+            'tone' => 'warn',
+        ]);
+});
+
 test('a newer deploy without secrets, or from another OpenBao, is never undone by deploying the old one again', function (array $env) {
     [$bao, $workspace, $account, $machine, $live] = rotatingApp();
     $bao->secrets['kv/data/shop'] = ['DB_PASSWORD' => 'value-the-panel-never-sees'];
