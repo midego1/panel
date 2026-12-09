@@ -184,12 +184,13 @@ test('a pinned certificate fingerprint is checked in the handshake, against the 
     $workspace = Workspace::factory()->create();
     $shown = strtoupper(implode(':', str_split(FakeProxmox::FINGERPRINT, 2)));
 
-    pveConnect($workspace)->assertSessionHasErrors(['credentials.fingerprint' => 'Proxmox couldn’t use these details. Check them and try again.']);
-    pveConnect($workspace, ['fingerprint' => str_repeat('0f', 32)])->assertSessionHasErrors(['credentials.fingerprint' => 'Proxmox couldn’t use these details. Check them and try again.']);
+    pveConnect($workspace)->assertSessionHasErrors(['credentials.fingerprint' => 'ServerOS doesn’t trust that address’s certificate. Proxmox makes its own, so pin it: paste its SHA-256 fingerprint from the node’s System › Certificates.']);
+    pveConnect($workspace, ['fingerprint' => str_repeat('0f', 32)])->assertSessionHasErrors(['credentials.fingerprint' => 'The certificate there doesn’t match the fingerprint you pinned. If you renewed it, connect again with the new fingerprint.']);
+    expect(serialize(session('errors')))->not->toContain('pve.example.com');
     expect(collect($pve->calls)->pluck('path')->unique()->values()->all())->toBe(['version'])
         ->and(collect($pve->calls)->where('pin', '!=', null)->count())->toBe(1);
     $pve->calls = [];
-    pveConnect($workspace, ['fingerprint' => 'not a fingerprint'])->assertSessionHasErrors(['credentials.fingerprint' => 'Proxmox couldn’t use these details. Check them and try again.']);
+    pveConnect($workspace, ['fingerprint' => 'not a fingerprint'])->assertSessionHasErrors(['credentials.fingerprint' => 'That isn’t a SHA-256 fingerprint. It’s 64 hex digits, in pairs like AB:CD:EF.']);
     expect($pve->calls)->toBe([])
         ->and(Integration::query()->count())->toBe(0);
 
@@ -254,9 +255,9 @@ test('a token Proxmox turns down, or one that can’t see VMs, is never saved, a
     pveConnect($workspace, ['token' => 'serveros@pve!panel=wrong-secret-for-tests'])
         ->assertSessionHasErrors(['credentials.token' => 'Proxmox turned these details down. Check they’re copied in full and still valid.']);
     pveConnect($workspace, ['token' => 'just-a-secret'])
-        ->assertSessionHasErrors(['credentials.token' => 'Proxmox couldn’t use these details. Check them and try again.']);
+        ->assertSessionHasErrors(['credentials.token' => 'That isn’t a Proxmox API token. Paste it as user@realm!tokenid=secret.']);
     $pve->permissions = ['/' => ['Sys.Audit' => 1]];
-    pveConnect($workspace)->assertSessionHasErrors(['credentials.token' => 'Proxmox says these details aren’t allowed to do that. Check their permissions.']);
+    pveConnect($workspace)->assertSessionHasErrors(['credentials.token' => 'This token can’t see any VMs. Give it the PVEVMAdmin role on /, or untick Privilege Separation.']);
     expect(Integration::query()->count())->toBe(0);
 
     $pve->permissions = ['/vms' => ['VM.Audit' => 1, 'VM.PowerMgmt' => 1, 'VM.Config.CPU' => 1, 'VM.Config.Memory' => 1, 'VM.Config.Disk' => 1, 'VM.Config.Cloudinit' => 1, 'VM.Clone' => 1, 'VM.Allocate' => 1], '/storage' => ['Datastore.AllocateSpace' => 1]];
