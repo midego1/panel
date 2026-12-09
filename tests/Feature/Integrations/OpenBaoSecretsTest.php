@@ -1017,7 +1017,7 @@ test('a token OpenBao turned down with no time left is in the activity log as in
         ->and($entry->meta)->toBe(['host' => 'bao.example.com:8200', 'settings' => ['API_KEY']])
         ->and(ActivityLine::describe($entry, true))->toMatchArray([
             'verb' => 'stopped a deploy of',
-            'after' => '(API_KEY from OpenBao at bao.example.com:8200): OpenBao says its one-time token is invalid or unavailable. It may have run out, been revoked or been used. If every deploy gets this, they start too late for their tokens.',
+            'after' => '(API_KEY from OpenBao at bao.example.com:8200): OpenBao says its one-time token is invalid or unavailable. It may have run out, been revoked or been used. Check whether the deploy waited until the token ran out, and look in OpenBao’s audit log for a revoke or unwrap of it.',
             'tone' => 'warn',
         ]);
 });
