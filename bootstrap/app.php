@@ -85,14 +85,12 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->prependToPriorityList(AuthenticatesRequests::class, BindCustomDomainSession::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        // The Grafana token, AI keys, a GitHub App's secrets and monitor alerts' Telegram token and webhook link
+        // stay out of the session when a form is turned down, like the credentials below.
+        $exceptions->dontFlash(['token', 'key', 'client_secret', 'private_key', 'webhook_secret', 'telegram_token', 'webhook']);
         Integration::handles($exceptions);
-        // Credentials stay out of the session when a form is turned down: import and storage
-        // keys, integration secrets, the Grafana token, AI keys, a GitHub App's secrets and
-        // monitor alerts' Telegram token and webhook link (a link can carry a key).
-        $exceptions->dontFlash([
-            'api_key', 'passphrase', 'access_key', 'secret_key', 'secret', 'credentials',
-            'token', 'key', 'client_secret', 'private_key', 'webhook_secret', 'telegram_token', 'webhook',
-        ]);
+        // Import, storage and integration credentials stay out of the session when a form is turned down.
+        $exceptions->dontFlash(['api_key', 'passphrase', 'access_key', 'secret_key', 'secret', 'credentials']);
 
         $exceptions->report(fn (TransportExceptionInterface $e) => MailHealth::record($e));
 

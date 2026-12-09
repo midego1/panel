@@ -38,6 +38,7 @@ use App\Support\Integrations\Tailscale\TailscaleProvider;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -140,8 +141,12 @@ class IntegrationAccountController extends Controller
         try {
             $account = $built->verify($credentials);
         } catch (IntegrationFailed $e) {
-            // The credential was just sent: never the provider's words, which could repeat it into the session.
-            throw ValidationException::withMessages([$e->field === null ? $first : 'credentials.'.$e->field => $e->safeMessage()]);
+            // The details were just sent: the form gets one of the panel's fixed messages, and the
+            // provider's words go only to the log, without anything that was typed in them.
+            $typed = array_values(array_filter($credentials, fn (string $value) => strlen($value) >= 4));
+            Log::info('Connecting an integration failed', ['provider' => $provider, 'reason' => $e->reason, 'status' => $e->status,
+                'message' => str_replace([...$typed, ...array_map('rawurlencode', $typed)], '[typed]', $e->getMessage())]);
+            throw ValidationException::withMessages([$e->field === null ? $first : 'credentials.'.$e->field => $e->formMessage($built->name())]);
         }
         if ($account->credentials !== []) {
             $credentials = [...$credentials, ...$account->credentials];
