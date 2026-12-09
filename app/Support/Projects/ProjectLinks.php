@@ -63,7 +63,12 @@ class ProjectLinks
             return;
         }
         // A URL left out because it would be built from a secret reference goes, so the app never keeps an older one.
-        $leftOut = array_values(array_diff(array_keys($this->connections->env($template, $spec, $host)), array_keys($set)));
+        // One the app holds as a reference of its own stays: that's how it gets the whole URL from OpenBao.
+        $current = (array) (Placement::latestDeploy($app->machine, $app->name)?->command['job']['env'] ?? []);
+        $leftOut = array_values(array_filter(
+            array_diff(array_keys($this->connections->env($template, $spec, $host)), array_keys($set)),
+            fn (string $name) => ! SecretReferences::isReference($current[$name] ?? null),
+        ));
         $this->write($link, $app, $set, $leftOut, $user, array_keys($set));
     }
 

@@ -204,6 +204,39 @@ test('linking a database whose password is in OpenBao gives the app the referenc
         ->toMatchArray(['DB_PASSWORD' => 'bao://secret/shop-db#password']);
 });
 
+test('linking a database whose password is in OpenBao keeps a URL the app holds as a reference of its own', function () {
+    [$workspace, $web, , $base] = projectSetup(sameMachine: true);
+    $bao = FakeOpenBao::install();
+    $bao->secrets = ['secret/data/shop-db' => ['password' => 'value-the-panel-never-sees'], 'secret/data/shop' => ['database_url' => 'value-the-panel-never-sees']];
+    app()->instance(HostResolver::class, new class extends HostResolver
+    {
+        protected function addresses(string $host): array
+        {
+            return ['93.184.215.14'];
+        }
+    });
+    $web->forceFill(['daemon_version' => '0.2.0', 'deploy_secrets' => true])->save();
+    $app = DaemonJob::query()->where('service', 'shop')->sole();
+    $app->forceFill(['command' => ['job' => [...$app->command['job'], 'env' => ['APP_ENV' => 'production', 'DATABASE_URL' => 'bao://secret/shop#database_url']]]])->save();
+    $db = DaemonJob::query()->where('service', 'shop-db')->sole();
+    $db->forceFill(['command' => ['job' => [...$db->command['job'], 'env' => [...$db->command['job']['env'], 'POSTGRES_PASSWORD' => 'bao://secret/shop-db#password']]]])->save();
+    projectOpenBao($workspace);
+    $project = $workspace->projects()->create(['name' => 'Shop']);
+    foreach (['shop', 'shop-db'] as $name) {
+        $this->actingAs($workspace->owner)->post($base."/projects/{$project->uid}/nodes", ['machine' => $web->id, 'name' => $name])->assertRedirect();
+    }
+    $nodes = $project->nodes()->get()->keyBy('name');
+
+    $this->actingAs($workspace->owner)->post($base."/projects/{$project->uid}/links", ['app' => $nodes['shop']->id, 'resource' => $nodes['shop-db']->id])->assertRedirect();
+
+    $redeploy = collect(projectCommands())->last(fn ($c) => $c['job']['type'] === 'deploy')['job'];
+    expect(ProjectLink::query()->sole())->state->toBe('applied')->error->toBeNull()
+        ->and($redeploy['env'])->not->toHaveKey('DATABASE_URL')->not->toHaveKey('DB_PASSWORD')
+        ->and(collect($redeploy['secrets']['wraps'])->pluck('env')->collapse()->all())->toEqualCanonicalizing(['DB_PASSWORD' => 'password', 'DATABASE_URL' => 'database_url'])
+        ->and(DaemonJob::query()->where('service', 'shop')->latest()->first()->command['job']['env'])
+        ->toMatchArray(['DATABASE_URL' => 'bao://secret/shop#database_url', 'DB_PASSWORD' => 'bao://secret/shop-db#password']);
+});
+
 test('linking a MongoDB whose login is in OpenBao is refused, since its only setting is a URI the panel can’t build', function () {
     [$workspace, $web, , $base] = projectSetup(sameMachine: true);
     $template = app(ServiceTemplateCatalog::class)->find('mongodb');
