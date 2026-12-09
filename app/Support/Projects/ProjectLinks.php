@@ -54,8 +54,11 @@ class ProjectLinks
             return;
         }
 
-        $set = $this->connections->env($template, (array) $resourceDeploy->command['job'], $host, SecretReferences::usedBy($link->project->workspace));
-        $this->write($link, $app, $set, [], $user, array_keys($set));
+        $spec = (array) $resourceDeploy->command['job'];
+        $set = $this->connections->env($template, $spec, $host, SecretReferences::usedBy($link->project->workspace));
+        // A URL left out because it would be built from a secret reference goes, so the app never keeps an older one.
+        $leftOut = array_values(array_diff(array_keys($this->connections->env($template, $spec, $host)), array_keys($set)));
+        $this->write($link, $app, $set, $leftOut, $user, array_keys($set));
     }
 
     public function disconnect(ProjectLink $link, User $user): void

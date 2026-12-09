@@ -10,6 +10,7 @@ use App\Models\ProjectLink;
 use App\Models\ProjectNode;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\Monitors\HostResolver;
 use App\Support\Projects\Connections;
 use App\Support\Projects\Placement;
 use App\Support\Projects\Previews;
@@ -25,6 +26,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Inertia\Testing\AssertableInertia as Assert;
+use Tests\Support\FakeOpenBao;
 
 /** @return array{0: Workspace, 1: Machine, 2: Machine, 3: string} */
 function projectSetup(bool $sameMachine = false): array
@@ -115,7 +117,7 @@ test('a postgres deploy is recognised by its template and gives an app its setti
 /** Connects an OpenBao to the workspace, so a setting that starts with bao:// points at a secret there. */
 function projectOpenBao(Workspace $workspace): void
 {
-    $credentials = ['url' => 'https://bao.example.com:8200', 'secret' => 'hvs.token', 'mount' => 'secret', 'namespace' => ''];
+    $credentials = ['url' => 'https://bao.example.com:8200', 'secret' => FakeOpenBao::TOKEN, 'mount' => 'secret', 'namespace' => ''];
     Integration::query()->create([
         'workspace_id' => $workspace->id, 'provider' => 'openbao', 'label' => 'bao.example.com',
         'fingerprint' => Integration::fingerprintOf('openbao', $credentials), 'credentials' => $credentials,
@@ -165,6 +167,41 @@ test('a copy whose original signs in with a secret in OpenBao is refused, since 
     expect($copy->fresh()->data_state)->toBe('failed')
         ->and($copy->fresh()->data_error)->toBe('POSTGRES_PASSWORD on shop-db points at a secret in OpenBao, which ServerOS never reads, so it can’t sign in to copy the data. Copy it yourself, or give shop-db plain values.')
         ->and(DaemonJob::query()->where('kind', 'service_exec')->exists())->toBeFalse();
+});
+
+test('linking a database whose password is in OpenBao gives the app the reference, and takes away a URL it had from before', function () {
+    [$workspace, $web, , $base] = projectSetup(sameMachine: true);
+    $bao = FakeOpenBao::install();
+    $bao->secrets = ['secret/data/shop-db' => ['password' => 'value-the-panel-never-sees']];
+    app()->instance(HostResolver::class, new class extends HostResolver
+    {
+        protected function addresses(string $host): array
+        {
+            return ['93.184.215.14'];
+        }
+    });
+    $web->forceFill(['daemon_version' => '0.2.0', 'deploy_secrets' => true])->save();
+    $app = DaemonJob::query()->where('service', 'shop')->sole();
+    $app->forceFill(['command' => ['job' => [...$app->command['job'], 'env' => ['APP_ENV' => 'production', 'DATABASE_URL' => 'postgres://app:old@10.0.0.9:5432/app']]]])->save();
+    $db = DaemonJob::query()->where('service', 'shop-db')->sole();
+    $db->forceFill(['command' => ['job' => [...$db->command['job'], 'env' => [...$db->command['job']['env'], 'POSTGRES_PASSWORD' => 'bao://secret/shop-db#password']]]])->save();
+    projectOpenBao($workspace);
+    $project = $workspace->projects()->create(['name' => 'Shop']);
+    foreach (['shop', 'shop-db'] as $name) {
+        $this->actingAs($workspace->owner)->post($base."/projects/{$project->uid}/nodes", ['machine' => $web->id, 'name' => $name])->assertRedirect();
+    }
+    $nodes = $project->nodes()->get()->keyBy('name');
+
+    $this->actingAs($workspace->owner)->post($base."/projects/{$project->uid}/links", ['app' => $nodes['shop']->id, 'resource' => $nodes['shop-db']->id])->assertRedirect();
+
+    $redeploy = collect(projectCommands())->last(fn ($c) => $c['job']['type'] === 'deploy')['job'];
+    expect(ProjectLink::query()->sole())->state->toBe('applied')->error->toBeNull()
+        ->and($redeploy['env'])->not->toHaveKey('DATABASE_URL')->not->toHaveKey('DB_PASSWORD')
+        ->and($redeploy['env']['DB_HOST'])->toBe('172.17.0.1')
+        ->and($redeploy['secrets']['wraps'][0]['env'])->toBe(['DB_PASSWORD' => 'password'])
+        // The job keeps the reference; only the machine fetches the value.
+        ->and(DaemonJob::query()->where('service', 'shop')->latest()->first()->command['job']['env'])->not->toHaveKey('DATABASE_URL')
+        ->toMatchArray(['DB_PASSWORD' => 'bao://secret/shop-db#password']);
 });
 
 test('across two machines the app is connected over the project network once both are up', function () {
