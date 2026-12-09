@@ -11,6 +11,8 @@ use App\Support\Activity\ActivityLine;
 use App\Support\DaemonJobQueue;
 use App\Support\Deploys\AppNodes;
 use App\Support\Deploys\BuildSettings;
+use App\Support\Deploys\DeployHooks;
+use App\Support\Deploys\DeployOnPush;
 use App\Support\Integrations\IntegrationFailed;
 use App\Support\Integrations\OpenBao\OpenBaoClient;
 use App\Support\Integrations\OpenBao\OpenBaoProvider;
@@ -211,11 +213,18 @@ test('a read says what started the deploy: a push held until the one before it f
     $env = ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'];
 
     // A push deploy runs as whoever turned deploying on push on, so the person alone doesn't say why.
-    $pushed = secretsDeploy($machine, $env, ['commit' => str_repeat('b', 40)]);
-    $held = $queue->deploy($machine, $workspace->owner, [...$pushed->command['job'], 'commit' => str_repeat('c', 40)], hold: true, trigger: 'push');
+    $first = secretsDeploy($machine, $env, ['commit' => str_repeat('b', 40)]);
+    $machine->forceFill(['app_settings' => ['shop' => ['deploy_on_push' => true]]])->save();
+    $pushes = app(DeployOnPush::class);
+    // As GitLab's webhook asks, with its own test for the repository: the deploy before it is still running, so it waits.
+    expect($pushes->handle([$workspace->id], 'acme/shop', 'main', str_repeat('c', 40), fn (?string $url) => $url === 'https://example.com/acme/shop.git'))->toBe(['started' => 1, 'skipped' => 0]);
+    $held = DaemonJob::query()->where('held', true)->sole();
     expect(Activity::query()->where('action', 'secret.read')->count())->toBe(1);
+    $first->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
     $queue->release($held->refresh());
-    $queue->deploy($machine, $workspace->owner, $pushed->command['job'], trigger: 'hook:gitlab');
+    $held->refresh()->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    // What DeployHooks asks for a push GitLab sent to the app's deploy hook.
+    expect($pushes->deployCommit($machine, 'shop', str_repeat('d', 40), 'main', DeployHooks::GENERIC.':gitlab')['started'])->toBeTrue();
     $queue->retry($held->refresh(), $workspace->owner);
 
     $reads = Activity::query()->where('action', 'secret.read')->orderBy('id')->get();
@@ -232,8 +241,23 @@ test('a read says what started the deploy: a push held until the one before it f
             'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), after a push to its repository, once the deploy before it finished',
             'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), from a GitLab push to its deploy hook',
             'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), for a deploy sent again',
-        ]);
+        ])
+        // The deploy's own line says the same, from the same words.
+        ->and(Activity::query()->where('action', 'service.deploy')->orderBy('id')->get()->map(fn (Activity $deploy) => ActivityLine::describe($deploy, true)['after'])->all())
+        ->toBe([null, 'after a push to its repository', 'from a GitLab push to its deploy hook', null]);
 });
+
+test('a read for a copy on another machine, an import or another trigger says so', function (string $trigger, string $cause) {
+    $read = (new Activity)->forceFill(['action' => 'secret.read', 'subject' => 'shop', 'meta' => ['account' => 'bao.example.com', 'secrets' => ['secret/shop'], 'settings' => ['DB_PASSWORD'], 'trigger' => $trigger]]);
+
+    expect(ActivityLine::describe($read, true)['after'])->toBe('DB_PASSWORD from secret/shop (OpenBao at bao.example.com), '.$cause);
+})->with([
+    'a copy' => [AppNodes::TRIGGER, 'as a copy kept in step with its app'],
+    'an import' => ['import:12', 'while moving it from another panel'],
+    'a push' => [DeployOnPush::TRIGGER, 'after a push to its repository'],
+    'a deploy hook' => [DeployHooks::GENERIC, 'from its deploy hook'],
+    'anything else' => ['something_new', 'after something new'],
+]);
 
 test('a deploy that is refused leaves no read in the activity log', function () {
     secretsBao();
