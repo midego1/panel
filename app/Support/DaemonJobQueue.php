@@ -570,7 +570,7 @@ class DaemonJobQueue
         if (! self::canFetchSecrets($machine)) {
             throw new RuntimeException(self::whyNoSecrets($machine));
         }
-        $fetched = (new SecretReferences)->forDeploy($machine->workspace, $env);
+        $fetched = (new SecretReferences)->forDeploy($machine->workspace, $env, self::checksSecretPaths($machine));
         $command['job']['env'] = $fetched['env'];
         $command['job']['secrets'] = $fetched['secrets'];
 
@@ -605,6 +605,16 @@ class DaemonJobQueue
     public static function canFetchSecrets(Machine $machine): bool
     {
         return $machine->deploy_secrets;
+    }
+
+    /**
+     * Whether the daemon asks OpenBao where each token was made before it
+     * unwraps it, so it can be sent the path: it says so in its hello. One
+     * that doesn't would ignore `path` and unwrap without asking.
+     */
+    public static function checksSecretPaths(Machine $machine): bool
+    {
+        return $machine->deploy_secrets_path === true;
     }
 
     /**

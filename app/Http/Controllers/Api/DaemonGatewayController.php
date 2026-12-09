@@ -97,6 +97,7 @@ class DaemonGatewayController extends Controller
             'hello.pinned_version' => ['nullable', 'string', 'max:40'],
             'hello.proxy' => ['nullable', 'string', 'in:caddy,nginx,apache,traefik,none'],
             'hello.deploy_secrets' => ['nullable', 'boolean'],
+            'hello.deploy_secrets_path' => ['nullable', 'boolean'],
         ]);
         $machine = Machine::query()->where('certificate_serial', $data['serial'])->where('uid', $data['hello']['machine_id'])->first();
         if ($machine === null) {
@@ -114,6 +115,8 @@ class DaemonGatewayController extends Controller
             'daemon_version' => $data['hello']['daemon_version'],
             // Older daemons leave it out, and would deploy without the settings `secrets` fills.
             'deploy_secrets' => ($data['hello']['deploy_secrets'] ?? null) === true,
+            // Older daemons leave it out, and would unwrap without asking OpenBao where a token was made.
+            'deploy_secrets_path' => ($data['hello']['deploy_secrets_path'] ?? null) === true,
             'facts' => $data['hello']['facts'],
             'ip_address' => DaemonFacts::address($data['hello']['facts'], $machine->ip_address),
             'last_seen_at' => now(),

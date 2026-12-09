@@ -187,9 +187,13 @@ final class SecretReferences
      * `read` says what was asked for, for the activity log: the account, the
      * secrets' paths and the settings' names, never a value or a token.
      *
+     * $withPath gives each token the API path it was made by reading, for a
+     * daemon that checks it with OpenBao before unwrapping (its hello says
+     * deploy_secrets_path).
+     *
      * @throws RuntimeException in words for the person deploying
      */
-    public function forDeploy(Workspace $workspace, array $env): array
+    public function forDeploy(Workspace $workspace, array $env, bool $withPath = false): array
     {
         $references = self::in($env);
         if ($references === []) {
@@ -228,7 +232,7 @@ final class SecretReferences
             try {
                 foreach ($bySecret as $path => $settings) {
                     $wrap = $this->wrap($client, $path, array_keys($settings));
-                    $wraps[] = array_filter(['token' => $wrap['token'], 'expires_at' => $wrap['expires_at'], 'env' => $settings], fn (mixed $value) => $value !== null);
+                    $wraps[] = array_filter(['token' => $wrap['token'], 'expires_at' => $wrap['expires_at'], 'path' => $withPath ? $path : null, 'env' => $settings], fn (mixed $value) => $value !== null);
                 }
             } finally {
                 // A wrapping token doesn't hang off the one that asked for it, so giving that back keeps them.

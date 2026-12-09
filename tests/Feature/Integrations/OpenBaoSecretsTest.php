@@ -454,6 +454,39 @@ test('a daemon says in its hello whether deploys can carry secrets, and one that
         ->and(secretsSent())->toHaveCount(1);
 });
 
+test('a daemon that says in its hello it checks where a token was made is sent each token’s path, and one that leaves it out isn’t', function () {
+    $bao = secretsBao();
+    $bao->secrets['secret/data/apps/web'] = ['KEY' => 'the-web-key'];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $machine->forceFill(['certificate_serial' => 'abc123'])->save();
+    $hello = fn (array $extra) => $this->postJson('/api/gateway/hello', [
+        'serial' => 'abc123',
+        'hello' => ['machine_id' => $machine->uid, 'daemon_version' => '0.2.0', 'supported_majors' => [1], 'facts' => ['hostname' => 'web-1'], 'deploy_secrets' => true, ...$extra],
+    ], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+    $env = ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD', 'WEB_KEY' => 'bao://secret/apps/web#KEY'];
+
+    // A daemon from before the check: no path, as before.
+    $hello([]);
+    expect($machine->refresh()->deploy_secrets_path)->toBeFalse();
+    secretsDeploy($machine, $env);
+    expect(array_map(fn (array $wrap) => array_key_exists('path', $wrap), secretsSent()[0]['secrets']['wraps']))->toBe([false, false]);
+
+    // One that checks it: each token with the API path it was made by reading, the same as OpenBao's creation_path.
+    $hello(['deploy_secrets_path' => true]);
+    expect($machine->refresh()->deploy_secrets_path)->toBeTrue();
+    secretsDeploy($machine, $env);
+    expect(array_column(secretsSent()[1]['secrets']['wraps'], 'path'))->toBe(['secret/data/shop', 'secret/data/apps/web'])
+        ->and(array_column(secretsSent()[1]['secrets']['wraps'], 'env'))->toBe([['DB_PASSWORD' => 'DB_PASSWORD'], ['WEB_KEY' => 'KEY']]);
+
+    // The same machine on an older daemon again stops getting it.
+    $hello(['deploy_secrets_path' => false]);
+    expect($machine->refresh()->deploy_secrets_path)->toBeFalse();
+    secretsDeploy($machine, $env);
+    expect(array_map(fn (array $wrap) => array_key_exists('path', $wrap), secretsSent()[2]['secrets']['wraps']))->toBe([false, false]);
+});
+
 test('a machine that isn’t sent secrets is told which side to update, once the first daemon release that says so is known', function (?string $since, string $version, string $message) {
     secretsBao();
     config()->set('daemon.deploy_secrets_since', $since);
