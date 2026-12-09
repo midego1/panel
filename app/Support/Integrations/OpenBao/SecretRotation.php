@@ -7,6 +7,7 @@ use App\Models\DaemonJob;
 use App\Models\Integration;
 use App\Models\Machine;
 use App\Support\Integrations\IntegrationFailed;
+use Illuminate\Support\Facades\Cache;
 use Throwable;
 
 /**
@@ -106,6 +107,8 @@ final class SecretRotation
             return 0;
         }
         $mount = (string) ($integration->meta['mount'] ?? '');
+        // Which deploy each app ran when OpenBao was asked: one deployed again meanwhile is compared next time.
+        $sampled = array_map(fn (array $app) => $app['job'], $apps);
         [$client, $signedIn] = SecretReferences::signIn($integration);
         try {
             $now = [];
@@ -125,8 +128,9 @@ final class SecretRotation
         // What's kept now, not what was read before asking OpenBao: a deploy that finished meanwhile stays.
         $changed = [];
         $unreadable = [];
+        $unknown = [];
         $waiting = 0;
-        self::change($integration->id, function (array $apps) use ($integration, $now, &$changed, &$unreadable, &$waiting): array {
+        self::change($integration->id, function (array $apps) use ($integration, $now, $sampled, &$changed, &$unreadable, &$unknown, &$waiting): array {
             foreach ($apps as $key => $app) {
                 $machine = Machine::query()->where('workspace_id', $integration->workspace_id)->find($app['machine']);
                 if ($machine === null) {
@@ -134,12 +138,19 @@ final class SecretRotation
 
                     continue;
                 }
+                if (! array_key_exists($key, $sampled) || $sampled[$key] !== $app['job']) {
+                    $waiting += $app['newer'] === [] ? 0 : 1;
+
+                    continue;
+                }
                 $grown = [];
                 $gone = [];
                 foreach ($app['versions'] as $path => $version) {
-                    // A secret not asked about, or whose metadata can't be read, stays as it was.
+                    // A secret whose metadata can't be read (403, or no answer) stays as it was, and is said below.
                     $metadata = $now[$path] ?? null;
                     if ($metadata === null) {
+                        $unknown[$path] = true;
+
                         continue;
                     }
                     // Deleted and made again: none of its versions is the one deployed, so any is newer.
@@ -198,6 +209,11 @@ final class SecretRotation
             } catch (Throwable $e) {
                 report($e);
             }
+        }
+        // Secrets deployed apps read that can't be checked any more (lost read on their metadata, or OpenBao
+        // didn't answer): changes to them go unnoticed, so it's said, once a day per account.
+        if ($unknown !== [] && Cache::add('openbao:unchecked:'.$integration->id, true, now()->addDay())) {
+            Activity::system($integration->workspace_id, 'secret.unchecked', $integration->label, null, ['integration' => $integration->id, 'secrets' => array_keys($unknown)]);
         }
 
         return $waiting;
