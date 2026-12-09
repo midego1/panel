@@ -288,6 +288,33 @@ test('a deploy notes each secret’s version, and the app keeps the ones its liv
     expect($account->refresh()->setting('apps')[$machine->id.':shop'])->toMatchArray(['job' => $second->id, 'versions' => ['secret/shop' => 4]]);
 });
 
+test('a deploy that reports finished before the gateway has answered still keeps its versions', function () {
+    $bao = FakeOpenBao::install();
+    $bao->secrets = ['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']];
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $reported = false;
+    // The daemon's report that the job is done lands while the gateway's answer to the dispatch is still on its way.
+    Http::fake(['127.0.0.1:8090/*' => function (HttpRequest $request) use ($machine, &$reported) {
+        if (str_ends_with($request->url(), '/commands')) {
+            $reported = true;
+            test()->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [['v' => 1, 'kind' => 'job_update', 'payload' => [
+                'job_id' => $request->data()['id'], 'state' => 'succeeded',
+            ]]]], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+        }
+
+        return Http::response(['queued' => true], 202);
+    }]);
+
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+
+    expect($reported)->toBeTrue()
+        ->and($job->refresh()->state)->toBe('succeeded')
+        ->and($account->refresh()->setting('apps'))->toBe([$machine->id.':shop' => ['machine' => $machine->id, 'service' => 'shop', 'job' => $job->id, 'versions' => ['secret/shop' => 3], 'newer' => []]]);
+});
+
 test('a deploy whose versions can’t be kept is still reported as finished, and the rest of the report runs', function () {
     secretsBao()->versions = ['secret/metadata/shop' => 3];
     Exceptions::fake();

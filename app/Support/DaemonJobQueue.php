@@ -26,10 +26,12 @@ use App\Support\GitHub\GitHubApp;
 use App\Support\Imports\Dokploy\DokployData;
 use App\Support\Integrations\GitLab\GitLabRepositories;
 use App\Support\Integrations\OpenBao\SecretReferences;
+use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Integrations\Sentry\SentryReleases;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
+use Throwable;
 
 class DaemonJobQueue
 {
@@ -1026,6 +1028,12 @@ class DaemonJobQueue
         // Only a job the gateway took was handed its tokens.
         if ($read !== null) {
             self::recordSecretRead($machine, $record, $read, $how);
+            // A deploy that reported finished before its read was written was skipped by SecretRotation::deployed().
+            try {
+                SecretRotation::deployed($record->refresh());
+            } catch (Throwable $e) {
+                report($e);
+            }
         }
     }
 }
