@@ -34,6 +34,7 @@ use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
+use Inertia\Testing\AssertableInertia as Assert;
 use Tests\Support\FakeOpenBao;
 
 /** When the fake OpenBao's tokens run out: its creation_time, 2026-12-06T09:00:00.123456789Z, plus the 180 seconds asked for. */
@@ -1592,4 +1593,40 @@ test('no lookup of OpenBao’s host is started once the deadline has passed', fu
 
     expect($resolver->lookups)->toBe(0)
         ->and($bao->calls)->toBe([]);
+});
+
+/** A deployed app reading DB_PASSWORD from OpenBao at version 3, live. */
+function rotatingApp(): array
+{
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $live = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $live->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($live);
+
+    return [$bao, $workspace, $account, $machine, $live];
+}
+
+test('the app’s page says which secret changed', function () {
+    [$bao, $workspace, , $machine] = rotatingApp();
+    $machine->forceFill(['inventory' => ['scanned_at' => now()->getTimestamp(), 'complete' => true, 'listeners' => [], 'services' => [
+        ['key' => 'docker:shop00000001', 'name' => 'serveros-shop-0123456789ab', 'kind' => 'container', 'manager' => 'docker', 'status' => 'running', 'ports' => [], 'confidence' => 90, 'details' => ['managed' => 'true']],
+    ]]])->save();
+    $this->withoutVite();
+    $page = fn () => $this->actingAs($workspace->owner)->get($workspace->url()."/machines/{$machine->id}/services/app:shop")->assertOk();
+
+    $page()->assertInertia(fn (Assert $p) => $p->component('workspace/ServiceShow')
+        ->where('app.secrets', ['newer' => [], 'account' => 'bao.example.com']));
+
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+    $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets.newer', ['secret/shop']));
+
+    // An app without a bao:// setting has nothing to say.
+    $plain = secretsDeploy($machine, ['APP_ENV' => 'production']);
+    $plain->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets', null));
 });
