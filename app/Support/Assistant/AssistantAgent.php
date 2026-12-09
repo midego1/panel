@@ -20,6 +20,7 @@ use App\Models\ProjectNode;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Ai\AiProviders;
+use App\Support\Backups\BackupDestinations;
 use App\Support\Deploys\DeployFailure;
 use App\Support\Extensions\DocsSource;
 use App\Support\Fixes\FixAllowance;
@@ -69,7 +70,7 @@ class AssistantAgent
         'create_workflow', 'update_workflow', 'run_workflow',
         'invite_member', 'change_member_role', 'update_workspace', 'publish_dashboard_theme',
         'deploy_from_git', 'deploy_template', 'deploy_new_version', 'update_app_settings', 'update_site_settings', 'set_app_domain', 'clone_service', 'connect_project_app',
-        'create_machine_policy', 'update_machine_policy', 'update_backup_settings', 'update_alert_settings', 'start_maintenance',
+        'create_machine_policy', 'update_machine_policy', 'update_backup_settings', 'add_backup_destination', 'update_alert_settings', 'start_maintenance',
         'adopt_service', 'mute_monitor', 'pause_monitor', 'post_status_incident', 'update_status_incident',
     ];
 
@@ -901,6 +902,8 @@ PROMPT;
                 continue;
             }
             $text = match (true) {
+                $key === 'access_key' && is_string($value) => BackupDestinations::maskKey($value),
+                is_scalar($value) && ! is_bool($value) && McpServer::isSecret((string) $key) => 'Hidden',
                 is_bool($value) => $value ? 'Yes' : 'No',
                 $value === null => 'None',
                 is_scalar($value) => (string) $value,

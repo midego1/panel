@@ -173,7 +173,7 @@ class DaemonJobQueue
         }
 
         try {
-            $this->send($record->machine, $record, $command);
+            $this->send($record->machine, $record, $command, how: ['held' => true]);
         } catch (RuntimeException) {
             // send() has marked it refused, with why.
         }
@@ -445,7 +445,7 @@ class DaemonJobQueue
             'mcp_call_id' => self::callId(),
         ]);
 
-        $this->send($job->machine, $record, $command);
+        $this->send($job->machine, $record, $command, how: ['retry' => true]);
         $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, ['retry' => true]);
 
         return $record;
@@ -548,8 +548,11 @@ class DaemonJobQueue
      * for as the job is sent and never stored. The machine unwraps them, so
      * the values never pass through here.
      *
+     * Also says what was asked for, for the activity log once the job is
+     * on its way (null when nothing was).
+     *
      * @param  array<string, mixed>  $command
-     * @return array<string, mixed>
+     * @return array{0: array<string, mixed>, 1: array<string, mixed>|null}
      *
      * @throws RuntimeException
      */
@@ -557,21 +560,41 @@ class DaemonJobQueue
     {
         // With no OpenBao connected, bao:// is only text: nothing to fetch, so a plain value that starts with it isn't refused.
         if (($command['job']['type'] ?? null) !== 'deploy' || ! SecretReferences::usedBy($machine->workspace)) {
-            return $command;
+            return [$command, null];
         }
         $command['job'] = SecretReferences::outOfBuild((array) $command['job']);
         $env = (array) ($command['job']['env'] ?? []);
         if (SecretReferences::in($env) === []) {
-            return $command;
+            return [$command, null];
         }
         if (! self::canFetchSecrets($machine)) {
             throw new RuntimeException(self::whyNoSecrets($machine));
         }
-        ['env' => $env, 'secrets' => $secrets] = (new SecretReferences)->forDeploy($machine->workspace, $env);
-        $command['job']['env'] = $env;
-        $command['job']['secrets'] = $secrets;
+        $fetched = (new SecretReferences)->forDeploy($machine->workspace, $env);
+        $command['job']['env'] = $fetched['env'];
+        $command['job']['secrets'] = $fetched['secrets'];
 
-        return $command;
+        return [$command, $fetched['read'] ?? null];
+    }
+
+    /**
+     * Who was handed which secret, and when, once the gateway took the job:
+     * OpenBao's own audit log has the other half, the machine unwrapping it.
+     *
+     * What started the deploy goes with it, since a push or a deploy hook
+     * runs as the person who turned it on (or the workspace's owner).
+     *
+     * @param  array<string, mixed>  $read
+     * @param  array{retry?: true, held?: true}  $how
+     */
+    private static function recordSecretRead(Machine $machine, DaemonJob $record, array $read, array $how): void
+    {
+        $meta = array_filter([...$read, ...$how, 'trigger' => $record->trigger, 'job' => $record->id], fn (mixed $value) => $value !== null && $value !== '');
+        if ($record->user === null) {
+            Activity::system($machine->workspace_id, 'secret.read', $record->service, $machine, $meta);
+        } else {
+            Activity::record($machine->workspace_id, 'secret.read', $record->service, $machine, $record->user, $meta);
+        }
     }
 
     /**
@@ -842,11 +865,12 @@ class DaemonJobQueue
     /**
      * @param  array<string, mixed>  $command
      * @param  array<string, string>  $secretEnv
+     * @param  array{retry?: true, held?: true}  $how  sent again, or after waiting for the deploy before it: for the activity log
      */
-    private function send(Machine $machine, DaemonJob $record, array $command, array $secretEnv = []): void
+    private function send(Machine $machine, DaemonJob $record, array $command, array $secretEnv = [], array $how = []): void
     {
         if (self::$deferred !== null) {
-            self::$deferred[] = fn () => $this->send($machine, $record, $command, $secretEnv);
+            self::$deferred[] = fn () => $this->send($machine, $record, $command, $secretEnv, $how);
 
             return;
         }
@@ -865,9 +889,9 @@ class DaemonJobQueue
             }
             $command = $this->withRegistryLogins($machine, $this->withRepoToken($machine, self::withMaps($command)));
             // OpenBao's one-time tokens last, right before the job goes: one minted for a deploy refused above would never be used.
+            [$command, $read] = $this->withSecrets($machine, $command);
             // withMaps again, so settings that were all references still go as an empty map.
-            $command = self::withMaps($this->withSecrets($machine, $command));
-            $this->gateway->dispatch($machine, $record->id, $command);
+            $this->gateway->dispatch($machine, $record->id, self::withMaps($command));
         } catch (RuntimeException $e) {
             $record->forceFill([
                 'state' => 'refused',
@@ -876,6 +900,10 @@ class DaemonJobQueue
             ])->save();
 
             throw $e;
+        }
+        // Only a job the gateway took was handed its tokens.
+        if ($read !== null) {
+            self::recordSecretRead($machine, $record, $read, $how);
         }
     }
 }
