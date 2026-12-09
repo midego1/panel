@@ -171,7 +171,13 @@ settle_conflicts() {
 merge_branches() {
     local name=$1 inputs branch
     shift
-    inputs=$(for branch in "$@"; do gitc rev-parse "$branch^{commit}"; done)
+    inputs=$(for branch in "$@"; do
+        if [[ $branch == *..* ]]; then
+            echo "$(gitc rev-parse "${branch%%..*}^{commit}")..$(gitc rev-parse "${branch##*..}^{commit}")"
+        else
+            gitc rev-parse "$branch^{commit}"
+        fi
+    done)
     if [ -f "$STATE/$name.inputs" ] && [ "$(cat "$STATE/$name.inputs")" = "$inputs" ] \
         && [ "$(gitc rev-parse --abbrev-ref HEAD)" = "$TEST_BRANCH" ]; then
         log "$name: $TEST_BRANCH already merged from these commits"
@@ -183,6 +189,22 @@ merge_branches() {
     gitc checkout -q -B "$TEST_BRANCH" "$1"
     shift
     for branch in "$@"; do
+        if [[ $branch == *..* ]]; then
+            # What the range changed, as one commit, picked onto what is merged so far.
+            local squashed
+            squashed=$(gitc commit-tree "${branch##*..}^{tree}" -p "${branch%%..*}" -m "e2e: $branch as one change")
+            if gitc cherry-pick "$squashed"; then
+                continue
+            elif settle_conflicts "$name"; then
+                gitc -c core.editor=true cherry-pick --continue
+                continue
+            else
+                echo "Conflicts picking $branch into $name that need a person:"
+                gitc diff --name-only --diff-filter=U | sed 's/^/    /'
+                gitc cherry-pick --abort
+                die_setup "$name: resolve the conflict between the branches, push the fix, and run setup again"
+            fi
+        fi
         if ! gitc merge --no-ff --no-edit "$branch"; then
             if settle_conflicts "$name"; then
                 gitc commit --no-edit -q
@@ -211,6 +233,7 @@ for branch in $PANEL_STACK; do
     gitc merge-base --is-ancestor "$branch" HEAD || die_setup "$branch is not inside the merged panel"
 done
 for branch in $PANEL_REFS; do
+    [[ $branch == *..* ]] && { echo "    $branch (as one change)"; continue; }
     echo "    $branch $(gitc rev-parse --short "$branch^{commit}")"
 done
 [ ! -f "$STATE/panel.conflicts" ] || sed 's/^/    /' "$STATE/panel.conflicts"

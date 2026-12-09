@@ -11,13 +11,15 @@ time, all scenarios about 6.
 ## Code under test
 
 Setup merges these, fresh, into a local `e2e-test` branch. A ref is a remote
-branch (`upstream/main`, `origin/x`) or a commit, so a run is pinned; set
-`PANEL_REFS`, `DAEMON_REFS` to change them.
+branch (`upstream/main`, `origin/x`) or a commit, so a run is pinned; a range
+`A..B` is applied as one change (what B changed since A), for a branch whose
+first part was squash-merged already. Set `PANEL_REFS`, `DAEMON_REFS` to
+change them.
 
 | Repository | Merged                                                                                                                   |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------ |
-| panel      | `upstream/main` + `openbao-secret-rotation-app` at 2a5b274 (#198: audit and rotation) + `openbao-panel-followups` at fbb6f05 (#199) |
-| daemon     | `upstream/main` (#49, #51, #54 merged) + `openbao-followups` at 3ddbf61 (#55)                                            |
+| panel      | `upstream/main` at 40b567b (#198 audit and #199 squash-merged) + the rotation commits `b8a86c6..2a5b274` of `openbao-secret-rotation-app`, as one change |
+| daemon     | `upstream/main` at c05fd8c: #49, #51, #54, #55 (clock messages, creation path) and #56 merged                    |
 | old daemon | `5ff19b5^`: upstream just before #51, so no `deploy_secrets`                                                             |
 | gateway    | built from the merged daemon; also the one `docker/self-hosted/Dockerfile` pins (`DAEMON_REF`), for `gateway-pin`         |
 
@@ -25,8 +27,8 @@ Setup settles translation files (`scripts/lang.php merge`) and Markdown under
 `docs/` (both sides kept). For other files it uses a resolution kept in
 `merges/<repo>/<file>`, only when the two sides are exactly the ones it was
 made for (`<file>.sides`), and prints `CONFLICT RESOLVED FOR THE TEST ONLY`.
-Any other conflict stops it and lists the files. #198 and #199 conflict in
-`SecretReferences.php` and `OpenBaoSecretsTest.php`: both add functions in the
+Any other conflict stops it and lists the files. The rotation commits conflict
+with main (after #199) in `SecretReferences.php`: both add functions in the
 same place, and the kit keeps both.
 
 ## The VM

@@ -11,13 +11,16 @@ PANEL_UPSTREAM=${PANEL_UPSTREAM:-https://github.com/serveroshq/panel.git}
 DAEMON_REPO=${DAEMON_REPO:-https://github.com/midego1/daemon.git}
 DAEMON_UPSTREAM=${DAEMON_UPSTREAM:-https://github.com/serveroshq/daemon.git}
 # The first ref is checked out, the others are merged into it. A ref is a
-# remote branch (origin/x, upstream/main) or a commit, so a run is pinned.
-# Panel: main + openbao-secret-rotation-app (#198 audit and rotation) + openbao-panel-followups (#199).
-PANEL_REFS=${PANEL_REFS:-"upstream/main 2a5b2749969184da4589c36d343f3a98af9f199d fbb6f0594a6e793296c652a63e682e3035cf8c40"}
-# Already inside those; setup checks that they are (#198's audit and rotation commits).
-PANEL_STACK=${PANEL_STACK:-"b8a86c6 9c79e46"}
-# Daemon: main (#49, #51, #54 merged) + openbao-followups (#55).
-DAEMON_REFS=${DAEMON_REFS:-"upstream/main 3ddbf61401850c4cdfe8901e78ab524ac95eda68"}
+# remote branch (origin/x, upstream/main) or a commit, so a run is pinned. A
+# range A..B is applied instead as one change (what B changed since A), for a
+# branch whose first part was squash-merged into main already.
+# Panel: main, which has #198 (audit) and #199 squash-merged, + the rotation
+# commits on openbao-secret-rotation-app (b8a86c6..2a5b274, after #198's).
+PANEL_REFS=${PANEL_REFS:-"40b567bb70effb80e4b3f0954415274488b8be44 b8a86c6..2a5b2749969184da4589c36d343f3a98af9f199d"}
+# Already inside those; setup checks that they are (#198 and #199 as merged into main).
+PANEL_STACK=${PANEL_STACK:-"cca0289 40b567b"}
+# Daemon: main at c05fd8c, with #49, #51, #54, #55 and #56 merged (#55 squashed from 3ddbf61).
+DAEMON_REFS=${DAEMON_REFS:-"c05fd8c6b3a6bd5542a31d00bf6183b067ec8d7d"}
 # The daemon without deploy_secrets: main just before #51 was merged.
 OLD_DAEMON_REF=${OLD_DAEMON_REF:-5ff19b5^}
 TEST_BRANCH=e2e-test
