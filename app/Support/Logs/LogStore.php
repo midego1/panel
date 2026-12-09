@@ -138,8 +138,8 @@ final class LogStore
 
             return null;
         } catch (Throwable $e) {
-            $password = (string) $store->password;
-            Log::info('Log store test failed', ['workspace' => $store->workspace_id, 'error' => $password === '' ? self::reason($e) : str_replace($password, '[redacted]', self::reason($e))]);
+            // Not the server's words: they can repeat the password. Only the kind of error and its SQLSTATE.
+            Log::info('Log store test failed', ['workspace' => $store->workspace_id, 'error' => class_basename($e), 'code' => (string) $e->getCode()]);
 
             return self::explain($e, $store);
         } finally {
