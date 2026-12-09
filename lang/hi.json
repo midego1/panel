@@ -7022,6 +7022,7 @@
     "after :step": ":step के बाद",
     "after :trigger": ":trigger के बाद",
     "after a push to its repository": "इसकी रिपॉज़िटरी में पुश के बाद",
+    "after a secret changed in OpenBao": "OpenBao में एक सीक्रेट बदलने के बाद",
     "after logging out there": "वहाँ लॉग आउट करने के बाद",
     "after signing in to it": "इसमें साइन इन करने के बाद",
     "after signing in with Google on :domain": ":domain पर Google से साइन इन करने के बाद",

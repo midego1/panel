@@ -7022,6 +7022,7 @@
     "after :step": "después de :step",
     "after :trigger": "tras :trigger",
     "after a push to its repository": "tras un push a su repositorio",
+    "after a secret changed in OpenBao": "después de que cambiara un secreto en OpenBao",
     "after logging out there": "después de cerrar sesión allí",
     "after signing in to it": "después de iniciar sesión en ella",
     "after signing in with Google on :domain": "tras iniciar sesión con Google en :domain",

@@ -7022,6 +7022,7 @@
     "after :step": "在 :step 之后",
     "after :trigger": "在 :trigger 之后",
     "after a push to its repository": "在推送到其仓库后",
+    "after a secret changed in OpenBao": "在 OpenBao 中的某个密钥更改后",
     "after logging out there": "在那里注销之后",
     "after signing in to it": "登录它之后",
     "after signing in with Google on :domain": "此前在 :domain 上使用 Google 登录",

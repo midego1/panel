@@ -1043,7 +1043,10 @@ test('with deploying again on, a changed secret sends the live deploy again once
         ->and($bao->wrapped)->toHaveCount(2);
     $changed = Activity::query()->where('action', 'secret.changed')->sole();
     expect($changed->meta['redeploy'])->toBe('started')
-        ->and(ActivityLine::describe($changed, true))->toMatchArray(['after' => '(secret/shop), and deployed it again.', 'tone' => 'neutral']);
+        ->and(ActivityLine::describe($changed, true))->toMatchArray(['after' => '(secret/shop), and deployed it again.', 'tone' => 'neutral'])
+        // Its read says why it was sent, not only who turned it on.
+        ->and(ActivityLine::describe(Activity::query()->where('action', 'secret.read')->latest('id')->first(), true)['after'])
+        ->toBe('DB_PASSWORD from secret/shop (OpenBao at bao.example.com), for a deploy sent again, after a secret changed in OpenBao');
 
     // Once that deploy is live, nothing is waiting.
     $again->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
