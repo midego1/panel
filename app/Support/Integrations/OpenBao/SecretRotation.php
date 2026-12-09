@@ -42,8 +42,13 @@ final class SecretRotation
         $references = array_filter((array) ($job->command['job']['env'] ?? []), fn (mixed $value) => is_string($value) && str_starts_with($value, SecretReferences::SCHEME));
         if ($references !== []) {
             $read = Activity::query()->where('workspace_id', $workspace)->where('action', 'secret.read')->where('meta->job', $job->id)->latest('id')->first();
-            $versions = self::versions($read?->meta['versions'] ?? null);
-            if ($read !== null && $versions !== []) {
+            // The read is written once the gateway took the job, so a quick deploy can report before it:
+            // DaemonJobQueue::send() calls this again once it's written.
+            if ($read === null) {
+                return;
+            }
+            $versions = self::versions($read->meta['versions'] ?? null);
+            if ($versions !== []) {
                 $from = $read->meta['integration'] ?? null;
                 $entry = ['machine' => $job->machine_id, 'service' => $job->service, 'job' => $job->id, 'versions' => $versions, 'newer' => []];
             }
