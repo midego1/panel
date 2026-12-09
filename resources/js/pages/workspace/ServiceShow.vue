@@ -1795,7 +1795,9 @@ onBeforeUnmount(() => {
                     :online="online"
                 />
                 <ServiceSecrets
-                    v-if="app?.secrets?.newer.length"
+                    v-if="
+                        app?.secrets?.newer.length || app?.secrets?.gone.length
+                    "
                     :secrets="app.secrets"
                     :can-manage="canManage"
                     :can-redeploy="
