@@ -1,5 +1,6 @@
 <?php
 
+use App\Actions\Machines\MoveMachines;
 use App\Models\Activity;
 use App\Models\Backup;
 use App\Models\BackupDestination;
@@ -8,11 +9,13 @@ use App\Models\DaemonJob;
 use App\Models\Machine;
 use App\Models\Workspace;
 use App\Support\Activity\ActivityLine;
+use App\Support\Backups\BackupRunner;
 use App\Support\Backups\BackupSchedules;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Request as GatewayRequest;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Inertia\Testing\AssertableInertia as Assert;
 
 /** @return array{0: Workspace, 1: Machine, 2: BackupDestination, 3: BackupDestination} */
 function scheduledDatabase(bool $oneAtATime = false): array
@@ -360,6 +363,163 @@ test('a schedule never sends a machine’s data to a destination in another work
     expect(scheduleJobsSent())->toBe([])
         ->and(Activity::query()->where('action', 'backup.schedule_skipped')->sole()->meta['reason'])->toBe('R2 is in another workspace now');
 });
+
+test('removing a destination removes the schedules that sent there, and their backups stay in history', function () {
+    [$workspace, $machine, $r2, $b2] = scheduledDatabase();
+    $gone = dbSchedule($machine, $r2);
+    dbSchedule($machine, $b2);
+    $backup = $machine->backups()->create(['backup_destination_id' => $r2->id, 'backup_schedule_id' => $gone->id, 'service' => 'docker:pg1', 'service_name' => 'shop-db', 'trigger' => 'scheduled', 'state' => 'succeeded']);
+
+    $r2->delete();
+
+    // The backup still says a database schedule took it, not the machine's run.
+    expect(BackupSchedule::query()->pluck('backup_destination_id')->all())->toBe([$b2->id])
+        ->and($backup->fresh())->not->toBeNull()->backup_schedule_id->toBe($gone->id);
+});
+
+test('removing a destination warns about its database schedules first and says which went, on the page and over MCP', function () {
+    [$workspace, $machine, $r2, $b2] = scheduledDatabase();
+    dbSchedule($machine, $r2);
+    dbSchedule($machine, $b2, ['cron' => '@weekly']);
+    $base = $workspace->url();
+
+    $this->actingAs($workspace->owner)->get($base.'/backups/destinations')->assertInertia(fn (Assert $page) => $page
+        ->where('destinations.0.schedules', ['shop-db on shop-box (@weekly)'])
+        ->where('destinations.1.schedules', ['shop-db on shop-box (0 3 * * *)']));
+    $this->actingAs($workspace->owner)->delete($base."/backup-destinations/{$r2->id}")
+        ->assertSessionHas('inertia.flash_data.toast.message', 'Removed R2. Backups already there are untouched. Databases’ own schedules to it were removed: shop-db on shop-box (0 3 * * *).');
+
+    $key = mcpKey($workspace);
+    expect(mcpCall($workspace, $key, 'remove_backup_destination', ['destination' => 'B2'])['text'])
+        ->toContain('These databases’ own schedules to it would be removed for good: shop-db on shop-box (@weekly).');
+    $result = mcpCall($workspace, $key, 'remove_backup_destination', ['destination' => 'B2', 'confirm' => 'B2']);
+    expect($result['data']['schedulesRemoved'])->toBe(['shop-db on shop-box (@weekly)'])
+        ->and($result['data']['note'])->toContain('These databases’ own schedules to it were removed: shop-db on shop-box (@weekly).')
+        ->and(BackupSchedule::query()->count())->toBe(0);
+});
+
+test('a schedule never lands where the machine’s own backups, or another schedule’s, go, even through another destination for the bucket', function () {
+    [$workspace, $machine, $r2] = scheduledDatabase();
+    // The same bucket as R2, without its serveros/ prefix.
+    $bare = scheduleBucket($workspace, 'Bare');
+    $bare->forceFill(['settings' => [...$bare->settings, 'prefix' => '']])->save();
+    $machine->forceFill(['backup_destination_id' => $r2->id])->save();
+
+    expect(trySchedule($machine, $bare, ['prefix' => "serveros/{$workspace->slug}/shop-box"]))->toBe(['prefix', 'That’s where shop-box’s own backups go. Choose another path.'])
+        ->and(trySchedule($machine, $r2))->toBeNull()
+        ->and(trySchedule($machine, $bare, ['cron' => '0 4 * * *', 'prefix' => "serveros/{$workspace->slug}/shop-box/scheduled"]))->toBe(['prefix', 'Another schedule of shop-db already goes to R2 at that path. Give this one its own path.'])
+        ->and(BackupSchedule::query()->count())->toBe(1);
+});
+
+test('the machine’s own backup of a database never goes where one of its schedules lands, and says why', function () {
+    [$workspace, $machine, $r2, $b2] = scheduledDatabase();
+    // A destination changed since: B2 points at R2's bucket without a prefix.
+    $b2->forceFill(['settings' => [...$r2->settings, 'prefix' => '']])->save();
+    dbSchedule($machine, $b2, ['prefix' => "serveros/{$workspace->slug}/shop-box"]);
+    $machine->forceFill(['backup_destination_id' => $r2->id])->save();
+
+    expect(app(BackupRunner::class)->run($machine, $workspace->owner, 'manual'))->toBe(1)
+        ->and(collect(scheduleJobsSent())->pluck('service')->all())->toBe(['docker:web'])
+        ->and(Backup::query()->where('service', 'docker:pg1')->sole())->state->toBe('failed')
+        ->error->toBe('shop-db’s own schedule to B2 sends its backups to the same place. Give that schedule its own path, or shop-box another destination.');
+});
+
+test('a run is skipped, and says why, once its destination changed to where another schedule’s backups go', function () {
+    [, $machine, $r2, $b2] = scheduledDatabase(oneAtATime: true);
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 02:00:00'));
+    dbSchedule($machine, $r2, ['keep' => null]);
+    dbSchedule($machine, $b2, ['cron' => '0 4 * * *']);
+    $b2->forceFill(['settings' => $r2->settings])->save();
+
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 03:00:00'));
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+
+    expect(scheduleJobsSent())->toBe([])
+        ->and(Activity::query()->where('action', 'backup.schedule_skipped')->sole()->meta)->toMatchArray([
+            'destination' => 'R2', 'reason' => 'Another schedule of shop-db already goes to B2 at that path. Give this one its own path',
+        ]);
+});
+
+test('a machine that moves workspace keeps the schedules whose destination came along, and stops the rest', function () {
+    [$workspace, $machine, $r2, $b2] = scheduledDatabase();
+    $stayer = Machine::factory()->for($workspace)->create(['name' => 'other-box']);
+    $stayer->forceFill(['backup_destination_id' => $r2->id])->save();
+    $machine->forceFill(['backup_destination_id' => $r2->id])->save();
+    $copied = dbSchedule($machine, $r2);
+    dbSchedule($machine, $b2);
+    $to = Workspace::factory()->create(['owner_id' => $workspace->owner_id]);
+
+    $notes = app(MoveMachines::class)->move(collect([$machine->fresh()]), $to, $workspace->owner);
+
+    $copy = $machine->fresh()->backup_destination_id;
+    expect($copy)->not->toBe($r2->id)
+        ->and(BackupSchedule::query()->pluck('backup_destination_id', 'id')->all())->toBe([$copied->id => $copy])
+        ->and($notes)->toContain('shop-box: shop-db’s own schedule to B2 stopped, as that destination stays behind.');
+});
+
+test('a destination a staying database’s schedule uses never moves to another workspace', function () {
+    [$workspace, $machine, $r2] = scheduledDatabase();
+    $mover = Machine::factory()->for($workspace)->create(['name' => 'web-box']);
+    $mover->forceFill(['backup_destination_id' => $r2->id])->save();
+    $schedule = dbSchedule($machine, $r2);
+    $to = Workspace::factory()->create(['owner_id' => $workspace->owner_id]);
+
+    app(MoveMachines::class)->move(collect([$mover->fresh()]), $to, $workspace->owner);
+
+    expect($r2->fresh()->workspace_id)->toBe($workspace->id)
+        ->and($mover->fresh()->backup_destination_id)->not->toBe($r2->id)
+        ->and(BackupDestination::query()->find($mover->fresh()->backup_destination_id)->workspace_id)->toBe($to->id)
+        ->and($schedule->fresh()->backup_destination_id)->toBe($r2->id);
+});
+
+test('a receiving machine that moves stops the staying databases’ schedules to it, and gets a new key', function () {
+    [$workspace, $machine] = scheduledDatabase();
+    $vault = Machine::factory()->for($workspace)->create(['name' => 'vault']);
+    $receiver = new BackupDestination(['name' => 'Vault', 'type' => 'machine', 'machine_id' => $vault->id]);
+    $receiver->workspace_id = $workspace->id;
+    $receiver->forceFill(['public_key' => 'ssh-ed25519 AAAAold', 'private_key' => 'PRIVATE'])->save();
+    dbSchedule($machine, $receiver);
+    $to = Workspace::factory()->create(['owner_id' => $workspace->owner_id]);
+
+    $notes = app(MoveMachines::class)->move(collect([$vault->fresh()]), $to, $workspace->owner);
+
+    expect($receiver->fresh()->workspace_id)->toBe($to->id)
+        ->and(BackupSchedule::query()->count())->toBe(0)
+        ->and($notes)->toContain('shop-box: shop-db’s own schedule to Vault stopped, as vault moved.')
+        ->and($receiver->fresh()->public_key)->not->toBe('ssh-ed25519 AAAAold');
+});
+
+test('a machine that moves away from a receiving machine its schedule sent to leaves it with a new key', function () {
+    [$workspace, $machine] = scheduledDatabase();
+    $vault = Machine::factory()->for($workspace)->create(['name' => 'vault']);
+    $receiver = new BackupDestination(['name' => 'Vault', 'type' => 'machine', 'machine_id' => $vault->id]);
+    $receiver->workspace_id = $workspace->id;
+    $receiver->forceFill(['public_key' => 'ssh-ed25519 AAAAold', 'private_key' => 'PRIVATE'])->save();
+    dbSchedule($machine, $receiver);
+    $to = Workspace::factory()->create(['owner_id' => $workspace->owner_id]);
+
+    $notes = app(MoveMachines::class)->move(collect([$machine->fresh()]), $to, $workspace->owner);
+
+    expect($receiver->fresh()->workspace_id)->toBe($workspace->id)
+        ->and(BackupSchedule::query()->count())->toBe(0)
+        ->and($notes)->toContain('shop-box: shop-db’s own schedule to Vault stopped, as that destination stays behind.')
+        ->and($receiver->fresh()->public_key)->not->toBe('ssh-ed25519 AAAAold');
+});
+
+test('two machines moving together keep a schedule whose destination came along, whichever is first', function (bool $scheduleFirst) {
+    [$workspace, $machine, $r2] = scheduledDatabase();
+    $other = Machine::factory()->for($workspace)->create(['name' => 'web-box']);
+    $other->forceFill(['backup_destination_id' => $r2->id])->save();
+    $schedule = dbSchedule($machine, $r2);
+    $to = Workspace::factory()->create(['owner_id' => $workspace->owner_id]);
+
+    $moving = $scheduleFirst ? [$machine->fresh(), $other->fresh()] : [$other->fresh(), $machine->fresh()];
+    app(MoveMachines::class)->move(collect($moving), $to, $workspace->owner);
+
+    expect($r2->fresh()->workspace_id)->toBe($to->id)
+        ->and($schedule->fresh()?->backup_destination_id)->toBe($r2->id);
+})->with(['the schedule’s machine first' => true, 'the other first' => false]);
 
 test('a run that waits past the next one is said to be missed, once', function (bool $oneAtATime) {
     [, $machine, $r2] = scheduledDatabase($oneAtATime);

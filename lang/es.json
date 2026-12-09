@@ -1982,6 +1982,7 @@
     "Database upgrade on Sunday 02:00 to 02:30 UTC.": "Actualización de la base de datos el domingo de 02:00 a 02:30 UTC.",
     "Databases": "Bases de datos",
     "Databases need two-factor authentication": "Las bases de datos necesitan verificación en dos pasos",
+    "Databases’ own schedules to it are removed for good: :list.": "Las programaciones propias de bases de datos hacia este destino se eliminan definitivamente: :list.",
     "Day": "Día",
     "Deactivating or unassigning someone removes them from :name and stops Google sign-in on your domain letting them back in. Their ServerOS account stays, since they may be in other workspaces. The owner is never removed.": "Desactivar o desasignar a alguien lo quita de :name y evita que vuelva a entrar con Google en tu dominio. Su cuenta de ServerOS se mantiene, porque puede estar en otros espacios de trabajo. Al propietario nunca se le quita.",
     "Debugging the queue": "Depurar la cola",

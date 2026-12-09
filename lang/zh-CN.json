@@ -1982,6 +1982,7 @@
     "Database upgrade on Sunday 02:00 to 02:30 UTC.": "周日 02:00 至 02:30 UTC 进行数据库升级。",
     "Databases": "数据库",
     "Databases need two-factor authentication": "数据库需要双重验证",
+    "Databases’ own schedules to it are removed for good: :list.": "发送到此目标的数据库单独计划会被永久删除：:list。",
     "Day": "天",
     "Deactivating or unassigning someone removes them from :name and stops Google sign-in on your domain letting them back in. Their ServerOS account stays, since they may be in other workspaces. The owner is never removed.": "停用或取消分配某人会将他们从 :name 中移除，并且你域名上的 Google 登录也无法让他们重新进入。他们的 ServerOS 账户会保留，因为他们可能还在其他工作区中。所有者永远不会被移除。",
     "Debugging the queue": "调试队列",

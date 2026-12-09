@@ -145,11 +145,15 @@ class BackupDestinations
 
     /**
      * Removes a destination. Machines that used it stop backing up, and its
-     * key stops working on the machine that took its backups. Backups
-     * already there are left alone.
+     * key stops working on the machine that took its backups. Databases'
+     * own schedules to it are removed with it, for good. Backups already
+     * there are left alone.
+     *
+     * @return list<string> the databases' schedules removed with it
      */
-    public function remove(BackupDestination $destination, User $by): void
+    public function remove(BackupDestination $destination, User $by): array
     {
+        $schedules = BackupSchedules::to($destination);
         $destination->machines()->update(['backup_schedule' => 'off']);
         $receiver = $destination->type === 'machine' ? $destination->machine : null;
         $this->storage->destinationRemoved($destination);
@@ -157,6 +161,8 @@ class BackupDestinations
         if ($receiver !== null) {
             $this->receivers->sync($receiver, $by);
         }
+
+        return $schedules;
     }
 
     /**

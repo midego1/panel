@@ -8,6 +8,7 @@ use App\Mcp\Scopes;
 use App\Mcp\Tool;
 use App\Mcp\ToolError;
 use App\Support\Backups\BackupDestinations;
+use App\Support\Backups\BackupSchedules;
 
 final class RemoveBackupDestination extends Tool
 {
@@ -25,7 +26,7 @@ final class RemoveBackupDestination extends Tool
 
     public function description(): string
     {
-        return 'Removes a backup destination, as the Backups page’s Remove does. Machines that sent their backups there stop backing up until they get another destination (update_backup_settings). Backups already in the bucket or on the machine are left there; for a machine, the key ServerOS used to send to it stops working. '
+        return 'Removes a backup destination, as the Backups page’s Remove does. Machines that sent their backups there stop backing up until they get another destination (update_backup_settings), and databases’ own schedules to it are removed for good. Backups already in the bucket or on the machine are left there; for a machine, the key ServerOS used to send to it stops working. '
             .'Can’t be undone: ask the person first, then pass confirm set to the destination’s name exactly.';
     }
 
@@ -57,7 +58,9 @@ final class RemoveBackupDestination extends Tool
 
         $given = $data['confirm'] ?? null;
         if (! is_string($given) || trim($given) === '') {
-            throw new ToolError("This can’t be undone. Check with the person first, then call again with confirm set to the destination’s name exactly: “{$destination->name}”.");
+            $schedules = BackupSchedules::to($destination);
+            throw new ToolError('This can’t be undone.'.($schedules === [] ? '' : ' These databases’ own schedules to it would be removed for good: '.implode(', ', $schedules).'.')
+                ." Check with the person first, then call again with confirm set to the destination’s name exactly: “{$destination->name}”.");
         }
         if (trim($given) !== $destination->name) {
             throw new ToolError("confirm doesn’t match. It must be the destination’s name exactly: “{$destination->name}”. Nothing was changed.");
@@ -65,14 +68,16 @@ final class RemoveBackupDestination extends Tool
 
         $stopped = $destination->machines()->orderBy('name')->pluck('name')->all();
         $removed = ['id' => $destination->id, 'name' => $destination->name, 'type' => $destination->type, 'where' => $destination->describe()];
-        $this->destinations->remove($destination, $context->user);
+        $schedules = $this->destinations->remove($destination, $context->user);
         $context->record('backup_destination.remove', $destination->name);
 
         return [
             'removed' => $removed,
             'machinesStopped' => $stopped,
+            'schedulesRemoved' => $schedules,
             'note' => "Removed {$removed['name']}. Backups already there are untouched."
-                .($stopped === [] ? '' : ' These machines no longer back up until they get another destination: '.implode(', ', $stopped).'.'),
+                .($stopped === [] ? '' : ' These machines no longer back up until they get another destination: '.implode(', ', $stopped).'.')
+                .($schedules === [] ? '' : ' These databases’ own schedules to it were removed: '.implode(', ', $schedules).'.'),
         ];
     }
 }

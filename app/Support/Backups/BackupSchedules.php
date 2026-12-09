@@ -202,23 +202,90 @@ final class BackupSchedules
         }
     }
 
+    /**
+     * Where the backups land: the bucket (or machine), then the whole path.
+     * The destination keeps and prunes each service's backups per path, so
+     * two that share one are pruned as one.
+     */
+    private static function spot(BackupDestination $destination, string $folder): string
+    {
+        $settings = $destination->settings ?? [];
+        $where = $destination->type === 's3'
+            ? 's3:'.strtolower((string) ($settings['endpoint'] ?? '')).'/'.($settings['bucket'] ?? '')
+            : 'machine:'.$destination->machine_id;
+
+        return $where.'/'.trim(($settings['prefix'] ?? '').'/'.$folder, '/');
+    }
+
+    /**
+     * Why the schedule's backups would land where the machine's own, or
+     * another schedule's of the database, go: in the same bucket at the
+     * same path, even through another destination with another prefix.
+     * There one number would prune both. Checked on saving and again at
+     * each run, as a destination can change since.
+     *
+     * @return array{0: string, 1: string}|null
+     */
+    public static function clash(BackupSchedule $schedule): ?array
+    {
+        $machine = $schedule->machine;
+        $mine = self::spot($schedule->destination, self::folder($schedule));
+        $own = $machine->backupDestination;
+        if ($own !== null && self::spot($own, BackupRunner::machineFolder($machine)) === $mine) {
+            return ['prefix', "That’s where {$machine->name}’s own backups go. Choose another path."];
+        }
+        $key = self::key($schedule);
+        $other = $machine->backupSchedules()->when($schedule->exists, fn ($q) => $q->whereKeyNot($schedule->id))->with('destination')->get()
+            ->first(fn (BackupSchedule $o) => self::key($o->setRelation('machine', $machine)) === $key && self::spot($o->destination, self::folder($o)) === $mine);
+
+        return $other === null ? null : ['prefix', "Another schedule of {$schedule->service_name} already goes to {$other->destination->name} at that path. Give this one its own path."];
+    }
+
+    /**
+     * Why the machine's own backup of the database can't go: one of the
+     * database's schedules lands where it would (a destination changed
+     * since), and one number would prune both. Null when none does.
+     */
+    public static function sharing(Machine $machine, string $service): ?string
+    {
+        $own = $machine->backupDestination;
+        if ($own === null) {
+            return null;
+        }
+        $spot = self::spot($own, BackupRunner::machineFolder($machine));
+        $schedule = $machine->backupSchedules()->with('destination')->get()
+            ->first(fn (BackupSchedule $s) => self::key($s->setRelation('machine', $machine)) === $service && self::spot($s->destination, self::folder($s)) === $spot);
+
+        return $schedule === null ? null : "{$schedule->service_name}’s own schedule to {$schedule->destination->name} sends its backups to the same place. Give that schedule its own path, or {$machine->name} another destination.";
+    }
+
     /** @return array{0: string, 1: string}|null */
     private static function refusal(BackupSchedule $schedule, BackupDestination $destination): ?array
     {
         $machine = $schedule->machine;
-        $others = $machine->backupSchedules()->where('service', $schedule->service)->when($schedule->exists, fn ($q) => $q->whereKeyNot($schedule->id))->with('machine')->get();
-        $folder = self::folder($schedule);
+        $others = $machine->backupSchedules()->where('service', $schedule->service)->when($schedule->exists, fn ($q) => $q->whereKeyNot($schedule->id))->count();
 
         return match (true) {
             $destination->workspace_id !== $machine->workspace_id => ['destination', 'No such backup destination in this workspace.'],
             $destination->machine_id === $machine->id => ['destination', 'A machine can\'t keep its own backups; pick somewhere else.'],
-            ! $schedule->exists && $others->count() >= self::MOST_PER_SERVICE => ['service', 'A database has at most '.self::MOST_PER_SERVICE.' schedules of its own.'],
+            ! $schedule->exists && $others >= self::MOST_PER_SERVICE => ['service', 'A database has at most '.self::MOST_PER_SERVICE.' schedules of its own.'],
             // Not in the machine's own folder or under it, where the daemon would find them among its backups.
             $schedule->prefix !== null && ($schedule->prefix === BackupRunner::machineFolder($machine) || str_starts_with($schedule->prefix, BackupRunner::machineFolder($machine).'/')) => ['prefix', "That’s where {$machine->name}’s own backups go. Choose another path."],
-            $others->contains(fn (BackupSchedule $o) => $o->backup_destination_id === $destination->id && self::folder($o) === $folder) => ['prefix', "Another schedule of {$schedule->service_name} already goes to {$destination->name} at that path. Give this one its own path."],
             $schedule->keep !== null && $schedule->keep !== BackupRunner::keeps($machine) && ! DaemonJobQueue::canChooseBackupDestinationKeep($machine) => ['keep', self::cannotChooseKeep($machine)],
-            default => null,
+            default => self::clash($schedule),
         };
+    }
+
+    /**
+     * The databases' own schedules to a destination, as a person reads them:
+     * what removing the destination removes with it.
+     *
+     * @return list<string>
+     */
+    public static function to(BackupDestination $destination): array
+    {
+        return array_values(BackupSchedule::query()->where('backup_destination_id', $destination->id)->with('machine')->orderBy('id')->get()
+            ->map(fn (BackupSchedule $s) => "{$s->service_name} on {$s->machine->name} ({$s->cron})")->all());
     }
 
     public static function cannotChooseKeep(Machine $machine): string

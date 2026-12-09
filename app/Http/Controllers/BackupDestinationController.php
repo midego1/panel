@@ -97,10 +97,11 @@ class BackupDestinationController extends Controller
         abort_unless($destination->workspace_id === $workspace->id, 404);
         Gate::authorize('manageMachines', $workspace);
 
-        $destinations->remove($destination, $request->user());
+        $schedules = $destinations->remove($destination, $request->user());
         Activity::record($workspace, 'backup_destination.remove', $destination->name);
 
-        Inertia::flash('toast', ['type' => 'success', 'message' => "Removed {$destination->name}. Backups already there are untouched."]);
+        Inertia::flash('toast', ['type' => 'success', 'message' => "Removed {$destination->name}. Backups already there are untouched."
+            .($schedules === [] ? '' : ' Databases’ own schedules to it were removed: '.implode(', ', $schedules).'.')]);
 
         return back();
     }

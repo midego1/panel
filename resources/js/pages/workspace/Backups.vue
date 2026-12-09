@@ -941,6 +941,17 @@ const starterKinds = computed(() => [
                         )
                     }}
                 </DialogDescription>
+                <p
+                    v-if="removing?.schedules.length"
+                    class="text-[13px]/5 text-(--ds-text-muted)"
+                >
+                    {{
+                        $t(
+                            'Databases’ own schedules to it are removed for good: :list.',
+                            { list: removing.schedules.join(', ') },
+                        )
+                    }}
+                </p>
             </DialogHeader>
             <form
                 class="flex justify-end gap-2"

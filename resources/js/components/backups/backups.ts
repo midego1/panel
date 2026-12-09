@@ -66,6 +66,8 @@ export type Destination = {
     status: 'ready' | 'setting_up' | 'failed';
     statusMessage: string | null;
     machines: number;
+    /** Databases' own schedules to it, which removing it removes. */
+    schedules: string[];
     settings: {
         endpoint: string;
         region: string;

@@ -1982,6 +1982,7 @@
     "Database upgrade on Sunday 02:00 to 02:30 UTC.": "रविवार 02:00 से 02:30 UTC तक डेटाबेस अपग्रेड।",
     "Databases": "डेटाबेस",
     "Databases need two-factor authentication": "डेटाबेस के लिए टू-फ़ैक्टर ऑथेंटिकेशन ज़रूरी है",
+    "Databases’ own schedules to it are removed for good: :list.": "इस गंतव्य पर डेटाबेस के अपने शेड्यूल हमेशा के लिए हटा दिए जाते हैं: :list.",
     "Day": "दिन",
     "Deactivating or unassigning someone removes them from :name and stops Google sign-in on your domain letting them back in. Their ServerOS account stays, since they may be in other workspaces. The owner is never removed.": "किसी को डीएक्टिवेट या अनअसाइन करने पर वे :name से हट जाते हैं, और आपके डोमेन पर Google साइन इन उन्हें वापस अंदर नहीं आने देता। उनका ServerOS अकाउंट बना रहता है, क्योंकि वे दूसरे वर्कस्पेस में भी हो सकते हैं। मालिक को कभी नहीं हटाया जाता।",
     "Debugging the queue": "क्यू डीबग करना",

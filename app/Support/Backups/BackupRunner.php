@@ -217,7 +217,8 @@ class BackupRunner
         $started = 0;
 
         foreach ($machine->backupableServices() as $service) {
-            $started += $this->start($machine, $user, $trigger, $service, $destination, $prefix, self::keepFor($machine)) === null ? 1 : 0;
+            // Not where one of the database's own schedules lands: one number would prune both.
+            $started += $this->start($machine, $user, $trigger, $service, $destination, $prefix, self::keepFor($machine), refused: BackupSchedules::sharing($machine, $service['key'])) === null ? 1 : 0;
         }
 
         return $started;
@@ -243,6 +244,8 @@ class BackupRunner
             $destination->status !== 'ready' => "{$destination->name} isn't ready yet.",
             $destination->machine_id === $machine->id => 'A machine can\'t keep its own backups; pick somewhere else.',
             BackupSchedules::service($machine, $schedule->service) === null => "{$schedule->service_name} is no longer on {$machine->name}, or ServerOS no longer manages it.",
+            // A destination changed since can put it where other backups go.
+            ($clash = BackupSchedules::clash($schedule)) !== null => $clash[1],
             default => $this->queue->unavailable($machine),
         };
     }
@@ -278,12 +281,12 @@ class BackupRunner
 
     /**
      * Queues one service's backup_to job, recording the backup: null once
-     * it's sent, or why it couldn't be.
+     * it's sent, or why it couldn't be (`$refused`, when it can't go at all).
      *
      * @param  array<string, mixed>  $service
      * @param  array{keep?: int, destination_keep?: int}  $keep
      */
-    private function start(Machine $machine, User $user, string $trigger, array $service, BackupDestination $destination, string $prefix, array $keep, ?BackupSchedule $schedule = null, ?string $reason = null): ?string
+    private function start(Machine $machine, User $user, string $trigger, array $service, BackupDestination $destination, string $prefix, array $keep, ?BackupSchedule $schedule = null, ?string $reason = null, ?string $refused = null): ?string
     {
         $backup = $machine->backups()->create([
             'backup_destination_id' => $destination->id,
@@ -296,6 +299,9 @@ class BackupRunner
         ]);
 
         try {
+            if ($refused !== null) {
+                throw new RuntimeException($refused);
+            }
             $job = $this->queue->queue($machine, $user, 'backup_to', [
                 'type' => 'backup_to',
                 'service' => $service['key'],

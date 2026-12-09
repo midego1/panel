@@ -11,6 +11,7 @@ use App\Models\Workspace;
 use App\Support\Audit\AuditContext;
 use App\Support\Audit\Audited;
 use App\Support\Backups\BackupRunner;
+use App\Support\Backups\BackupSchedules;
 use App\Support\DaemonJobQueue;
 use App\Support\Deploys\ServiceLabels;
 use App\Support\Integrations\Storage\BackupStorage;
@@ -80,6 +81,8 @@ class BackupController extends Controller
             'destinations' => $destinations->map(fn (BackupDestination $d) => [
                 ...$d->toPageProps(),
                 'machines' => $machines->where('backup_destination_id', $d->id)->count(),
+                // Removing it removes these too.
+                'schedules' => BackupSchedules::to($d),
                 'provider' => $d->type === 'machine' ? $d->machine?->provider : null,
                 'stored' => (int) ($stored[$d->id] ?? 0),
                 'madeBy' => $madeBy[$d->id] ?? null,
