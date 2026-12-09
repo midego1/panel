@@ -636,6 +636,7 @@ final class ActivityLine
 
         return self::pushCause($trigger, $t) ?? match (true) {
             $trigger === AppNodes::TRIGGER => $t('as a copy kept in step with its app'),
+            $trigger === SecretRotation::TRIGGER => $t('after a secret changed in OpenBao'),
             str_starts_with($trigger, 'import:') => $t('while moving it from another panel'),
             default => $t('after :trigger', ['trigger' => str_replace(['.', '_', '-', ':'], ' ', $trigger)]),
         };
