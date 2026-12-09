@@ -32,12 +32,12 @@ audit "file" "stdout" {
 }
 ```
 
-- **Two devices, so one failing doesn't stop OpenBao.** A request succeeds when at least one device wrote it. If none can, OpenBao answers nothing, and a device that hangs (a network one, say) holds every request until it recovers. OpenBao recommends more than one device for this reason. For production make the second one go somewhere other than the same disk: ship the container's output off the machine, or use the `syslog` device with a local agent.
+- **Two devices, so a write error on one doesn't stop OpenBao.** A request succeeds when at least one device wrote it. If none can, OpenBao answers nothing. This only covers a device that fails with an error: one that hangs (a network one, say) holds every request until it recovers, however many others there are. These two aren't independent of a full or broken disk either, since Docker's default log driver keeps the container's output on the machine's disk. For production make sure the second one doesn't depend on the disk the first is on, for example with a log driver that sends straight off the machine instead of writing there first.
 - **A folder that doesn't exist yet breaks start.** OpenBao makes a missing folder for the file without the execute bit, so it can't write into it, and an audit device it can't open stops the server from initialising or unsealing. Keep the file in a folder that exists and is writable, like the volume's root above, or make the folder first.
-- **Keep it small.** The file device doesn't rotate itself. Rotate it with `logrotate` and send OpenBao a SIGHUP after each rotation so it opens the new file. Audit lines name paths and addresses (strings are HMACed, not hidden), so treat the container's output as sensitive too.
+- **Keep it small.** The file device doesn't rotate itself. Rotate it with `logrotate` and send OpenBao a SIGHUP after each rotation so it opens the new file. Audit logs are sensitive wherever they end up: OpenBao HMACs many strings by default, but paths, identities, addresses and values that aren't strings are readable.
 - **Not in the ServerOS policy.** Nothing here needs `sys/audit`, and ServerOS's sign-in shouldn't be able to turn auditing off.
 
-If OpenBao sits behind a proxy, every request is recorded as coming from the proxy unless the listener trusts the proxy's `X-Forwarded-For`. Without that the audit log can't say which machine unwrapped a secret, and an AppRole bound to an address (step 3) is bound to the proxy's. In the `listener` stanza:
+If OpenBao sits behind a proxy, requests are recorded as coming from the proxy unless the listener trusts the proxy's `X-Forwarded-For`. Without that the audit log can't say which machine unwrapped a secret, and an AppRole bound to an address (step 3) is bound to the proxy's. In the `listener` stanza:
 
 ```hcl
   # The address OpenBao sees the proxy connect from. It is the remote_address
@@ -58,7 +58,7 @@ ServerOS's `secret.read` activity entry means ServerOS asked OpenBao for a one-t
 | The machine only looked | `sys/wrapping/lookup`, which doesn't use the token up |
 | Something used it first, or it ran out | `sys/wrapping/unwrap` with `error` `wrapping token is not valid or does not exist`. A failed call carries no `auth`, so tie it to the deploy by time and `remote_address`, not by token |
 
-Tokens and most strings in the log are HMACs with the device's own salt, so the same token gives the same value in both lines, and nothing readable leaks. No unwrap line before the token's `ttl` ran out means it was never used. Taking a device out of the config disables it and throws its salt away, so you can no longer HMAC a value to match it against the old lines.
+Tokens are HMACed with the device's own salt, so the same token gives the same value in both lines of one device's log. No unwrap line only means none was seen in the logs you have. It isn't proof the token went unused: a token can be rewrapped into a new one (`sys/wrapping/rewrap`), a device can have missed lines, and OpenBao leaves a few system paths, like health and unseal, out of the log. Taking a device out of the config disables it and throws its salt away, so you can no longer HMAC a value to match it against the old lines.
 
 ## 3. A mount, a policy and an AppRole
 
@@ -112,7 +112,8 @@ What the policy says, and why:
 - **`min_wrapping_ttl` makes wrapping a rule.** With a minimum, a plain read is refused with 403. If a proxy strips the `X-Vault-Wrap-TTL` header ServerOS sends, the read fails instead of OpenBao answering with the value.
 - **`max_wrapping_ttl` is how long a leaked sign-in could keep a token alive.** ServerOS asks for 180 seconds (3 minutes), so that is the lowest maximum that works. Lower, and every read is a 403 that ServerOS words as "can't read the secret". On OpenBao 2.7.3 on one machine, the wrapped read took about 30 ms, the daemon's lookup 3 ms and its unwrap 14 ms (medians of 30 calls), so OpenBao itself is not what the three minutes pays for: it is the queue, the gateway and the machine.
 - **Version numbers in a separate block.** ServerOS reads `secret/metadata/<path>` before each wrapped read, to note which version the app runs with. That read is not wrapped. Don't put values in a secret's custom metadata. On a version 1 mount there is no metadata: put the wrapping rule on `secret/<path>` and drop those blocks.
-- **Nothing else.** No `list` (references name the secret), no write, delete or destroy, no `sudo`, and no `sys/wrapping/*`: the machine uses the token itself. The default policy stays on the role, since it lets the sign-in look itself up and give itself back (`auth/token/lookup-self`, `auth/token/revoke-self`).
+- **Nothing else in this policy.** No `list` (references name the secret), no write, delete or destroy, and no `sudo`.
+- **The `default` policy comes on top.** OpenBao adds it to the role's tokens. On 2.7.3 it lets the sign-in look up, renew and give back its own token, use `sys/wrapping/wrap`, `lookup` and `unwrap`, its own cubbyhole and `sys/tools/hash`, and make a few more self-service calls. None of that reads your secrets, so keeping it is fine. For a sign-in that can do no more than this page lists, set `token_no_default_policy=true` on the role and add a second policy with `read` on `auth/token/lookup-self` and `update` on `auth/token/revoke-self`. Connecting and wrapped reads work the same way.
 - **`token_type=service`.** ServerOS gives each sign-in back after use. A batch token can't be revoked, so it would live out its TTL. A wrapping token isn't tied to the sign-in that asked for it, so giving the sign-in back doesn't spoil a token already handed out.
 - **In a namespace** (the namespace field when connecting), make the mount, policy and AppRole inside that namespace.
 
@@ -120,10 +121,10 @@ What the policy says, and why:
 
 ServerOS signs in with the secret ID whenever it connects, checks again and deploys an app that reads a secret. It is the one long-lived credential, so:
 
-- **Let it expire.** `secret_id_ttl=720h` is 30 days. When it runs out, Check again says the IDs were turned down. Make a new one before then with `bao write -f auth/approle/role/serveros/secret-id`, which prints its accessor beside it, and destroy the old one by its accessor: `bao write auth/approle/role/serveros/secret-id-accessor/destroy secret_id_accessor=<accessor>` (`bao list auth/approle/role/serveros/secret-id` lists them).
+- **Let it expire.** `secret_id_ttl=720h` is 30 days. When it runs out, Check again says the IDs were turned down. Replace it before then, as below.
 - **Bind it to the panel's address.** With `secret_id_bound_cidrs` and `token_bound_cidrs`, a stolen secret ID or token is useless from anywhere else. They are matched against the address OpenBao sees, so behind a proxy that needs the `X-Forwarded-For` setting from step 2. Leave them out when the panel's outbound address changes.
 - **Hand it over wrapped.** `bao write -wrap-ttl=5m -f auth/approle/role/serveros/secret-id` gives a one-time token; `bao unwrap <token>` shows the secret ID once, to whoever pastes it into ServerOS.
-- **Replacing it** means disconnecting the account and connecting it again with the new one, since an account's page can only rename it for now. Note its allowed paths first: they go with it.
+- **Replace it** by connecting a second account, since an account's page can only rename one. Make the new secret ID first and write down the old account's allowed paths. Then, at a quiet moment: connect again with the new ID, set the same allowed paths on the new account, and disconnect the old one. While two accounts have the same mount, deploys that read a secret are refused, and the new account allows any path until you set its list. Deploy an app to check, and only then destroy the old secret ID by its accessor: `bao list auth/approle/role/serveros/secret-id` lists the accessors, `bao write auth/approle/role/serveros/secret-id-accessor/lookup secret_id_accessor=<accessor>` shows when each was made, and `bao write auth/approle/role/serveros/secret-id-accessor/destroy secret_id_accessor=<accessor>` destroys it.
 
 ## 4. Connect it
 
@@ -137,11 +138,42 @@ ServerOS signs in, checks it can see the mount, and gives the sign-in's token ba
 
 ## 5. Revoke the root token
 
-Once Check again works, the root token has done its job: revoke it with `bao token revoke -self`. OpenBao advises revoking it before you run in production, since it can do anything. Keep the unseal keys: with enough of them, `bao operator generate-root` makes a new root token when you need one, and you revoke that one the same way.
+OpenBao advises revoking the root token before you run in production, since it can do anything. First make another way in, or you are left with no administrator: the AppRole above can only read, and unseal keys alone can't make a new root token. `bao operator generate-root` asks for a signed-in token as well as the keys (the older unauthenticated endpoint is off by default).
+
+Still signed in as root, make an admin user. This policy is nearly as powerful as root, so use a long password, and narrow it later if you like:
+
+```sh
+bao policy write admin - <<'EOF'
+path "*" {
+  capabilities = ["create", "read", "update", "patch", "delete", "list", "sudo"]
+}
+EOF
+
+bao auth enable userpass
+read -rsp 'Password for ops: ' OPS_PASSWORD; echo
+printf %s "$OPS_PASSWORD" | bao write auth/userpass/users/ops token_policies=admin token_ttl=1h password=-
+unset OPS_PASSWORD
+```
+
+Sign in as that user and check it can do admin work, before you give up the root token:
+
+```sh
+bao login -method=userpass username=ops
+bao policy read serveros
+```
+
+Make the admin with `userpass` or another auth method like this, not as a token made with the root token: that token is root's child and is revoked with it. Then sign in with the root token again and revoke it:
+
+```sh
+bao login            # the root token
+bao token revoke -self
+```
+
+Keep the unseal keys. If you ever need root again, sign in as the admin and run `bao operator generate-root`: it takes that sign-in and enough unseal keys (`-generate-otp`, then `-init`, then once per key, then `-decode`; `bao operator generate-root -help` has each step). Revoke that root token when you're done.
 
 ## Good to know
 
 - The catalog app keeps its data in a Docker volume. Back the app up like any other, and keep the unseal keys apart from the backup.
 - One node suits a small setup. For several nodes or automatic unsealing, run OpenBao yourself and connect that one: an account doesn't care where its OpenBao runs.
-- **With several nodes, the address has to reach the active node.** A standby that can't forward a request to the active node answers with a redirect (307) to its `api_addr`. ServerOS never follows redirects, because it only talks to the address it checked, so that read fails. Keep request forwarding working between the nodes (it is on by default), or put a load balancer in front that sends to the active node by its health check (`sys/health` answers 200 only there). Check again accepts a standby, so it can say "connected" while a deploy that reads a secret fails.
+- **With several nodes, the address has to reach the active node.** A standby that can't forward a request to the active node answers with a redirect (307) to its `api_addr`. ServerOS never follows redirects, because it only talks to the address it checked, so the call fails. Keep request forwarding working between the nodes (it is on by default), or put a load balancer in front that sends to the active node by its health check (`sys/health` answers 200 only there). Check again lets a standby through the health check, but it then signs in and looks at the mount, so a standby that redirects those fails it. A check that passes reads no secret and says nothing about how the next call is forwarded or routed, so an account can say "connected" and a deploy still fail.
 - **Namespaces.** The path ServerOS checks on a one-time token is relative to the account's namespace, like `secret/data/shop`, never with the namespace in front. The same mount and secret name in two namespaces give the same path, so the check can't tell them apart. Where that matters, run a separate OpenBao per team instead of one namespace each.
