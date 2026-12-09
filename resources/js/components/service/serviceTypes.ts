@@ -42,6 +42,10 @@ export type ServiceApp = {
     versions: AppVersion[];
     variables: AppVariable[];
     limits: AppLimits;
+    secrets: {
+        newer: string[];
+        account: string | null;
+    } | null;
 };
 
 export type ServiceUsage = {
