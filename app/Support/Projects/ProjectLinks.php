@@ -55,8 +55,9 @@ class ProjectLinks
         }
 
         $spec = (array) $resourceDeploy->command['job'];
+        $current = (array) (Placement::latestDeploy($app->machine, $app->name)?->command['job']['env'] ?? []);
         try {
-            $set = $this->connections->env($template, $spec, $host, SecretReferences::usedBy($link->project->workspace));
+            $set = $this->connections->env($template, $spec, $host, SecretReferences::usedBy($link->project->workspace), $current);
         } catch (RuntimeException $e) {
             $link->forceFill(['state' => 'failed', 'error' => mb_substr($e->getMessage(), 0, 500)])->save();
 
@@ -64,7 +65,6 @@ class ProjectLinks
         }
         // A URL left out because it would be built from a secret reference goes, so the app never keeps an older one.
         // One the app holds as a reference of its own stays: that's how it gets the whole URL from OpenBao.
-        $current = (array) (Placement::latestDeploy($app->machine, $app->name)?->command['job']['env'] ?? []);
         $leftOut = array_values(array_filter(
             array_diff(array_keys($this->connections->env($template, $spec, $host)), array_keys($set)),
             fn (string $name) => ! SecretReferences::isReference($current[$name] ?? null),

@@ -51,14 +51,17 @@ final class Connections
      * fetches when it deploys. A URL built from one is left out: the panel
      * never has the value to put in it. When nothing left holds the
      * reference, as for MongoDB, whose only setting is its URI, it's
-     * refused instead of giving the app nothing to connect with.
+     * refused instead of giving the app nothing to connect with, unless
+     * the app ($app, its settings now) already holds each URL left out as
+     * a reference of its own.
      *
      * @param  array<string, mixed>  $spec
+     * @param  array<array-key, mixed>  $app
      * @return array<string, string>
      *
      * @throws RuntimeException in words for the person connecting
      */
-    public function env(string $template, array $spec, string $host, bool $openBao = false): array
+    public function env(string $template, array $spec, string $host, bool $openBao = false, array $app = []): array
     {
         $env = array_map('strval', (array) ($spec['env'] ?? []));
         $port = (string) ($spec['port'] ?? $env['PORT'] ?? '');
@@ -70,7 +73,8 @@ final class Connections
         $settings = $this->settings($template, $get, $url, $host, $port);
         $given = array_filter($settings, fn (?string $value) => $value !== null);
         $leftOut = array_keys(array_diff_key($settings, $given));
-        if ($leftOut !== [] && array_filter($given, SecretReferences::isReference(...)) === []) {
+        $uncovered = array_filter($leftOut, fn (string $name) => ! SecretReferences::isReference($app[$name] ?? null));
+        if ($uncovered !== [] && array_filter($given, SecretReferences::isReference(...)) === []) {
             throw new RuntimeException(__('The database’s login (:names) is kept in OpenBao, which ServerOS never reads, so it can’t build :url for the app. Store the whole :url in OpenBao and give the app a reference to it, or give the database a plain login.', [
                 'names' => implode(', ', array_keys(array_filter($env, SecretReferences::isReference(...)))),
                 'url' => implode(', ', $leftOut),
