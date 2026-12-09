@@ -195,6 +195,7 @@ final class SecretRotation
                 }
                 $grown = [];
                 $gone = [];
+                $wasGone = ($app['gone'] ?? []) !== [];
                 foreach ($app['versions'] as $path => $version) {
                     // A secret whose metadata can't be read (403, or no answer) stays as it was, and is said below.
                     $metadata = $now[$path] ?? null;
@@ -239,6 +240,9 @@ final class SecretRotation
                 $apps[$key] = $app;
                 if ($grown !== []) {
                     $changed[] = [$machine, $app, $grown];
+                } elseif ($wasGone && ! isset($app['gone']) && $app['newer'] !== [] && self::automatic($machine, $app['service'])) {
+                    // Readable again, with a change it couldn't be deployed again for then: tried once now.
+                    $changed[] = [$machine, $app, array_keys($app['newer'])];
                 }
                 if ($gone !== []) {
                     $unreadable[] = [$machine, $app, $gone];

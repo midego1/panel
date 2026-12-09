@@ -1594,6 +1594,53 @@ test('a changed secret isn’t deployed again while another secret the app reads
         ->toBe('(secret/shop). It wasn’t deployed again: a secret it reads has no version that can be read. Deploy it again to pick it up.');
 });
 
+test('a change held back while another secret couldn’t be read is deployed again once, when it can be read again', function () {
+    $bao = secretsBao();
+    $bao->secrets['secret/data/web'] = ['KEY' => 'fake-web-key'];
+    $bao->versions = ['secret/metadata/shop' => 3, 'secret/metadata/web' => 2];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $live = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD', 'WEB_KEY' => 'bao://secret/web#KEY']);
+    $live->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($live);
+    $machine->forceFill(['app_settings' => ['shop' => ['redeploy_on_secret_change' => true]]])->save();
+
+    [$bao->versions['secret/metadata/shop'], $bao->destroyed] = [4, ['secret/metadata/web']];
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect(secretsSent())->toHaveCount(1);
+
+    // Its version undeleted: the change waiting is deployed again, once.
+    $bao->destroyed = [];
+    $this->artisan('secrets:check')->assertSuccessful();
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect(secretsSent())->toHaveCount(2)
+        ->and(Activity::query()->where('action', 'secret.changed')->pluck('meta')->pluck('redeploy')->all())->toBe(['unreadable', 'started']);
+});
+
+test('a secret with no version noted that can’t be read is refused before anything is sent, when a change is deployed again', function () {
+    $bao = secretsBao();
+    $bao->secrets['secret/data/web'] = ['KEY' => 'fake-web-key'];
+    [$bao->versions, $bao->unreadable] = [['secret/metadata/shop' => 3], ['secret/metadata/web']];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $live = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD', 'WEB_KEY' => 'bao://secret/web#KEY']);
+    $live->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($live);
+    $machine->forceFill(['app_settings' => ['shop' => ['redeploy_on_secret_change' => true]]])->save();
+
+    // web was deleted in OpenBao; nothing noted its version, so only reading it again finds out.
+    unset($bao->secrets['secret/data/web']);
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    expect(secretsSent())->toHaveCount(1)
+        ->and(DaemonJob::query()->where('trigger', SecretRotation::TRIGGER)->sole()->state)->toBe('refused')
+        ->and(Activity::query()->where('action', 'secret.changed')->sole()->meta['redeploy'])
+        ->toBe('The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). It has no secret at secret/data/web, which WEB_KEY points at.');
+});
+
 test('a newer deploy without secrets, or from another OpenBao, is never undone by deploying the old one again', function (array $env) {
     [$bao, $workspace, $account, $machine, $live] = rotatingApp();
     $bao->secrets['kv/data/shop'] = ['DB_PASSWORD' => 'value-the-panel-never-sees'];
