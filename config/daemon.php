@@ -75,7 +75,7 @@ return [
     // past it whose hello still lacks deploy_secrets went through a gateway
     // that drops it, so a bao:// deploy is refused naming the gateway, not
     // the machine. Unset, the refusal names both.
-    'deploy_secrets_since' => env('DAEMON_DEPLOY_SECRETS_SINCE'),
+    'deploy_secrets_since' => env('DAEMON_DEPLOY_SECRETS_SINCE', '0.1.1-pre.900-midego1-test.1'),
     'install_url' => env('DAEMON_INSTALL_URL', rtrim((string) env('APP_URL', ''), '/').'/install.sh'),
     'install_script' => null,
     'releases_url' => env('DAEMON_RELEASES_URL', 'https://releases.serveros.com'),
