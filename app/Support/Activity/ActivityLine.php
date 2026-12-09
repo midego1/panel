@@ -407,10 +407,14 @@ final class ActivityLine
             'registry.add' => $set('added a login for the registry', isset($meta['username']) ? $t('as :username', ['username' => (string) $meta['username']]) : null),
             'registry.update' => $set('changed the login for the registry', isset($meta['username']) ? $t('to :username', ['username' => (string) $meta['username']]) : null),
             'registry.remove' => $set('removed the login for the registry', null, 'warn'),
-            'secret.token_used' => $set('found a one-time OpenBao token already used for', $t('(:settings from OpenBao at :host). Something else unwrapped it first, so the deploy stopped. OpenBao’s audit log shows who.', [
-                'settings' => implode(', ', array_map('strval', (array) ($meta['settings'] ?? []))),
-                'host' => (string) ($meta['host'] ?? ''),
-            ]), 'bad'),
+            // What a machine says of a one-time token. None of it shows the token was used, or by whom.
+            'secret.token_used' => $set('stopped a deploy of', $t('(:settings from OpenBao at :host): OpenBao turned down its one-time token before it was due to run out, so it may already have been used. Have an OpenBao operator look for its wrap and any unwrap of it in the audit log.', self::tokenWords($meta)), 'bad'),
+            'secret.token_invalid' => $set('stopped a deploy of', $t('(:settings from OpenBao at :host): OpenBao says its one-time token is invalid or unavailable. It may have run out, been revoked or been used. If every deploy gets this, they start too late for their tokens.', self::tokenWords($meta)), 'warn'),
+            'secret.token_mismatch' => $set('stopped a deploy of', $t(match (true) {
+                ($meta['reason'] ?? null) === 'wrap_route' => '(:settings from OpenBao at :host): its one-time token was made with sys/wrapping/wrap, which wraps whatever it is given, so it wasn’t unwrapped. Have an OpenBao operator look for its wrap in the audit log.',
+                ($meta['reason'] ?? null) === 'other_path' && isset($meta['path']) => '(:settings from OpenBao at :host): its one-time token wasn’t made for :path, so it wasn’t unwrapped. Have an OpenBao operator look for its wrap in the audit log.',
+                default => '(:settings from OpenBao at :host): its one-time token wasn’t made for the path ServerOS read, so it wasn’t unwrapped. Have an OpenBao operator look for its wrap in the audit log.',
+            }, [...self::tokenWords($meta), 'path' => (string) ($meta['path'] ?? '')]), 'bad'),
             'secret.read' => $set('sent one-time tokens for secrets to', implode(', ', array_filter([
                 trim($t(':settings from :secrets', [
                     'settings' => implode(', ', array_map('strval', (array) ($meta['settings'] ?? []))),
@@ -609,6 +613,20 @@ final class ActivityLine
         $keeping = $t('keeping the last :count', ['count' => (string) (int) $meta['keep']]);
 
         return $change === null ? $keeping : $t(':change, :keeping', ['change' => $change, 'keeping' => $keeping]);
+    }
+
+    /**
+     * The settings and OpenBao host of an entry about a one-time token.
+     *
+     * @param  array<string, mixed>  $meta
+     * @return array{settings: string, host: string}
+     */
+    private static function tokenWords(array $meta): array
+    {
+        return [
+            'settings' => implode(', ', array_map('strval', (array) ($meta['settings'] ?? []))),
+            'host' => (string) ($meta['host'] ?? ''),
+        ];
     }
 
     /**
