@@ -38,7 +38,7 @@ use Throwable;
  * fails isn't retried every check. Only the deploy that is still live is
  * sent again: never an older one after a newer deploy or a rollback.
  *
- * @phpstan-type App array{machine: int, service: string, job: string|null, versions: array<string, int>, created?: array<string, string>, newer: array<string, int>, gone?: array<string, int>}
+ * @phpstan-type App array{machine: int, service: string, job: string|null, versions: array<string, int>, created?: array<string, string>, newer: array<string, int>, gone?: array<string, int>, waiting?: true}
  */
 final class SecretRotation
 {
@@ -239,10 +239,11 @@ final class SecretRotation
                 }
                 $apps[$key] = $app;
                 if ($grown !== []) {
-                    $changed[] = [$machine, $app, $grown];
-                } elseif ($wasGone && ! isset($app['gone']) && $app['newer'] !== [] && self::automatic($machine, $app['service'])) {
-                    // Readable again, with a change it couldn't be deployed again for then: tried once now.
-                    $changed[] = [$machine, $app, array_keys($app['newer'])];
+                    $changed[] = [$machine, $app, $grown, null];
+                } elseif (($wasGone || isset($app['waiting'])) && ! isset($app['gone']) && $app['newer'] !== [] && self::automatic($machine, $app['service'])) {
+                    // Readable again, with a change it couldn't be deployed again for then, or one still waiting
+                    // because the app was deploying: tried now, and kept waiting while the app is busy.
+                    $changed[] = [$machine, $app, array_keys($app['newer']), $key];
                 }
                 if ($gone !== []) {
                     $unreadable[] = [$machine, $app, $gone];
@@ -254,7 +255,7 @@ final class SecretRotation
         });
 
         // `newer` is kept already, so a change one app can't say is reported, never left to stop the others'.
-        foreach ($changed as [$machine, $app, $grown]) {
+        foreach ($changed as [$machine, $app, $grown, $resumed]) {
             try {
                 $meta = ['integration' => $integration->id, 'account' => $integration->label, 'secrets' => $grown];
                 if (self::automatic($machine, $app['service'])) {
@@ -266,6 +267,24 @@ final class SecretRotation
                     } catch (Throwable $e) {
                         report($e);
                         $meta['redeploy'] = self::sentAgain($machine, $app['service']) > $before ? 'started' : 'failed';
+                    }
+                }
+                if ($resumed !== null) {
+                    $busy = ($meta['redeploy'] ?? null) === 'deploying';
+                    self::change($integration->id, function (array $apps) use ($resumed, $app, $busy): array {
+                        if (isset($apps[$resumed]) && $apps[$resumed]['job'] === $app['job']) {
+                            if ($busy) {
+                                $apps[$resumed]['waiting'] = true;
+                            } else {
+                                unset($apps[$resumed]['waiting']);
+                            }
+                        }
+
+                        return $apps;
+                    });
+                    // Said once while it waits for the app.
+                    if ($busy && isset($app['waiting'])) {
+                        continue;
                     }
                 }
                 Activity::system($integration->workspace_id, 'secret.changed', $app['service'], $machine, $meta);
@@ -441,7 +460,8 @@ final class SecretRotation
                     'created' => self::created($app['created'] ?? null),
                     'newer' => self::versions($app['newer'] ?? null),
                     'gone' => self::versions($app['gone'] ?? null),
-                ], fn (mixed $value, string $field) => ! in_array($field, ['created', 'gone'], true) || $value !== [], ARRAY_FILTER_USE_BOTH);
+                    'waiting' => ($app['waiting'] ?? null) === true ? true : [],
+                ], fn (mixed $value, string $field) => ! in_array($field, ['created', 'gone', 'waiting'], true) || $value !== [], ARRAY_FILTER_USE_BOTH);
             }
         }
 

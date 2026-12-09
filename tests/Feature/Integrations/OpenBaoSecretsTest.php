@@ -1594,7 +1594,7 @@ test('a changed secret isn’t deployed again while another secret the app reads
         ->toBe('(secret/shop). It wasn’t deployed again: a secret it reads has no version that can be read. Deploy it again to pick it up.');
 });
 
-test('a change held back while another secret couldn’t be read is deployed again once, when it can be read again', function () {
+test('a change held back while another secret couldn’t be read is deployed again once it can, and waits while the app is busy', function (bool $busy) {
     $bao = secretsBao();
     $bao->secrets['secret/data/web'] = ['KEY' => 'fake-web-key'];
     $bao->versions = ['secret/metadata/shop' => 3, 'secret/metadata/web' => 2];
@@ -1606,16 +1606,45 @@ test('a change held back while another secret couldn’t be read is deployed aga
     SecretRotation::deployed($live);
     $machine->forceFill(['app_settings' => ['shop' => ['redeploy_on_secret_change' => true]]])->save();
 
-    [$bao->versions['secret/metadata/shop'], $bao->destroyed] = [4, ['secret/metadata/web']];
+    // web's version is deleted (soft, so it can be undeleted) while shop changes.
+    [$bao->versions['secret/metadata/shop'], $bao->deleted] = [4, ['secret/metadata/web' => '2026-12-01T10:00:00Z']];
     $this->artisan('secrets:check')->assertSuccessful();
     expect(secretsSent())->toHaveCount(1);
 
-    // Its version undeleted: the change waiting is deployed again, once.
-    $bao->destroyed = [];
+    // Undeleted; maybe while something else is deploying the app, for two checks.
+    $running = $busy ? DaemonJob::query()->create([
+        'id' => (string) Str::uuid(), 'machine_id' => $machine->id, 'user_id' => $workspace->owner_id, 'service' => 'shop', 'log' => [],
+        'kind' => 'deploy', 'state' => 'running', 'command' => $live->command,
+    ]) : null;
+    $bao->deleted = [];
+    $this->artisan('secrets:check')->assertSuccessful();
+    $this->artisan('secrets:check')->assertSuccessful();
+    $running?->forceFill(['state' => 'failed', 'finished_at' => now()])->save();
+
+    // Once the app is free, the change still waiting is deployed again, once.
     $this->artisan('secrets:check')->assertSuccessful();
     $this->artisan('secrets:check')->assertSuccessful();
     expect(secretsSent())->toHaveCount(2)
-        ->and(Activity::query()->where('action', 'secret.changed')->pluck('meta')->pluck('redeploy')->all())->toBe(['unreadable', 'started']);
+        ->and(Activity::query()->where('action', 'secret.changed')->pluck('meta')->pluck('redeploy')->all())->toBe($busy ? ['unreadable', 'deploying', 'started'] : ['unreadable', 'started']);
+})->with(['the app free' => [false], 'the app busy' => [true]]);
+
+test('while a changed secret’s deploy again is being sent, neither a deploy nor another deploy again starts next to it', function () {
+    $during = null;
+    $sent = [];
+    [$bao, $machine] = admittedApp($during, $sent);
+    $refused = null;
+    $during = function () use ($bao, $machine, &$refused) {
+        $refused = rescue(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'], ['commit' => str_repeat('b', 40)])->id, fn (Throwable $e) => $e->getMessage(), false);
+        $bao->versions['secret/metadata/shop'] = 5;
+        test()->artisan('secrets:check')->assertSuccessful();
+    };
+
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    expect($refused)->toBe(DaemonJobQueue::ADMISSION_BUSY)
+        ->and($sent)->toBe([str_repeat('a', 40), str_repeat('a', 40)])
+        ->and(Activity::query()->where('action', 'secret.changed')->orderBy('id')->pluck('meta')->pluck('redeploy')->all())->toBe(['deploying', 'started']);
 });
 
 test('a secret with no version noted that can’t be read is refused before anything is sent, when a change is deployed again', function () {
