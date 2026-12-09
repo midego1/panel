@@ -212,7 +212,7 @@ class BackupRunner
 
         /** @var BackupDestination $destination */
         $destination = $machine->backupDestination;
-        $prefix = trim(($destination->settings['prefix'] ?? '').'/'.$machine->workspace->slug.'/'.MachineName::clean($machine->name), '/');
+        $prefix = trim(($destination->settings['prefix'] ?? '').'/'.self::machineFolder($machine), '/');
         $started = 0;
 
         foreach ($machine->backupableServices() as $service) {
@@ -243,6 +243,12 @@ class BackupRunner
         }
 
         return $started;
+    }
+
+    /** Where a machine's own backups go under its destination's prefix. */
+    public static function machineFolder(Machine $machine): string
+    {
+        return $machine->workspace->slug.'/'.MachineName::clean($machine->name);
     }
 
     public static function record(DaemonJob $job): void

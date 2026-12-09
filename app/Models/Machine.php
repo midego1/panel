@@ -333,6 +333,12 @@ class Machine extends Model
         return $this->hasOne(IntegrationServer::class);
     }
 
+    /** @return HasMany<BackupSchedule, $this> */
+    public function backupSchedules(): HasMany
+    {
+        return $this->hasMany(BackupSchedule::class);
+    }
+
     /**
      * @return HasMany<Backup, $this>
      */

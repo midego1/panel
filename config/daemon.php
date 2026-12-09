@@ -76,6 +76,11 @@ return [
     // that drops it, so a bao:// deploy is refused naming the gateway, not
     // the machine. Unset, the refusal names both.
     'deploy_secrets_since' => env('DAEMON_DEPLOY_SECRETS_SINCE'),
+    // Keeping another number at the destination than on the machine (the
+    // backup_to job's destination_keep), for a database's own schedules.
+    // Unset until a daemon release carries it: a schedule keeps as many
+    // there as its machine keeps.
+    'backup_destination_keep_since' => env('DAEMON_BACKUP_DESTINATION_KEEP_SINCE'),
     'install_url' => env('DAEMON_INSTALL_URL', rtrim((string) env('APP_URL', ''), '/').'/install.sh'),
     'install_script' => null,
     'releases_url' => env('DAEMON_RELEASES_URL', 'https://releases.serveros.com'),

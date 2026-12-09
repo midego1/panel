@@ -697,6 +697,14 @@ class DaemonJobQueue
         return self::backupKeepReleased() && self::atLeast($machine, (string) config('daemon.backup_keep_since'));
     }
 
+    /** Whether the machine keeps another number at a destination than on itself (a database's own schedules). */
+    public static function canChooseBackupDestinationKeep(Machine $machine): bool
+    {
+        $since = config('daemon.backup_destination_keep_since');
+
+        return is_string($since) && $since !== '' && self::canChooseBackupKeep($machine) && self::atLeast($machine, $since);
+    }
+
     public static function canLimitResources(Machine $machine): bool
     {
         return self::atLeast($machine, (string) config('daemon.resource_limits_since'));
