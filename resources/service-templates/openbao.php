@@ -20,8 +20,8 @@ services:
     restart: unless-stopped
     command: ["server", "-config=/etc/openbao/openbao.hcl"]
     cap_add: [IPC_LOCK]
-    # Published on the machine's 127.0.0.1 only: from other computers it's
-    # reached through the proxy, over https at the app's domain.
+    # Published on the machine's 127.0.0.1 only: the proxy's https address at
+    # the app's domain is the one meant for other computers.
     ports:
       - "127.0.0.1:${PORT}:8200"
     volumes:

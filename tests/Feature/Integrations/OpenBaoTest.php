@@ -17,7 +17,7 @@ use Illuminate\Testing\TestResponse;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\Support\FakeOpenBao;
 
-const OPENBAO_HTTPS_ONLY = 'ServerOS only signs in to OpenBao over https, so its token or secret ID never crosses the network in the clear. Serve OpenBao over https, like at a domain on its machine, and connect that https:// address.';
+const OPENBAO_HTTPS_ONLY = 'ServerOS connects to OpenBao only over https, and this address uses http. Use the https:// address OpenBao answers at, like https://bao.example.com:8200.';
 
 beforeEach(function () {
     Sleep::fake();
@@ -78,6 +78,7 @@ test('connecting OpenBao with a token checks the mount, keeps the token encrypte
     $page = $this->actingAs($workspace->owner)->get($workspace->url('/integrations/'.$integration->id))->assertOk();
     $page->assertInertia(fn (Assert $p) => $p
         ->where('integration.summary', 'secret on bao.example.com')
+        ->where('openBaoPaths.http', false)
         ->where('provider.capabilities.0.key', 'secrets_mount'));
     expect(json_encode($page->viewData('page')['props']))->not->toContain(FakeOpenBao::TOKEN);
 });
@@ -199,7 +200,7 @@ test('a self-hosted panel refuses an OpenBao address that isn’t https, before 
     'an AppRole' => [['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID]],
 ]);
 
-test('an account saved with an http address fails Check again, and nothing sends its token or secret ID', function (array $credentials) {
+test('an account saved with an http address fails Check again as an http address, not a refused sign-in, and nothing sends its token or secret ID', function (array $credentials) {
     config()->set('serveros.edition', 'self-hosted');
     config()->set('monitors.allow_private', true);
     FakeOpenBao::install();
@@ -211,11 +212,17 @@ test('an account saved with an http address fails Check again, and nothing sends
         'meta' => ['address' => 'http://10.0.0.7:8200', 'mount' => 'secret', 'kv' => 2, 'namespace' => null], 'status' => Integration::CONNECTED,
     ]);
 
-    $this->actingAs($workspace->owner)->post($workspace->url('/integrations/'.$integration->id.'/check'))->assertRedirect();
-    expect($integration->refresh()->status)->toBe(Integration::FAILING)
+    $this->actingAs($workspace->owner)->post($workspace->url('/integrations/'.$integration->id.'/check'))->assertRedirect()
+        ->assertInertiaFlash('toast.message', OPENBAO_HTTPS_ONLY);
+    // Not failing: that says OpenBao stopped taking the token, and OpenBao was never asked.
+    expect($integration->refresh()->status)->toBe(Integration::CONNECTED)
         ->and($integration->last_error)->toBe(OPENBAO_HTTPS_ONLY)
         ->and(fn () => SecretReferences::signIn($integration)[0]->mount('secret'))->toThrow(IntegrationFailed::class, OPENBAO_HTTPS_ONLY);
     Http::assertNothingSent();
+
+    // The page shows the http banner, with how to move to https, instead of the failing one.
+    $this->actingAs($workspace->owner)->get($workspace->url('/integrations/'.$integration->id))->assertOk()
+        ->assertInertia(fn (Assert $p) => $p->where('integration.status', Integration::CONNECTED)->where('openBaoPaths.http', true));
 })->with([
     'a token' => [[]],
     'an AppRole' => [['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID]],

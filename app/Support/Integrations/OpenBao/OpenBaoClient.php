@@ -361,14 +361,15 @@ final class OpenBaoClient extends ProviderClient
     /**
      * Every call is https, even on a self-hosted panel that takes http for
      * other services: most carry a token or a secret ID. An account saved
-     * with an http address is refused here, before anything is sent. There's
+     * with an http address is refused here, before anything is sent, as
+     * INSECURE: its sign-in isn't in doubt, so it isn't marked failing. There's
      * no exception for loopback, since machines fetch secrets at the same
      * address and only over https.
      */
     protected function send(string $method, string $path, array $options): array
     {
         if (strtolower((string) parse_url($this->address, PHP_URL_SCHEME)) !== 'https') {
-            throw new IntegrationFailed($this->t('ServerOS only signs in to OpenBao over https, so its token or secret ID never crosses the network in the clear. Serve OpenBao over https, like at a domain on its machine, and connect that https:// address.'), IntegrationFailed::PERMISSION, null, 'url');
+            throw new IntegrationFailed($this->t('ServerOS connects to OpenBao only over https, and this address uses http. Use the https:// address OpenBao answers at, like https://bao.example.com:8200.'), IntegrationFailed::INSECURE, null, 'url');
         }
         try {
             return parent::send($method, $path, $options);

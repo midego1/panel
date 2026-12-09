@@ -149,7 +149,7 @@ test('only people who manage settings change the paths, and the account page sho
     expect(SecretReferences::allowedPaths($account->refresh()))->toBe(['secret/apps']);
 
     $this->actingAs($workspace->owner)->get($workspace->url('/integrations/'.$account->id))
-        ->assertInertia(fn (Assert $page) => $page->where('openBaoPaths', ['paths' => ['secret/apps'], 'stale' => [], 'mount' => 'secret', 'kv' => 2]));
+        ->assertInertia(fn (Assert $page) => $page->where('openBaoPaths', ['paths' => ['secret/apps'], 'stale' => [], 'mount' => 'secret', 'kv' => 2, 'http' => false]));
 });
 
 test('a setting outside the allowed paths is refused as it is saved, in the dashboard and over MCP', function () {
@@ -249,7 +249,7 @@ test('paths saved before the mount was changed allow nothing, are marked, and do
     expect(SecretReferences::stalePaths($account))->toBe(['secret/apps'])
         ->and(SecretReferences::allows($account, 'kv/apps/shop'))->toBeFalse();
     $this->actingAs($workspace->owner)->get($workspace->url('/integrations/'.$account->id))
-        ->assertInertia(fn (Assert $page) => $page->where('openBaoPaths', ['paths' => ['secret/apps'], 'stale' => ['secret/apps'], 'mount' => 'kv', 'kv' => 2]));
+        ->assertInertia(fn (Assert $page) => $page->where('openBaoPaths', ['paths' => ['secret/apps'], 'stale' => ['secret/apps'], 'mount' => 'kv', 'kv' => 2, 'http' => false]));
 
     // Saved as the dialog sends it back, with a new path in the new mount.
     $this->actingAs($workspace->owner)->put($url, ['paths' => ['secret/apps', 'kv/apps']])->assertSessionHasNoErrors();

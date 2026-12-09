@@ -91,6 +91,8 @@ class IntegrationAccountController extends Controller
                 'stale' => SecretReferences::stalePaths($integration),
                 'mount' => (string) ($integration->meta['mount'] ?? ''),
                 'kv' => (int) ($integration->meta['kv'] ?? 2) === 1 ? 1 : 2,
+                // Saved before OpenBao was https only: nothing signs in to it any more (OpenBaoClient::send()).
+                'http' => ! str_starts_with((string) ($integration->meta['address'] ?? $integration->credential('url')), 'https://'),
             ] : null,
             'account' => $provider instanceof HasAccountPage ? Inertia::defer(fn () => $provider->accountPage($integration)) : null,
             'operations' => $integration->operations()->latest('id')->limit(8)->get()

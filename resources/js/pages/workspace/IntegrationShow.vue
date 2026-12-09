@@ -118,6 +118,7 @@ const props = defineProps<{
         stale: string[];
         mount: string;
         kv: number;
+        http: boolean;
     } | null;
 }>();
 
@@ -129,6 +130,7 @@ const integrationsUrl = computed(
     () => onWorkspace(workspaceRoutes.integrations(props.workspace.slug)).url,
 );
 const failing = computed(() => props.integration.status === 'failing');
+const plainHttp = computed(() => props.openBaoPaths?.http === true);
 const hasHooks = computed(
     () =>
         props.projects?.some((project) => project.hook.state !== 'none') ??
@@ -353,7 +355,28 @@ const fieldClass =
         >
             <div class="flex min-w-0 flex-1 flex-col gap-2.5 px-6 py-4">
                 <div
-                    v-if="failing || integration.lastError"
+                    v-if="plainHttp"
+                    class="flex items-start gap-2.5 rounded-[10px] border-[0.5px] border-[rgba(240,105,90,0.25)] bg-[rgba(240,105,90,0.07)] px-3.5 py-3 text-[13px]/5"
+                    role="alert"
+                >
+                    <FilledIcon
+                        name="info-fill"
+                        :size="15"
+                        class="mt-0.5 text-status-down"
+                    />
+                    <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span class="font-medium text-fg-primary">{{
+                            $t('This OpenBao address uses http')
+                        }}</span>
+                        <span class="text-fg-tertiary">{{
+                            $t(
+                                'ServerOS connects to OpenBao only over https, so it no longer signs in here or fetches secrets for deploys. Connect OpenBao again at its https:// address and give the new account the same allowed paths, then disconnect this one.',
+                            )
+                        }}</span>
+                    </div>
+                </div>
+                <div
+                    v-else-if="failing || integration.lastError"
                     class="flex items-start gap-2.5 rounded-[10px] border-[0.5px] px-3.5 py-3 text-[13px]/5"
                     :class="
                         failing
