@@ -114,7 +114,7 @@ test('a key Vultr turns down is never saved, and one limited to other addresses 
         ->assertSessionHasErrors(['credentials.api_key' => 'Vultr turned these details down. Check they’re copied in full and still valid.']);
     $vultr->failNext('GET', 'account', 401, ['error' => 'Unauthorized IP address: 203.0.113.50', 'status' => 401]);
     vultrConnect($workspace)
-        ->assertSessionHasErrors(['credentials.api_key' => 'Vultr says these details aren’t allowed to do that. Check their permissions.']);
+        ->assertSessionHasErrors(['credentials.api_key' => 'Vultr won’t take this key from this panel’s address. Allow it under Access control in Vultr’s API settings.']);
 
     expect(Integration::query()->count())->toBe(0);
 });

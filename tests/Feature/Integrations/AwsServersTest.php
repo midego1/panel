@@ -156,9 +156,9 @@ test('keys AWS turns down are never saved, and each reason lands on the field to
     $workspace = Workspace::factory()->create();
 
     awsConnect($workspace, ['access_key_id' => 'NOTAREALKEYIDATALL'])
-        ->assertSessionHasErrors(['credentials.access_key_id' => 'AWS turned these details down. Check they’re copied in full and still valid.']);
+        ->assertSessionHasErrors(['credentials.access_key_id' => 'AWS doesn’t know this access key. Check the access key ID is copied in full and the key is still active in IAM.']);
     awsConnect($workspace, ['secret_access_key' => 'not-the-right-secret-for-it'])
-        ->assertSessionHasErrors(['credentials.secret_access_key' => 'AWS turned these details down. Check they’re copied in full and still valid.']);
+        ->assertSessionHasErrors(['credentials.secret_access_key' => 'AWS says the secret access key doesn’t match the access key ID. Copy the secret again.']);
     $aws->failNext('DescribeRegions', 403, 'UnauthorizedOperation', 'You are not authorized to perform this operation. User: '.FakeAws::ARN.' is not authorized to perform: ec2:DescribeRegions because no identity-based policy allows the ec2:DescribeRegions action.');
     awsConnect($workspace)
         ->assertSessionHasErrors(['credentials.secret_access_key' => 'AWS says these details aren’t allowed to do that. Check their permissions.']);

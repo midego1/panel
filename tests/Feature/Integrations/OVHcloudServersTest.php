@@ -190,24 +190,25 @@ test('keys OVHcloud turns down are never saved, and each refusal lands on the fi
     $workspace = Workspace::factory()->create();
 
     ovhConnect($workspace, ['consumer_key' => 'wrongconsumerkey0123456789abcdef'])
-        ->assertSessionHasErrors(['credentials.consumer_key' => 'OVHcloud turned these details down. Check they’re copied in full and still valid.']);
+        ->assertSessionHasErrors(['credentials.consumer_key' => 'OVHcloud turned the consumer key down. It may have expired or been revoked. Make new keys and connect again.']);
     ovhConnect($workspace, ['application_secret' => 'wrongsecret0123456789abcdefabcd'])
-        ->assertSessionHasErrors(['credentials.application_secret' => 'OVHcloud turned these details down. Check they’re copied in full and still valid.']);
+        ->assertSessionHasErrors(['credentials.application_secret' => 'OVHcloud turned the application secret down. Check it’s copied in full.']);
     ovhConnect($workspace, ['application_key' => 'wrongappkey0123'])
-        ->assertSessionHasErrors(['credentials.application_key' => 'OVHcloud turned these details down. Check they’re copied in full and still valid.']);
+        ->assertSessionHasErrors(['credentials.application_key' => 'OVHcloud doesn’t know this application key. Check it’s copied in full and that the region is where you made it.']);
     ovhConnect($workspace, ['endpoint' => 'ovh-asia'])->assertSessionHasErrors('credentials.endpoint');
 
     $ovh->denied = ['GET cloud/project'];
     ovhConnect($workspace)
-        ->assertSessionHasErrors(['credentials.application_key' => 'OVHcloud says these details aren’t allowed to do that. Check their permissions.']);
+        ->assertSessionHasErrors(['credentials.application_key' => 'These keys aren’t allowed to do that. Make new keys from the link in the connect form, which asks for what ServerOS needs.']);
     $ovh->denied = [];
 
     $ovh->projects['b2c3d4e5f60718293a4b5c6d7e8f9001'] = ['description' => 'Staging', 'status' => 'ok'];
     $ovh->projects['c3d4e5f60718293a4b5c6d7e8f900112'] = ['description' => 'Old', 'status' => 'deleted'];
     ovhConnect($workspace)
-        ->assertSessionHasErrors(['credentials.project' => 'OVHcloud couldn’t use these details. Check them and try again.']);
+        ->assertSessionHasErrors(['credentials.project' => 'This account has more than one Public Cloud project. Paste the ID of the one to connect.']);
+    expect(serialize(session('errors')))->not->toContain('Acme production')->not->toContain('b2c3d4e5f60718293a4b5c6d7e8f9001');
     ovhConnect($workspace, ['project' => 'ffffffffffffffffffffffffffffffff'])
-        ->assertSessionHasErrors(['credentials.project' => 'OVHcloud couldn’t use these details. Check them and try again.']);
+        ->assertSessionHasErrors(['credentials.project' => 'These keys can’t see a Public Cloud project with that ID. Check it, or leave it empty when the account has one project.']);
 
     expect(Integration::query()->count())->toBe(0);
 

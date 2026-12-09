@@ -138,7 +138,7 @@ test('a refused token, an unknown tailnet and an OAuth secret without its client
     $this->post($workspace->url('/integrations/connect/tailscale'), ['credentials' => ['token' => FakeTailscale::TOKEN, 'tailnet' => 'other.example']])
         ->assertSessionHasErrors('credentials.token');
     $this->post($workspace->url('/integrations/connect/tailscale'), ['credentials' => ['token' => 'tskey-client-fake-for-tests-only', 'tailnet' => '-']])
-        ->assertSessionHasErrors(['credentials.client_id' => 'Tailscale couldn’t use these details. Check them and try again.']);
+        ->assertSessionHasErrors(['credentials.client_id' => 'That’s an OAuth client secret. Add the client’s ID too.']);
 
     expect(Integration::query()->count())->toBe(0);
 });
@@ -158,7 +158,7 @@ test('an OAuth client is swapped for an access token once, then used for every c
         ->and($this->tailscale->calls[0]['body'])->toMatchArray(['grant_type' => 'client_credentials', 'client_id' => FakeTailscale::CLIENT_ID]);
 
     $this->post($workspace->url('/integrations/connect/tailscale'), ['credentials' => ['token' => 'a-wrong-client-secret-value', 'tailnet' => '-', 'client_id' => FakeTailscale::CLIENT_ID]])
-        ->assertSessionHasErrors(['credentials.token' => 'Tailscale turned these details down. Check they’re copied in full and still valid.']);
+        ->assertSessionHasErrors(['credentials.token' => 'Tailscale turned the OAuth client down. Check the client ID and secret are copied in full and the client hasn’t been deleted.']);
 });
 
 test('the account page lists devices and matches machines by tailnet address, public endpoint and hostname, only when it’s the only match', function () {

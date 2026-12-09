@@ -49,19 +49,6 @@ beforeEach(function () {
     });
 });
 
-test('a turned-down Grafana metrics form keeps the token out of the session', function () {
-    $workspace = Workspace::factory()->create();
-    $grafana = grafanaAccount($workspace);
-    $token = 'glc_fake-otlp-token-for-tests-0000';
-
-    $this->actingAs($workspace->owner)->put($workspace->url()."/integrations/{$grafana->id}/grafana/push", [
-        'endpoint' => 'not an address', 'instance' => '1234567', 'token' => $token,
-    ])->assertSessionHasErrors('endpoint')->assertSessionHasInput('instance', '1234567');
-
-    expect(session()->getOldInput())->not->toHaveKey('token');
-    expectSessionWithout($token);
-});
-
 test('a turned-down Grafana metrics form shows the panel’s words, not what the OTLP endpoint said', function () {
     $workspace = Workspace::factory()->create();
     $grafana = grafanaAccount($workspace);

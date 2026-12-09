@@ -108,7 +108,7 @@ test('a wrong key, a key for one bucket and a key without writeKeys are turned d
     $workspace = b2Workspace();
 
     b2Connect($workspace, ['key_id' => FakeB2::KEY_ID, 'application_key' => 'fake-b2-wrong-key-for-tests'])
-        ->assertSessionHasErrors(['credentials.application_key' => 'Backblaze B2 turned these details down. Check they’re copied in full and still valid.']);
+        ->assertSessionHasErrors(['credentials.application_key' => 'Backblaze turned the key down. Check the key ID and the application key are copied in full and the key hasn’t been deleted.']);
 
     $this->b2->bucket('photos');
     $one = $this->b2->accountKey('fakeb2onebucket', ['listBuckets', 'writeFiles'], [array_key_first($this->b2->buckets)]);
