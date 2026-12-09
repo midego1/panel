@@ -178,6 +178,17 @@ final class OpenBaoProvider extends Provider
         );
     }
 
+    public function attention(Integration $integration): ?string
+    {
+        return self::plainHttp($integration) ? self::t('Needs an https address') : null;
+    }
+
+    /** Saved at an http:// address before OpenBao was https only: nothing signs in to it any more (OpenBaoClient::send()). */
+    public static function plainHttp(Integration $integration): bool
+    {
+        return ! str_starts_with((string) ($integration->meta['address'] ?? $integration->credential('url')), 'https://');
+    }
+
     public function summary(Integration $integration): string
     {
         return self::t(':mount on :host', [

@@ -6,7 +6,7 @@ Give the app a domain when you deploy it. The proxy then serves it over HTTPS wi
 
 The panel's connection to OpenBao is HTTPS up to the proxy. Behind the proxy, OpenBao itself has no TLS: the proxy passes requests on, sign-ins included, over plain HTTP on the machine. OpenBao listens on port 8200 on every interface inside its container, and the machine publishes that port on `127.0.0.1` only; the proxy's HTTPS address is the one meant for other computers. On the machine itself it isn't private: a process on the machine, or a container that can reach the app's container, can talk to it over plain HTTP.
 
-An account connected at an `http://` address before ServerOS required HTTPS can't be changed in place. Connect OpenBao again at its HTTPS address, give the new account the same allowed paths on its page, then disconnect the old one. Disconnecting deletes the old account's allowed paths, and while both are connected, deploys that read from their mount are refused.
+An account connected at an `http://` address before ServerOS required HTTPS shows Needs an https address under Integrations. On its page, Use an https address takes the HTTPS address and the secret ID or token again, checks them, and changes the account in place: it keeps its allowed paths, mount and sign-in. Don't disconnect it to start over, since that deletes its allowed paths.
 
 ## 1. Initialise and unseal
 

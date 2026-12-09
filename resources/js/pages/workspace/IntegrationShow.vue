@@ -21,6 +21,7 @@ import type {
     PagerDutyRouting,
 } from '@/components/integrations/incidents';
 import IntegrationEventList from '@/components/integrations/IntegrationEventList.vue';
+import OpenBaoAddress from '@/components/integrations/OpenBaoAddress.vue';
 import OpenBaoPaths from '@/components/integrations/OpenBaoPaths.vue';
 import OpenIncidents from '@/components/integrations/OpenIncidents.vue';
 import SentryApps from '@/components/integrations/SentryApps.vue';
@@ -370,9 +371,10 @@ const fieldClass =
                         }}</span>
                         <span class="text-fg-tertiary">{{
                             $t(
-                                'ServerOS connects to OpenBao only over https, so it no longer signs in here or fetches secrets for deploys. Connect OpenBao again at its https:// address and give the new account the same allowed paths, then disconnect this one.',
+                                'ServerOS connects to OpenBao only over https, so it no longer signs in here or fetches secrets for deploys. Change the address to OpenBao’s https:// one: the account keeps its allowed paths.',
                             )
                         }}</span>
+                        <OpenBaoAddress :integration-id="integration.id" />
                     </div>
                 </div>
                 <div
