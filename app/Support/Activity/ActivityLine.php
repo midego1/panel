@@ -33,7 +33,7 @@ final class ActivityLine
         match ($a->action) {
             'service.deploy' => $set(($meta['retry'] ?? false) ? 'deployed again' : (($meta['no_cache'] ?? false) ? 'rebuilt from scratch' : 'deployed'), isset($meta['upload'])
                 ? $t('from :file', ['file' => $meta['upload']])
-                : self::pushCause($meta['trigger'] ?? null, $t)),
+                : self::pushCause($meta['trigger'] ?? null, $t) ?? self::secretCause($meta['trigger'] ?? null, $t)),
             'service.rollback' => $set('rolled back', trim((isset($meta['commit']) && $meta['commit'] !== '' ? $t('to :commit', ['commit' => $meta['commit']]) : '').(($meta['data'] ?? false) ? $t(', with its data') : '')) ?: null, 'warn'),
             'service.start' => $set('started'),
             'service.stop' => $set('stopped', null, 'warn'),
@@ -634,9 +634,8 @@ final class ActivityLine
             return null;
         }
 
-        return self::pushCause($trigger, $t) ?? match (true) {
+        return self::pushCause($trigger, $t) ?? self::secretCause($trigger, $t) ?? match (true) {
             $trigger === AppNodes::TRIGGER => $t('as a copy kept in step with its app'),
-            $trigger === SecretRotation::TRIGGER => $t('after a secret changed in OpenBao'),
             str_starts_with($trigger, 'import:') => $t('while moving it from another panel'),
             default => $t('after :trigger', ['trigger' => str_replace(['.', '_', '-', ':'], ' ', $trigger)]),
         };
@@ -663,6 +662,17 @@ final class ActivityLine
             }]),
             default => null,
         };
+    }
+
+    /**
+     * A deploy sent again by itself because a secret it reads changed
+     * (SecretRotation), already translated, or null.
+     *
+     * @param  Closure(string, array<string, mixed>=): string  $t
+     */
+    private static function secretCause(mixed $trigger, Closure $t): ?string
+    {
+        return $trigger === SecretRotation::TRIGGER ? $t('after a secret changed in OpenBao') : null;
     }
 
     /** @param  array<string, mixed>  $meta */
