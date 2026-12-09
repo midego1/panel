@@ -402,6 +402,23 @@ test('a deploy whose request couldn’t go out is still refused, since the machi
     'no connection in time' => [ConnectTimeoutException::class, 'cURL error 28: Connection timed out after 5001 milliseconds'],
 ]);
 
+test('a gateway that redirects the job is never followed, and the job is refused for the answer it gave', function () {
+    FakeOpenBao::install()->secrets = ['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']];
+    // The gateway read the job and answered 307; the place it points to can't be reached.
+    Http::fake([
+        '127.0.0.1:8090/*/control' => Http::response(['ok' => true]),
+        '127.0.0.1:8090/*/commands' => Http::response('', 307, ['Location' => 'http://127.0.0.1:8090/moved']),
+        '127.0.0.1:8090/moved' => Http::failedConnection('cURL error 7: Failed to connect to 127.0.0.1 port 8090'),
+    ]);
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+
+    expect(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))->toThrow(RuntimeException::class, 'The gateway could not queue the deploy job.')
+        ->and(collect(Http::recorded())->filter(fn (array $pair) => str_ends_with($pair[0]->url(), '/moved')))->toBeEmpty()
+        ->and(DaemonJob::query()->sole()->state)->toBe('refused');
+});
+
 test('a deploy whose versions can’t be kept is still reported as finished, and the rest of the report runs', function () {
     secretsBao()->versions = ['secret/metadata/shop' => 3];
     Exceptions::fake();
