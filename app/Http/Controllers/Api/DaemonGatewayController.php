@@ -322,7 +322,12 @@ class DaemonGatewayController extends Controller
                         if ($job->kind === 'image_update') {
                             ImageUpdates::finished($job);
                         }
-                        SecretRotation::deployed($job);
+                        try {
+                            SecretRotation::deployed($job);
+                        } catch (Throwable $e) {
+                            // The job is already saved as finished, so a resend would be dropped: what follows still has to run.
+                            report($e);
+                        }
                         if ($job->kind === SshAccess::KIND) {
                             SshAccess::finished($job);
                         }

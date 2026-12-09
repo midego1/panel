@@ -316,6 +316,27 @@ test('a secret that changes after a deploy is noticed once per new version, and 
         ->and($account->setting('apps')[$machine->id.':shop']['versions'])->toBe(['secret/shop' => 5]);
 });
 
+test('a deploy whose versions can’t be kept is still reported as finished, and the rest of the report runs', function () {
+    secretsBao()->versions = ['secret/metadata/shop' => 3];
+    Exceptions::fake();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+
+    // Keeping the versions fails, like a lock that timed out.
+    Integration::retrieved(fn () => throw new RuntimeException('Lock wait timeout exceeded.'));
+    $this->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [['v' => 1, 'kind' => 'job_update', 'payload' => [
+        'job_id' => $job->id, 'state' => 'succeeded', 'result' => ['pre_deploy_snapshots' => [['service' => 'shop', 'snapshot' => 'snap-1']]],
+    ]]]], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+    Integration::flushEventListeners();
+
+    Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'Lock wait timeout exceeded.');
+    expect($job->refresh()->state)->toBe('succeeded')
+        ->and($machine->backups()->where('daemon_job_id', $job->id)->sole()->snapshot)->toBe('snap-1')
+        ->and($account->refresh()->setting('apps'))->toBeEmpty();
+});
+
 test('a secret named data/x is watched at its own metadata, not the one of the secret x', function () {
     $bao = secretsBao();
     $bao->secrets = ['secret/data/x' => ['KEY' => 'the-secret-x'], 'secret/data/data/x' => ['KEY' => 'the-secret-data-x']];
