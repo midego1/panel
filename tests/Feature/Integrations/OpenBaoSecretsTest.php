@@ -470,6 +470,8 @@ test('a machine that isn’t sent secrets is told which side to update, once the
     'a daemon that says it, through a gateway that drops it' => ['0.1.1-pre.60', '0.1.1-pre.61', 'This machine’s daemon can fetch secrets from OpenBao, but the gateway between it and ServerOS is older and leaves that out. Update the gateway, then deploy again.'],
     'a daemon older than that' => ['0.1.1-pre.60', '0.1.1-pre.59', 'This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.'],
     'a daemon version the panel can’t read' => ['0.1.1-pre.60', 'nightly', 'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.'],
+    // Built from source, it may be from before the capability or after it: only a release number says.
+    'a build made on the machine' => ['0.1.1-pre.60', '0.1.1-pre.61-local', 'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.'],
     'no release known to say it yet' => [null, '0.1.1-pre.61', 'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.'],
 ]);
 
@@ -495,7 +497,7 @@ test('a token something else unwrapped first is in the activity log by app, mach
         ]);
 });
 
-test('a machine can’t fill the activity log by changing the app it names: names the panel never deployed there share one limit', function () {
+test('a machine can’t fill the activity log by changing the app it names: only a few names the panel never deployed there get an entry', function () {
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     $machine = secretsMachine($workspace);
     $other = secretsMachine($workspace);
@@ -504,24 +506,36 @@ test('a machine can’t fill the activity log by changing the app it names: name
     }
     $used = fn (Machine $on, string $service) => SecretReferences::tokenUsed($on, ['kind' => 'secret_token_used', 'service' => $service, 'data' => ['host' => 'bao.example.com:8200', 'settings' => 'DB_PASSWORD']]);
 
-    // Twenty names it was never sent a deploy for, one of them deployed on another machine: one entry.
-    foreach (range(0, 19) as $i) {
+    // Twenty names it was never sent a deploy for, one of them deployed on another machine: the first few get an entry, each once.
+    foreach ([...range(0, 19), 0, 1] as $i) {
         $used($machine, "made-up-{$i}");
     }
-    expect(Activity::query()->pluck('subject')->all())->toBe(['made-up-0']);
+    expect(Activity::query()->pluck('subject')->all())->toBe(['made-up-0', 'made-up-1', 'made-up-2', 'made-up-3', 'made-up-4'])
+        ->and(SecretReferences::TOKEN_USED_UNNAMED)->toBe(5);
 
     // Each app it was sent a deploy for gets its own entry, once.
     $used($machine, 'shop');
     $used($machine, 'shop');
     $used($machine, 'blog');
-    expect(Activity::query()->orderBy('id')->pluck('subject')->all())->toBe(['made-up-0', 'shop', 'blog']);
+    expect(Activity::query()->orderBy('id')->pluck('subject')->all())->toBe(['made-up-0', 'made-up-1', 'made-up-2', 'made-up-3', 'made-up-4', 'shop', 'blog']);
 
-    // An app's deploy from long ago doesn't count.
+    // An app's deploy from long ago doesn't count, and a new window starts after 5 minutes.
     DaemonJob::query()->where('service', 'blog')->update(['updated_at' => now()->subDays(2)]);
     $this->travel(10)->minutes();
     $used($machine, 'blog');
     $used($machine, 'made-up-5');
-    expect(Activity::query()->orderBy('id')->pluck('subject')->all())->toBe(['made-up-0', 'shop', 'blog', 'blog']);
+    expect(Activity::query()->orderBy('id')->pluck('subject')->all())->toBe(['made-up-0', 'made-up-1', 'made-up-2', 'made-up-3', 'made-up-4', 'shop', 'blog', 'blog', 'made-up-5']);
+});
+
+test('two apps the panel can’t name each get an entry from the same machine within 5 minutes', function () {
+    $machine = secretsMachine(Workspace::factory()->onPlan(Plan::Pro)->create());
+    $used = fn (string $service) => SecretReferences::tokenUsed($machine, ['kind' => 'secret_token_used', 'service' => $service, 'data' => ['host' => 'bao.example.com:8200', 'settings' => 'DB_PASSWORD']]);
+
+    $used('shop');
+    $used('blog');
+    $used('shop');
+
+    expect(Activity::query()->orderBy('id')->pluck('subject')->all())->toBe(['shop', 'blog']);
 });
 
 test('an app’s database is never found from a setting that points at a secret', function () {

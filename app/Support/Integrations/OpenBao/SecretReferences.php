@@ -38,6 +38,9 @@ final class SecretReferences
     /** How long, in seconds, the same app on the same machine gets no second entry for that event. */
     public const int TOKEN_USED_QUIET = 300;
 
+    /** How many apps the panel can't name (no deploy of theirs there lately) get an entry per machine in that time. */
+    public const int TOKEN_USED_UNNAMED = 5;
+
     // \z, not $: $ also matches before a newline at the end, which the daemon would refuse.
     private const string PATH = '/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)+\z/';
 
@@ -470,10 +473,18 @@ final class SecretReferences
         $named = is_string($event['service'] ?? null) ? mb_substr($event['service'], 0, 100) : null;
         $app = self::deployedApp($machine, $named);
         // Once per app and machine every few minutes: a daemon that sends the event again adds nothing.
-        // Keyed on an app the panel deployed there, not on the name the daemon sends, so a machine
-        // can't fill the activity log by changing it: every name the panel doesn't know shares one key.
-        if (! Cache::add('openbao:token-used:'.$machine->id.':'.($app === null ? 'other' : hash('sha256', $app)), true, self::TOKEN_USED_QUIET)) {
+        // An app the panel deployed there is keyed on its own name. A name it doesn't know is keyed on
+        // that name too, but only a few such names get an entry per machine, so a machine can't fill
+        // the activity log by changing the name it sends.
+        if (! Cache::add('openbao:token-used:'.$machine->id.':'.hash('sha256', $app ?? $named ?? ''), true, self::TOKEN_USED_QUIET)) {
             return;
+        }
+        if ($app === null) {
+            $key = 'openbao:token-used:'.$machine->id.':unnamed';
+            Cache::add($key, 0, self::TOKEN_USED_QUIET);
+            if (Cache::increment($key) > self::TOKEN_USED_UNNAMED) {
+                return;
+            }
         }
         $data = is_array($event['data'] ?? null) ? $event['data'] : [];
         $settings = array_values(array_filter(

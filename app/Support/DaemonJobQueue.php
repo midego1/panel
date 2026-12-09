@@ -844,11 +844,12 @@ class DaemonJobQueue
         return $latest !== null && DaemonRelease::compare($latest, (string) config('daemon.inspect_since')) >= 0;
     }
 
+    // A release's number says what it can do; a build made on the machine (-local) doesn't say how old its code is.
     private static function versionKnown(Machine $machine): bool
     {
         $version = ltrim((string) $machine->daemon_version, 'v');
 
-        return str_ends_with($version, '-local') || preg_match('/^\d+\.\d+\.\d+/', $version) === 1;
+        return ! str_ends_with($version, '-local') && preg_match('/^\d+\.\d+\.\d+/', $version) === 1;
     }
 
     private static function atLeast(Machine $machine, string $since): bool
