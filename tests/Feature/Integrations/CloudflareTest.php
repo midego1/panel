@@ -154,10 +154,10 @@ test('a token Cloudflare turns down, or one that has expired, is never saved', f
     [$workspace, , $cloudflare] = cflareSetup();
 
     cflareConnect($workspace, 'wrong-token-0123456789abcdef')
-        ->assertSessionHasErrors(['credentials.token' => 'Cloudflare turned the token down. Check it’s copied in full and hasn’t been deleted.']);
+        ->assertSessionHasErrors(['credentials.token' => 'Cloudflare turned these details down. Check they’re copied in full and still valid.']);
 
     $cloudflare->tokenStatus = 'expired';
-    cflareConnect($workspace)->assertSessionHasErrors(['credentials.token' => 'This token has expired. Make a new one in Cloudflare and connect it.']);
+    cflareConnect($workspace)->assertSessionHasErrors(['credentials.token' => 'Cloudflare turned these details down. Check they’re copied in full and still valid.']);
 
     expect(Integration::query()->count())->toBe(0);
 });

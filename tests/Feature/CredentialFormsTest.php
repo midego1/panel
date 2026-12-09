@@ -11,6 +11,7 @@ use App\Support\Monitors\HostResolver;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 /**
  * A form that's turned down sends the browser back with its input and the
@@ -69,13 +70,13 @@ test('a turned-down Grafana metrics form shows the panel’s words, not what the
     Http::fake(['otlp.example.com/*' => Http::response(['message' => "bad request for {$token}"], 400)]);
 
     $this->actingAs($workspace->owner)->put($workspace->url()."/integrations/{$grafana->id}/grafana/push", $form)
-        ->assertSessionHasErrors(['endpoint' => 'The OTLP endpoint answered 400.']);
+        ->assertSessionHasErrors(['endpoint' => 'Grafana turned the request down (HTTP 400).']);
     expectSessionWithout($token);
 
     Http::swap(new Factory);
     Http::fake(['otlp.example.com/*' => Http::response(['partialSuccess' => ['rejectedDataPoints' => 3, 'errorMessage' => "not for {$token}"]])]);
     $this->actingAs($workspace->owner)->put($workspace->url()."/integrations/{$grafana->id}/grafana/push", $form)
-        ->assertSessionHasErrors(['endpoint' => 'The OTLP endpoint turned 3 points away.']);
+        ->assertSessionHasErrors(['endpoint' => 'Grafana turned the request down (HTTP 200).']);
     expectSessionWithout($token);
 });
 
@@ -110,18 +111,25 @@ test('a turned-down monitor alerts form keeps the Telegram token and the webhook
     expectSessionWithout($token, 'fake-webhook-key-for-tests');
 });
 
-test('connecting an account shows the panel’s words, not what the provider says back with the token in it', function () {
+test('connecting shows one of the panel’s fixed messages, never what the provider says back with the credential in it', function (string $provider, string $field, string $host, array $answer, int $status, string $message) {
     $workspace = Workspace::factory()->create();
-    $token = 'glsa_fake-grafana-token-for-tests-2222';
-    Http::fake(['grafana.example.com/api/health' => Http::response(['message' => "token {$token} is not valid here"], 400)]);
+    $secret = 'fake-credential-for-tests-'.$provider.'-4444';
+    Http::fake([$host.'/*' => Http::response(json_decode(str_replace('SECRET', $secret, (string) json_encode($answer)), true), $status)]);
+    Log::spy();
 
-    $this->actingAs($workspace->owner)->post($workspace->url().'/integrations/connect/grafana', ['credentials' => [
-        'url' => 'https://grafana.example.com', 'token' => $token,
-    ]])->assertSessionHasErrors(['credentials.token' => 'Grafana turned the request down.']);
+    $this->actingAs($workspace->owner)->post($workspace->url().'/integrations/connect/'.$provider, ['credentials' => [$field => $secret]])
+        ->assertSessionHasErrors(['credentials.'.$field => $message]);
 
     expect(Integration::query()->count())->toBe(0);
-    expectSessionWithout($token);
-});
+    expectSessionWithout($secret);
+    Log::shouldHaveReceived('info')->withArgs(fn (string $line, array $context) => str_contains($context['message'], '[typed]') && ! str_contains($context['message'], $secret));
+})->with([
+    'Cloudflare, in a 200 that says it failed' => ['cloudflare', 'token', 'api.cloudflare.com', ['success' => false, 'errors' => [['code' => 7003, 'message' => 'no token SECRET']]], 200, 'Cloudflare couldn’t use these details. Check them and try again.'],
+    'R2, in a 200 that says it failed' => ['r2', 'token', 'api.cloudflare.com', ['success' => false, 'errors' => [['code' => 7003, 'message' => 'no token SECRET']]], 200, 'Cloudflare R2 couldn’t use these details. Check them and try again.'],
+    'Linear, in GraphQL errors' => ['linear', 'api_key', 'api.linear.app', ['errors' => [['message' => 'key SECRET is not valid here']]], 200, 'Linear turned the request down (HTTP 200).'],
+    'Linear, refusing a permission' => ['linear', 'api_key', 'api.linear.app', ['errors' => [['message' => 'SECRET may not', 'extensions' => ['code' => 'FORBIDDEN']]]], 200, 'Linear says these details aren’t allowed to do that. Check their permissions.'],
+    'DigitalOcean, in a plain HTTP error' => ['digitalocean', 'token', 'api.digitalocean.com', ['id' => 'bad_request', 'message' => 'token SECRET is malformed'], 400, 'DigitalOcean turned the request down (HTTP 400).'],
+]);
 
 test('a turned-down AI key form keeps the key out of the session', function () {
     Http::fake(['api.openai.com/*' => Http::response(['error' => ['message' => 'Incorrect API key']], 401)]);

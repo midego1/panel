@@ -110,7 +110,7 @@ final class OpenBaoClient extends ProviderClient
             throw match (true) {
                 $e->field !== null => $e,
                 in_array($e->status, [403, 404], true) || str_contains($said, 'missing client token') => new IntegrationFailed($this->t('OpenBao has no AppRole sign-in at auth/:path. Turn AppRole on there, or check the AppRole path and the namespace.', ['path' => $path]), IntegrationFailed::NOT_FOUND, $e->status, 'auth_mount'),
-                $e->status === 400 && $said !== '' && preg_match('/invalid (?:role|secret)/', $said) !== 1 => new IntegrationFailed($this->t('OpenBao turned the sign-in down: :reason', ['reason' => $e->getMessage()]), IntegrationFailed::CREDENTIALS, 400, plain: $this->t('OpenBao turned the sign-in down for a reason other than the IDs, like an address the secret ID is limited to. Check the AppRole’s settings in OpenBao.')),
+                $e->status === 400 && $said !== '' && preg_match('/invalid (?:role|secret)/', $said) !== 1 => new IntegrationFailed($this->t('OpenBao turned the sign-in down: :reason', ['reason' => $e->getMessage()]), IntegrationFailed::CREDENTIALS, 400),
                 $e->status === 400 => new IntegrationFailed($this->t('OpenBao turned the role ID and secret ID down. Check both are copied in full and the secret ID hasn’t expired or run out of uses.'), IntegrationFailed::CREDENTIALS, 400),
                 default => $e,
             };
