@@ -46,6 +46,7 @@ export type ServiceApp = {
         newer: string[];
         gone: string[];
         account: string | null;
+        automatic: boolean;
     } | null;
 };
 

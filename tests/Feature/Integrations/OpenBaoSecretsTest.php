@@ -6,6 +6,7 @@ use App\Models\AppRemote;
 use App\Models\DaemonJob;
 use App\Models\Integration;
 use App\Models\Machine;
+use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Activity\ActivityLine;
 use App\Support\DaemonJobQueue;
@@ -1371,7 +1372,7 @@ function rotatingApp(): array
     return [$bao, $workspace, $account, $machine, $live];
 }
 
-test('the app’s page says which secret changed', function () {
+test('the app’s page says which secret changed, and whether it deploys again by itself', function () {
     [$bao, $workspace, , $machine] = rotatingApp();
     $machine->forceFill(['inventory' => ['scanned_at' => now()->getTimestamp(), 'complete' => true, 'listeners' => [], 'services' => [
         ['key' => 'docker:shop00000001', 'name' => 'serveros-shop-0123456789ab', 'kind' => 'container', 'manager' => 'docker', 'status' => 'running', 'ports' => [], 'confidence' => 90, 'details' => ['managed' => 'true']],
@@ -1380,7 +1381,7 @@ test('the app’s page says which secret changed', function () {
     $page = fn () => $this->actingAs($workspace->owner)->get($workspace->url()."/machines/{$machine->id}/services/app:shop")->assertOk();
 
     $page()->assertInertia(fn (Assert $p) => $p->component('workspace/ServiceShow')
-        ->where('app.secrets', ['newer' => [], 'gone' => [], 'account' => 'bao.example.com']));
+        ->where('app.secrets', ['newer' => [], 'gone' => [], 'account' => 'bao.example.com', 'automatic' => false]));
 
     $bao->versions['secret/metadata/shop'] = 4;
     $this->artisan('secrets:check')->assertSuccessful();
@@ -1389,7 +1390,7 @@ test('the app’s page says which secret changed', function () {
     // Its newest version deleted: said on the page too.
     $bao->destroyed = ['secret/metadata/shop'];
     $this->artisan('secrets:check')->assertSuccessful();
-    $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets', ['newer' => [], 'gone' => ['secret/shop'], 'account' => 'bao.example.com']));
+    $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets', ['newer' => [], 'gone' => ['secret/shop'], 'account' => 'bao.example.com', 'automatic' => false]));
     $bao->destroyed = [];
     $this->artisan('secrets:check')->assertSuccessful();
 
@@ -1402,12 +1403,141 @@ test('the app’s page says which secret changed', function () {
     $rollback(1);
     $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets.newer', []));
 
-    // An app without a bao:// setting has nothing to say.
+    // An app without a bao:// setting has nothing to say, and can't turn it on.
     $plain = secretsDeploy($machine, ['APP_ENV' => 'production'], ['commit' => str_repeat('b', 40)]);
     $plain->forceFill(['state' => 'succeeded', 'finished_at' => now()->addSeconds(2)])->save();
     $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets', null));
+    $this->actingAs($workspace->owner)->putJson($workspace->url()."/machines/{$machine->id}/apps/shop/settings", ['redeploy_on_secret_change' => true])
+        ->assertUnprocessable()->assertJsonValidationErrors(['redeploy_on_secret_change' => 'None of this app’s settings point at a secret in OpenBao.']);
 
     // Rolled back to the release that reads OpenBao: the card is back, from the live release's settings.
     $rollback(3);
     $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets.account', 'bao.example.com'));
 });
+
+test('with deploying again on, a changed secret sends the live deploy again once, as whoever turned it on', function () {
+    [$bao, $workspace, , $machine, $live] = rotatingApp();
+    $admin = User::factory()->create();
+    $workspace->members()->attach($admin, ['role' => 'admin']);
+
+    $this->actingAs($admin)->putJson($workspace->url()."/machines/{$machine->id}/apps/shop/settings", ['redeploy_on_secret_change' => true])->assertOk();
+    expect($machine->refresh()->app_settings['shop'])->toMatchArray(['redeploy_on_secret_change' => true, 'secret_user_id' => $admin->id])
+        ->and(ActivityLine::describe(Activity::query()->where('action', 'app.settings')->sole(), true)['verb'])->toBe('turned on deploying again when a secret changes for');
+
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    $again = DaemonJob::query()->whereKeyNot($live->id)->where('kind', 'deploy')->sole();
+    expect($again)->trigger->toBe(SecretRotation::TRIGGER)->user_id->toBe($admin->id)->service->toBe('shop')
+        ->and($again->command['job']['env'])->toBe(['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'])
+        // The same deploy, with fresh tokens.
+        ->and(secretsSent())->toHaveCount(2)
+        ->and(secretsSent()[1]['commit'])->toBe($live->command['job']['commit'])
+        ->and($bao->wrapped)->toHaveCount(2);
+    $changed = Activity::query()->where('action', 'secret.changed')->sole();
+    expect($changed->meta['redeploy'])->toBe('started')
+        ->and(ActivityLine::describe($changed, true))->toMatchArray(['after' => '(secret/shop), and deployed it again.', 'tone' => 'neutral'])
+        // Its read says why it was sent, not only who turned it on.
+        ->and(ActivityLine::describe(Activity::query()->where('action', 'secret.read')->latest('id')->first(), true)['after'])
+        ->toBe('DB_PASSWORD from secret/shop (OpenBao at bao.example.com), for a deploy sent again, after a secret changed in OpenBao')
+        ->and(ActivityLine::describe(Activity::query()->where('action', 'service.deploy')->latest('id')->first(), true))
+        ->toMatchArray(['verb' => 'deployed again', 'after' => 'after a secret changed in OpenBao']);
+
+    // Once that deploy is live, nothing is waiting.
+    $again->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($again);
+    expect(SecretRotation::forApp($machine, 'shop', $again->command['job']['env'])['newer'])->toBe([]);
+
+    // The next new version sends that one again, once.
+    $bao->versions['secret/metadata/shop'] = 5;
+    $this->artisan('secrets:check')->assertSuccessful();
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect(DaemonJob::query()->where('kind', 'deploy')->count())->toBe(3)
+        ->and(DaemonJob::query()->where('kind', 'deploy')->whereKeyNot([$live->id, $again->id])->sole()->trigger)->toBe(SecretRotation::TRIGGER)
+        ->and(Activity::query()->where('action', 'secret.changed')->pluck('meta')->pluck('redeploy')->all())->toBe(['started', 'started']);
+});
+
+test('a failed deploy again isn’t retried every check, but the next new version is said and tried again', function () {
+    [$bao, $workspace, , $machine] = rotatingApp();
+    $machine->forceFill(['app_settings' => ['shop' => ['redeploy_on_secret_change' => true]]])->save();
+    $machine->forceFill(['deploy_secrets' => false])->save();
+
+    foreach ([4, 4, 5, 5] as $version) {
+        $bao->versions['secret/metadata/shop'] = $version;
+        $this->artisan('secrets:check')->assertSuccessful();
+    }
+
+    $said = Activity::query()->where('action', 'secret.changed')->get();
+    expect($said)->toHaveCount(2)
+        ->and($said->pluck('meta')->pluck('redeploy')->unique()->all())->toBe(['This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.'])
+        ->and(secretsSent())->toHaveCount(1);
+});
+
+test('a changed secret isn’t deployed again while the app is deploying, after a newer deploy or a rollback, and the log says why', function (string $kind, string $state, array $job, string $reason, string $why) {
+    [$bao, $workspace, , $machine, $live] = rotatingApp();
+    $machine->forceFill(['app_settings' => ['shop' => ['redeploy_on_secret_change' => true]]])->save();
+    // Something newer than the live deploy that never told SecretRotation, like an image update whose result is still on its way.
+    DaemonJob::query()->create([
+        'id' => (string) Str::uuid(), 'machine_id' => $machine->id, 'user_id' => $workspace->owner_id, 'service' => 'shop', 'log' => [],
+        'kind' => $kind, 'state' => $state, 'command' => ['job' => [...$live->command['job'], ...$job]],
+        'created_at' => now()->addSecond(), 'finished_at' => $state === 'succeeded' ? now()->addSeconds(2) : null,
+    ]);
+
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    expect(secretsSent())->toHaveCount(1);
+    $changed = Activity::query()->where('action', 'secret.changed')->sole();
+    expect($changed->meta['redeploy'])->toBe($reason)
+        ->and(ActivityLine::describe($changed, true))->toMatchArray([
+            'after' => "(secret/shop). It wasn’t deployed again: {$why}. Deploy it again to pick it up.",
+            'tone' => 'warn',
+        ]);
+})->with([
+    'deploying' => ['deploy', 'running', [], 'deploying', 'it was deploying already'],
+    'a newer deploy' => ['deploy', 'succeeded', ['commit' => str_repeat('b', 40)], 'newer_live', 'a newer deploy is live'],
+    'an image update' => ['deploy', 'succeeded', ['repo' => null, 'build' => ['method' => 'image', 'image' => 'ghcr.io/acme/shop:2']], 'newer_live', 'a newer deploy is live'],
+    'rolled back' => ['rollback', 'succeeded', [], 'rolled_back', 'it was rolled back since'],
+]);
+
+test('a changed secret the allowed paths now leave out is still said, but not deployed again', function () {
+    [$bao, , $account, $machine] = rotatingApp();
+    $machine->forceFill(['app_settings' => ['shop' => ['redeploy_on_secret_change' => true]]])->save();
+    $account->refresh()->forceFill(['settings' => [...($account->settings ?? []), 'paths' => ['secret/apps']]])->save();
+
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    expect(secretsSent())->toHaveCount(1)
+        ->and(DaemonJob::query()->where('trigger', SecretRotation::TRIGGER)->exists())->toBeFalse();
+    $changed = Activity::query()->where('action', 'secret.changed')->sole();
+    expect($changed->meta['redeploy'])->toBe('not_allowed')
+        ->and(ActivityLine::describe($changed, true))->toMatchArray([
+            'after' => '(secret/shop). It wasn’t deployed again: a secret it reads is outside the account’s allowed paths. Deploy it again to pick it up.',
+            'tone' => 'warn',
+        ]);
+});
+
+test('a newer deploy without secrets, or from another OpenBao, is never undone by deploying the old one again', function (array $env) {
+    [$bao, $workspace, $account, $machine, $live] = rotatingApp();
+    $bao->secrets['kv/data/shop'] = ['DB_PASSWORD' => 'value-the-panel-never-sees'];
+    $bao->versions['kv/metadata/shop'] = 1;
+    secretsAccount($workspace, mount: 'kv');
+    $machine->forceFill(['app_settings' => ['shop' => ['redeploy_on_secret_change' => true]]])->save();
+
+    $newer = app(DaemonJobQueue::class)->deploy($machine, $workspace->owner, [
+        'type' => 'deploy', 'service' => 'shop', 'repo' => 'https://example.com/acme/shop.git', 'commit' => str_repeat('b', 40), 'env' => $env,
+    ]);
+    $newer->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($newer);
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    expect(array_column(secretsSent(), 'commit'))->toBe([str_repeat('a', 40), str_repeat('b', 40)])
+        ->and($account->refresh()->setting('apps'))->toBe([])
+        ->and(Activity::query()->where('action', 'secret.changed')->exists())->toBeFalse();
+})->with([
+    'a plain value' => [['DB_PASSWORD' => 'a-plain-value']],
+    'another OpenBao' => [['DB_PASSWORD' => 'bao://kv/shop#DB_PASSWORD']],
+]);

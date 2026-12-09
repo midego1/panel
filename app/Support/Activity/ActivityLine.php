@@ -7,6 +7,7 @@ use App\Support\Audit\AuditContext;
 use App\Support\Deploys\AppNodes;
 use App\Support\Deploys\DeployHooks;
 use App\Support\Deploys\DeployOnPush;
+use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Monitors\MonitorAlerts;
 use Closure;
 use Illuminate\Support\Carbon;
@@ -32,7 +33,7 @@ final class ActivityLine
         match ($a->action) {
             'service.deploy' => $set(($meta['retry'] ?? false) ? 'deployed again' : (($meta['no_cache'] ?? false) ? 'rebuilt from scratch' : 'deployed'), isset($meta['upload'])
                 ? $t('from :file', ['file' => $meta['upload']])
-                : self::pushCause($meta['trigger'] ?? null, $t)),
+                : self::pushCause($meta['trigger'] ?? null, $t) ?? self::secretCause($meta['trigger'] ?? null, $t)),
             'service.rollback' => $set('rolled back', trim((isset($meta['commit']) && $meta['commit'] !== '' ? $t('to :commit', ['commit' => $meta['commit']]) : '').(($meta['data'] ?? false) ? $t(', with its data') : '')) ?: null, 'warn'),
             'service.start' => $set('started'),
             'service.stop' => $set('stopped', null, 'warn'),
@@ -356,6 +357,8 @@ final class ActivityLine
                 isset($meta['push_branch']) => $set('changed the branch that deploys', $t('to :branch', ['branch' => (string) $meta['push_branch']])),
                 ($meta['push_only_newest'] ?? null) === true => $set('set only the newest push to build for'),
                 ($meta['push_only_newest'] ?? null) === false => $set('set every push to build for'),
+                ($meta['redeploy_on_secret_change'] ?? null) === true => $set('turned on deploying again when a secret changes for'),
+                ($meta['redeploy_on_secret_change'] ?? null) === false => $set('turned off deploying again when a secret changes for', null, 'warn'),
                 ($meta['snapshot_before'] ?? null) === true => $set('turned on the snapshot before each deploy of'),
                 ($meta['snapshot_before'] ?? null) === false => $set('turned off the snapshot before each deploy of', null, 'warn'),
                 default => $set('changed which database is snapshotted before deploys of'),
@@ -421,9 +424,14 @@ final class ActivityLine
                 self::deployCause($meta['trigger'] ?? null, $t),
                 ($meta['held'] ?? false) ? $t('once the deploy before it finished') : null,
             ]))),
-            'secret.changed' => $set('noticed a secret changed in OpenBao for', $t('(:secrets). Deploy it again to pick it up.', [
-                'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
-            ]), 'warn'),
+            'secret.changed' => $set('noticed a secret changed in OpenBao for', match ($meta['redeploy'] ?? null) {
+                null => $t('(:secrets). Deploy it again to pick it up.', ['secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? [])))]),
+                'started' => $t('(:secrets), and deployed it again.', ['secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? [])))]),
+                default => $t('(:secrets). It wasn’t deployed again: :reason. Deploy it again to pick it up.', [
+                    'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
+                    'reason' => $t(SecretRotation::REASONS[(string) $meta['redeploy']] ?? (string) $meta['redeploy']),
+                ]),
+            }, ($meta['redeploy'] ?? null) === 'started' ? 'neutral' : 'warn'),
             'secret.unchecked' => $set('couldn’t check secrets in OpenBao with', $t('(:secrets). Its sign-in can’t read their metadata, or OpenBao didn’t answer, so a change to them isn’t noticed until it can.', [
                 'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
             ]), 'warn'),
@@ -632,7 +640,7 @@ final class ActivityLine
             return null;
         }
 
-        return self::pushCause($trigger, $t) ?? match (true) {
+        return self::pushCause($trigger, $t) ?? self::secretCause($trigger, $t) ?? match (true) {
             $trigger === AppNodes::TRIGGER => $t('as a copy kept in step with its app'),
             str_starts_with($trigger, 'import:') => $t('while moving it from another panel'),
             default => $t('after :trigger', ['trigger' => str_replace(['.', '_', '-', ':'], ' ', $trigger)]),
@@ -660,6 +668,17 @@ final class ActivityLine
             }]),
             default => null,
         };
+    }
+
+    /**
+     * A deploy sent again by itself because a secret it reads changed
+     * (SecretRotation), already translated, or null.
+     *
+     * @param  Closure(string, array<string, mixed>=): string  $t
+     */
+    private static function secretCause(mixed $trigger, Closure $t): ?string
+    {
+        return $trigger === SecretRotation::TRIGGER ? $t('after a secret changed in OpenBao') : null;
     }
 
     /** @param  array<string, mixed>  $meta */

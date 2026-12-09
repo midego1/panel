@@ -1780,10 +1780,11 @@ onBeforeUnmount(() => {
                     :online="online"
                 />
                 <ServiceSecrets
-                    v-if="
-                        app?.secrets?.newer.length || app?.secrets?.gone.length
-                    "
+                    v-if="app?.secrets"
                     :secrets="app.secrets"
+                    :workspace-slug="workspace.slug"
+                    :machine-id="machine.id!"
+                    :app="app.service"
                     :can-manage="canManage"
                     :can-redeploy="
                         online && working === null && hasPlan && !!liveVersion
