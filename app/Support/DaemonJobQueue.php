@@ -28,6 +28,9 @@ use App\Support\Integrations\GitLab\GitLabRepositories;
 use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Integrations\Sentry\SentryReleases;
+use Closure;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -35,6 +38,11 @@ use Throwable;
 
 class DaemonJobQueue
 {
+    public const string ADMISSION_BUSY = 'Another deploy or rollback of this app is being started. Try again in a moment.';
+
+    /** How long, in seconds, a deploy or rollback of an app waits for another one being started. */
+    public static int $admissionWait = 30;
+
     public const DEPLOY_TIMEOUT_SECS = 1800;
 
     public const array NEEDS_PLAN = ['deploy', 'release', 'rollback', 'scale', 'service_exec', 'service_clone', 'database_query'];
@@ -175,9 +183,12 @@ class DaemonJobQueue
         }
 
         try {
-            $this->send($record->machine, $record, $command, how: ['held' => true]);
-        } catch (RuntimeException) {
-            // send() has marked it refused, with why.
+            self::admitted($record->machine, $record->service, $record->kind, fn () => $this->send($record->machine, $record, $command, how: ['held' => true]));
+        } catch (RuntimeException $e) {
+            // send() has marked it refused, with why; one that waited too long for another deploy of the app is marked here.
+            if ($e->getMessage() === self::ADMISSION_BUSY) {
+                $record->forceFill(['state' => 'refused', 'error' => ['phase' => 'queue', 'message' => $e->getMessage()], 'finished_at' => now()])->save();
+            }
         }
     }
 
@@ -219,32 +230,62 @@ class DaemonJobQueue
             'job' => $job,
         ];
 
-        $record = DaemonJob::query()->create([
-            'id' => (string) Str::uuid(),
-            'machine_id' => $machine->id,
-            'user_id' => $user->id,
-            'impersonation_session_id' => $session,
-            'kind' => $kind,
-            'command' => $command,
-            'service' => $service,
-            'state' => 'queued',
-            'phase' => $hold ? 'waiting' : null,
-            'log' => $hold ? ['Waiting for the deploy before it to finish.'] : [],
-            'mcp_call_id' => self::callId(),
-            'then' => $then,
-            'trigger' => $trigger,
-            'held' => $hold,
-        ]);
+        return self::admitted($machine, $service, $kind, function () use ($machine, $user, $kind, $job, $service, $then, $meta, $hold, $trigger, $audit, $secretEnv, $session, $command): DaemonJob {
+            $record = DaemonJob::query()->create([
+                'id' => (string) Str::uuid(),
+                'machine_id' => $machine->id,
+                'user_id' => $user->id,
+                'impersonation_session_id' => $session,
+                'kind' => $kind,
+                'command' => $command,
+                'service' => $service,
+                'state' => 'queued',
+                'phase' => $hold ? 'waiting' : null,
+                'log' => $hold ? ['Waiting for the deploy before it to finish.'] : [],
+                'mcp_call_id' => self::callId(),
+                'then' => $then,
+                'trigger' => $trigger,
+                'held' => $hold,
+            ]);
 
-        if (! $hold) {
-            $this->send($machine, $record, $command, $secretEnv);
-        }
-        // A scheduled command is recorded once, when it's saved, not every run.
-        if ($audit) {
-            $this->recordActivity($machine, $user, $kind, $job, $service, $meta);
-        }
+            if (! $hold) {
+                $this->send($machine, $record, $command, $secretEnv);
+            }
+            // A scheduled command is recorded once, when it's saved, not every run.
+            if ($audit) {
+                $this->recordActivity($machine, $user, $kind, $job, $service, $meta);
+            }
 
-        return $record;
+            return $record;
+        });
+    }
+
+    /**
+     * Starts a deploy or rollback of an app one at a time: whatever starts
+     * it (a deploy, a retry, a rollback, a held deploy let go, a deploy sent
+     * again by itself) holds the app's lock from deciding through sending,
+     * so none is decided on what another is about to change, and they reach
+     * the machine in the order they were decided. One that waits longer
+     * than ADMISSION_WAIT seconds is refused with ADMISSION_BUSY. Other
+     * jobs, and jobs for no app, go straight through.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $admit
+     * @return T
+     *
+     * @throws RuntimeException
+     */
+    public static function admitted(Machine $machine, ?string $service, string $kind, Closure $admit): mixed
+    {
+        if ($service === null || ! in_array($kind, DaemonJob::LONG_KINDS, true)) {
+            return $admit();
+        }
+        try {
+            return Cache::lock('deploys:'.$machine->id.':'.$service, 120)->block(self::$admissionWait, $admit);
+        } catch (LockTimeoutException) {
+            throw new RuntimeException(self::ADMISSION_BUSY);
+        }
     }
 
     public function followUp(DaemonJob $job): ?DaemonJob
@@ -434,23 +475,25 @@ class DaemonJobQueue
             $command['job'] = AppScaling::forJob($job->machine, $command['job']);
         }
 
-        $record = DaemonJob::query()->create([
-            'id' => (string) Str::uuid(),
-            'machine_id' => $job->machine_id,
-            'user_id' => $user->id,
-            'impersonation_session_id' => $session,
-            'kind' => $job->kind,
-            'command' => $command,
-            'service' => $job->service,
-            'state' => 'queued',
-            'log' => [],
-            'mcp_call_id' => self::callId(),
-        ]);
+        return self::admitted($job->machine, $job->service, $job->kind, function () use ($job, $user, $session, $command): DaemonJob {
+            $record = DaemonJob::query()->create([
+                'id' => (string) Str::uuid(),
+                'machine_id' => $job->machine_id,
+                'user_id' => $user->id,
+                'impersonation_session_id' => $session,
+                'kind' => $job->kind,
+                'command' => $command,
+                'service' => $job->service,
+                'state' => 'queued',
+                'log' => [],
+                'mcp_call_id' => self::callId(),
+            ]);
 
-        $this->send($job->machine, $record, $command, how: ['retry' => true]);
-        $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, ['retry' => true]);
+            $this->send($job->machine, $record, $command, how: ['retry' => true]);
+            $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, ['retry' => true]);
 
-        return $record;
+            return $record;
+        });
     }
 
     /**
