@@ -44,6 +44,7 @@ export type ServiceApp = {
     limits: AppLimits;
     secrets: {
         newer: string[];
+        gone: string[];
         account: string | null;
     } | null;
 };
