@@ -2,7 +2,9 @@
 
 OpenBao is in the app catalog (Infrastructure). Deploying it gives you one node with its data on disk, behind the machine's proxy. This page is the rest: getting from that fresh install to an account under Integrations that ServerOS can sign in to. It is step 1 of [#158](https://github.com/serveroshq/panel/issues/158) written down; [integrations.md](integrations.md#secrets-openbao) has how the account works.
 
-Give the app a domain when you deploy it. The proxy then serves it over HTTPS with its own certificate, which is the address you connect. Inside the machine OpenBao listens without TLS on `127.0.0.1` only.
+Give the app a domain when you deploy it. The proxy then serves it over HTTPS with its own certificate, which is the address you connect. ServerOS only connects OpenBao over HTTPS, and the certificate has to be from a public authority, like Let's Encrypt: the panel and the machines that fetch secrets both check it, and neither takes a private CA yet.
+
+Behind the proxy, OpenBao itself has no TLS. It listens on port 8200 on every interface inside its container, and the machine publishes that port on `127.0.0.1` only, so from other computers it's reachable only through the proxy. On the machine itself it isn't private: a process on the machine, or a container that can reach the app's container, can talk to it over plain HTTP.
 
 ## 1. Initialise and unseal
 
@@ -12,7 +14,7 @@ OpenBao starts sealed after every restart of the app or the machine. Unseal it a
 
 ## 2. A mount, a policy and an AppRole
 
-Run these once with the `bao` command, signed in with the root token (`bao login` asks for it): on any computer with `bao` installed and `BAO_ADDR` set to the address above, or inside the app's container after `export BAO_ADDR=http://127.0.0.1:8200`. Inside the container OpenBao has no TLS, and without `BAO_ADDR` the command tries `https://127.0.0.1:8200` and fails.
+Run these once with the `bao` command, signed in with the root token (`bao login` asks for it): on any computer with `bao` installed and `BAO_ADDR` set to the address above, or inside the app's container after `export BAO_ADDR=http://127.0.0.1:8200`. That plain HTTP address stays inside the container. OpenBao has no TLS there, and without `BAO_ADDR` the command tries `https://127.0.0.1:8200` and fails.
 
 ```sh
 # A key-value mount for your secrets, version 2 (it keeps versions).

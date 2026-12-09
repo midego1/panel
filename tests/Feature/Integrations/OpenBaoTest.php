@@ -4,7 +4,9 @@ use App\Models\Activity;
 use App\Models\Integration;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\Integrations\IntegrationFailed;
 use App\Support\Integrations\OpenBao\OpenBaoProvider;
+use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Monitors\HostResolver;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Carbon;
@@ -14,6 +16,8 @@ use Illuminate\Support\Sleep;
 use Illuminate\Testing\TestResponse;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\Support\FakeOpenBao;
+
+const OPENBAO_HTTPS_ONLY = 'ServerOS only signs in to OpenBao over https, so its token or secret ID never crosses the network in the clear. Serve OpenBao over https, like at a domain on its machine, and connect that https:// address.';
 
 beforeEach(function () {
     Sleep::fake();
@@ -170,11 +174,52 @@ test('a self-hosted panel can reach its own OpenBao on a private address when it
     $bao = FakeOpenBao::install();
     $workspace = Workspace::factory()->create();
 
-    openBaoConnect($workspace, ['url' => 'http://10.0.0.7:8200'])->assertSessionHasNoErrors();
+    openBaoConnect($workspace, ['url' => 'https://10.0.0.7:8200'])->assertSessionHasNoErrors();
 
-    expect(Integration::query()->sole()->credential('url'))->toBe('http://10.0.0.7:8200')
+    expect(Integration::query()->sole()->credential('url'))->toBe('https://10.0.0.7:8200')
         ->and($bao->calls[0]['host'])->toBe('10.0.0.7');
 });
+
+test('a self-hosted panel refuses an OpenBao address that isn’t https, before the token or secret ID is sent', function (string $url, array $credentials) {
+    config()->set('serveros.edition', 'self-hosted');
+    config()->set('monitors.allow_private', true);
+    FakeOpenBao::install();
+    $workspace = Workspace::factory()->create();
+
+    openBaoConnect($workspace, ['url' => $url, ...$credentials])->assertSessionHasErrors(['credentials.url' => OPENBAO_HTTPS_ONLY]);
+
+    expect(Integration::query()->count())->toBe(0);
+    Http::assertNothingSent();
+})->with([
+    'a public name' => ['http://bao.example.com:8200'],
+    'a private address' => ['http://10.0.0.7:8200'],
+    'loopback' => ['http://127.0.0.1:8200'],
+])->with([
+    'a token' => [[]],
+    'an AppRole' => [['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID]],
+]);
+
+test('an account saved with an http address fails Check again, and nothing sends its token or secret ID', function (array $credentials) {
+    config()->set('serveros.edition', 'self-hosted');
+    config()->set('monitors.allow_private', true);
+    FakeOpenBao::install();
+    $workspace = Workspace::factory()->create();
+    $credentials = ['url' => 'http://10.0.0.7:8200', 'secret' => FakeOpenBao::TOKEN, 'mount' => 'secret', 'namespace' => '', ...$credentials];
+    $integration = Integration::query()->create([
+        'workspace_id' => $workspace->id, 'provider' => 'openbao', 'label' => '10.0.0.7',
+        'fingerprint' => Integration::fingerprintOf('openbao', $credentials), 'credentials' => $credentials,
+        'meta' => ['address' => 'http://10.0.0.7:8200', 'mount' => 'secret', 'kv' => 2, 'namespace' => null], 'status' => Integration::CONNECTED,
+    ]);
+
+    $this->actingAs($workspace->owner)->post($workspace->url('/integrations/'.$integration->id.'/check'))->assertRedirect();
+    expect($integration->refresh()->status)->toBe(Integration::FAILING)
+        ->and($integration->last_error)->toBe(OPENBAO_HTTPS_ONLY)
+        ->and(fn () => SecretReferences::signIn($integration)[0]->mount('secret'))->toThrow(IntegrationFailed::class, OPENBAO_HTTPS_ONLY);
+    Http::assertNothingSent();
+})->with([
+    'a token' => [[]],
+    'an AppRole' => [['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID]],
+]);
 
 test('only people who manage settings connect OpenBao, and Check again marks an account that lost its mount as failing', function () {
     $bao = FakeOpenBao::install();

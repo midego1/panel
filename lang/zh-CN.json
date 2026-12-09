@@ -5288,6 +5288,7 @@
     "ServerOS makes the projects and deploys each ready service next to Dokploy, with its env but not its domains. Dokploy keeps serving, and nothing in Dokploy changes. Databases start empty: copy their data once they’ve moved.": "ServerOS 会创建项目，并在 Dokploy 旁边部署每个就绪的服务，带上其环境变量但不带域名。Dokploy 会继续提供服务，Dokploy 中的内容也不会改变。数据库初始为空：移动后再复制其数据。",
     "ServerOS makes the projects and deploys each ready service next to Dokploy, with its env but not its domains. Dokploy keeps serving, and nothing in Dokploy changes. Databases start empty: their data moves in a later step.": "ServerOS 会创建项目，并在 Dokploy 旁边部署每个就绪的服务，带上其环境变量但不带域名。Dokploy 会继续提供服务，Dokploy 中的内容也不会改变。数据库初始为空：其数据会在之后的步骤中移动。",
     "ServerOS needs a GitHub App of its own to deploy private repositories and to deploy when you push. You make it once for this install, and every workspace here can use it.": "ServerOS 需要专属的 GitHub App，才能部署私有仓库并在你推送代码时自动部署。只需为当前实例创建一次，这里的所有工作区都能使用。",
+    "ServerOS only signs in to OpenBao over https, so its token or secret ID never crosses the network in the clear. Serve OpenBao over https, like at a domain on its machine, and connect that https:// address.": "ServerOS 只通过 https 登录 OpenBao，这样它的令牌或 secret ID 永远不会以明文经过网络。请通过 https 提供 OpenBao，例如在其机器上的某个域名下，然后连接该 https:// 地址。",
     "ServerOS opens it; the agent never sees the token.": "由 ServerOS 创建；智能体永远不会看到令牌。",
     "ServerOS points :domain at :app on :machine at Cloudflare now.": "ServerOS 现已在 Cloudflare 中将 :domain 指向 :machine 上的 :app。",
     "ServerOS puts it on :name straight away.": "ServerOS 会立即将其添加到 :name。",
