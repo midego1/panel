@@ -7,22 +7,20 @@ use App\Models\Integration;
 use App\Models\Workspace;
 use App\Support\Audit\Audited;
 use App\Support\Integrations\IntegrationFailed;
+use App\Support\Integrations\OpenBao\OpenBaoClient;
 use App\Support\Integrations\OpenBao\OpenBaoProvider;
 use App\Support\Integrations\PinnedAddress;
 use App\Support\Integrations\WorkspaceIntegrations;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Moves an OpenBao account saved at an http:// address to https, in
- * place, so it keeps its allowed paths and the versions apps run with.
- * The secret ID or token is typed again rather than taken from the saved
- * one: the new address can be another host, and a saved secret is never
- * sent somewhere the person couldn't send it themselves. The new address
- * is checked like a connect (OpenBaoProvider::verify(), https only)
- * before anything is saved.
+ * Moves an OpenBao account saved at an http:// address to https in place,
+ * keeping its allowed paths. The secret is typed again, never taken from
+ * the saved one: the new address can be another host.
  */
 class OpenBaoAddressController extends Controller
 {
@@ -39,31 +37,55 @@ class OpenBaoAddressController extends Controller
             ['url' => mb_strtolower($fields['url']->label), 'secret' => mb_strtolower($fields['secret']->label)],
         );
 
-        $credentials = [...($integration->credentials ?? []), 'url' => trim($data['url']), 'secret' => trim($data['secret'])];
+        // Machines fetch secrets at the address itself (SecretReferences::forDeploy()): one with a path would only fail deploys. Said before anything is sent.
+        $address = OpenBaoClient::normalise($data['url']) ?? '';
+        if (preg_match('#^https://[A-Za-z0-9.\-\[\]:]+\z#', $address) !== 1) {
+            throw ValidationException::withMessages(['url' => str_starts_with($address, 'http://') ? __(OpenBaoClient::HTTPS_ONLY) : __('Use OpenBao’s own https address, with no path after the host, like https://bao.example.com:8200.')]);
+        }
+        // The mount, namespace and sign-in are the saved ones: only the address and the secret change.
+        $credentials = [...($integration->credentials ?? []), 'url' => $address, 'secret' => trim($data['secret'])];
         try {
             $account = $integration->provider()->verify($credentials);
         } catch (IntegrationFailed $e) {
             throw ValidationException::withMessages([$e->field === 'url' ? 'url' : 'secret' => $e->getMessage()]);
         }
+        $meta = $integration->meta ?? [];
+        // References and allowed paths are read the way the mount's version reads them, so it can't change under them.
+        if ((int) ($meta['kv'] ?? 2) !== $account->meta['kv']) {
+            throw ValidationException::withMessages(['url' => __(':mount there is key-value version :version, and this account’s settings are written for the other version. Connect it as a new account instead.', ['mount' => (string) $meta['mount'], 'version' => $account->meta['kv']])]);
+        }
         $credentials = [...$credentials, ...$account->credentials];
         $fingerprint = Integration::fingerprintOf('openbao', $credentials);
-        if ($workspace->integrations()->where('provider', 'openbao')->where('fingerprint', $fingerprint)->whereKeyNot($integration->id)->exists()) {
-            throw ValidationException::withMessages(['url' => __('That OpenBao is connected already as another account. Disconnect one of them.')]);
-        }
+        $from = (string) ($meta['address'] ?? $integration->credential('url'));
 
-        $from = PinnedAddress::host((string) ($integration->meta['address'] ?? $integration->credential('url')));
-        // Named after its old host when it was given no other name: then it takes the new one.
-        $renamed = $integration->label === $from && ! $workspace->integrations()->where('provider', 'openbao')->where('label', $account->label)->exists();
-        $integration->forceFill([
-            'label' => $renamed ? $account->label : $integration->label,
-            'credentials' => $credentials,
-            'fingerprint' => $fingerprint,
-            'meta' => [...($integration->meta ?? []), ...$account->meta],
-            'status' => Integration::CONNECTED,
-            'last_checked_at' => now(),
-            'last_error' => null,
-        ])->save();
-        Activity::record($workspace, 'integration.openbao_address', $integration->label, null, $request->user(), ['from' => $from, 'to' => $account->label]);
+        DB::transaction(function () use ($request, $workspace, $integration, $credentials, $fingerprint, $account, $from, $meta) {
+            // Checked again with the row locked: another move may have saved while this one was asking OpenBao.
+            $fresh = Integration::query()->lockForUpdate()->find($integration->id);
+            if ($fresh === null || $fresh->fingerprint !== $integration->fingerprint || ! OpenBaoProvider::plainHttp($fresh)) {
+                throw ValidationException::withMessages(['url' => __('That isn’t there any more. Reload the page and try again.')]);
+            }
+            if ($workspace->integrations()->where('provider', 'openbao')->where('fingerprint', $fingerprint)->whereKeyNot($fresh->id)->exists()) {
+                throw ValidationException::withMessages(['url' => __('That OpenBao is connected already as another account. Disconnect one of them.')]);
+            }
+            // The versions apps run with are kept only for the same cluster: another one numbers its versions its own way.
+            $settings = $fresh->settings ?? [];
+            if (! is_string($meta['cluster'] ?? null) || $meta['cluster'] !== $account->meta['cluster']) {
+                unset($settings['apps']);
+            }
+            // Named after its old host when it was given no other name: then it takes the new one.
+            $renamed = $fresh->label === PinnedAddress::host($from) && ! $workspace->integrations()->where('provider', 'openbao')->where('label', $account->label)->exists();
+            $fresh->forceFill([
+                'label' => $renamed ? $account->label : $fresh->label,
+                'credentials' => $credentials,
+                'fingerprint' => $fingerprint,
+                'meta' => [...$meta, ...$account->meta],
+                'settings' => $settings === [] ? null : $settings,
+                'status' => Integration::CONNECTED,
+                'last_checked_at' => now(),
+                'last_error' => null,
+            ])->save();
+            Activity::record($workspace, 'integration.openbao_address', $fresh->label, null, $request->user(), ['from' => $from, 'to' => $account->meta['address']]);
+        });
 
         return back();
     }

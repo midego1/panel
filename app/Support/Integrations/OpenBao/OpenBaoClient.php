@@ -36,6 +36,8 @@ final class OpenBaoClient extends ProviderClient
         private readonly ?ArrayObject $pinned = null,
     ) {}
 
+    public const string HTTPS_ONLY = 'ServerOS connects to OpenBao only over https, and this address uses http. Use the https:// address OpenBao answers at, like https://bao.example.com:8200.';
+
     /** How long a deploy waits for OpenBao, in seconds, once, before it's refused: see quick(). */
     public const int QUICK_TIMEOUT = 5;
 
@@ -369,7 +371,7 @@ final class OpenBaoClient extends ProviderClient
     protected function send(string $method, string $path, array $options): array
     {
         if (strtolower((string) parse_url($this->address, PHP_URL_SCHEME)) !== 'https') {
-            throw new IntegrationFailed($this->t('ServerOS connects to OpenBao only over https, and this address uses http. Use the https:// address OpenBao answers at, like https://bao.example.com:8200.'), IntegrationFailed::INSECURE, null, 'url');
+            throw new IntegrationFailed($this->t(self::HTTPS_ONLY), IntegrationFailed::INSECURE, null, 'url');
         }
         try {
             return parent::send($method, $path, $options);

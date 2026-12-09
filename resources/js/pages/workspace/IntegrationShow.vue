@@ -356,32 +356,10 @@ const fieldClass =
         >
             <div class="flex min-w-0 flex-1 flex-col gap-2.5 px-6 py-4">
                 <div
-                    v-if="plainHttp"
-                    class="flex items-start gap-2.5 rounded-[10px] border-[0.5px] border-[rgba(240,105,90,0.25)] bg-[rgba(240,105,90,0.07)] px-3.5 py-3 text-[13px]/5"
-                    role="alert"
-                >
-                    <FilledIcon
-                        name="info-fill"
-                        :size="15"
-                        class="mt-0.5 text-status-down"
-                    />
-                    <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span class="font-medium text-fg-primary">{{
-                            $t('This OpenBao address uses http')
-                        }}</span>
-                        <span class="text-fg-tertiary">{{
-                            $t(
-                                'ServerOS connects to OpenBao only over https, so it no longer signs in here or fetches secrets for deploys. Change the address to OpenBao’s https:// one: the account keeps its allowed paths.',
-                            )
-                        }}</span>
-                        <OpenBaoAddress :integration-id="integration.id" />
-                    </div>
-                </div>
-                <div
-                    v-else-if="failing || integration.lastError"
+                    v-if="plainHttp || failing || integration.lastError"
                     class="flex items-start gap-2.5 rounded-[10px] border-[0.5px] px-3.5 py-3 text-[13px]/5"
                     :class="
-                        failing
+                        failing || plainHttp
                             ? 'border-[rgba(240,105,90,0.25)] bg-[rgba(240,105,90,0.07)]'
                             : 'border-[rgba(240,148,60,0.25)] bg-[rgba(240,148,60,0.07)]'
                     "
@@ -392,21 +370,33 @@ const fieldClass =
                         :size="15"
                         class="mt-0.5"
                         :class="
-                            failing ? 'text-status-down' : 'text-status-pending'
+                            failing || plainHttp
+                                ? 'text-status-down'
+                                : 'text-status-pending'
                         "
                     />
                     <div class="flex min-w-0 flex-1 flex-col gap-0.5">
                         <span class="font-medium text-fg-primary">{{
-                            failing
-                                ? $t(':provider stopped taking this token', {
-                                      provider: integration.providerName,
-                                  })
-                                : $t('The last check didn’t work')
+                            plainHttp
+                                ? $t('This OpenBao address uses http')
+                                : failing
+                                  ? $t(':provider stopped taking this token', {
+                                        provider: integration.providerName,
+                                    })
+                                  : $t('The last check didn’t work')
                         }}</span>
                         <span class="text-fg-tertiary">{{
-                            integration.lastError
+                            plainHttp
+                                ? $t(
+                                      'ServerOS connects to OpenBao only over https, so it no longer signs in here or fetches secrets for deploys. Give OpenBao’s https:// address and paste the secret ID or token again: it’s only sent once the new address answers over https, and the account keeps its allowed paths.',
+                                  )
+                                : integration.lastError
                         }}</span>
-                        <span v-if="failing" class="text-fg-tertiary">{{
+                        <OpenBaoAddress
+                            v-if="plainHttp"
+                            :integration-id="integration.id"
+                        />
+                        <span v-else-if="failing" class="text-fg-tertiary">{{
                             $t(
                                 'Make a new token, then disconnect this account and connect it again with the new one.',
                             )

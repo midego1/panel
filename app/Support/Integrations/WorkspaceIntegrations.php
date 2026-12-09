@@ -201,7 +201,8 @@ final class WorkspaceIntegrations
 
         foreach (app(IntegrationProviders::class)->all() as $key => $provider) {
             $accounts = array_values($connected->get($key, collect())->map(function (Integration $integration) use ($provider): array {
-                $attention = $integration->status === Integration::FAILING ? self::t('Needs a new token') : $provider->attention($integration);
+                // What the provider says first: an address to change comes before a new token, which wouldn't help yet.
+                $attention = $provider->attention($integration) ?? ($integration->status === Integration::FAILING ? self::t('Needs a new token') : null);
 
                 return [
                     'id' => $integration->id,
