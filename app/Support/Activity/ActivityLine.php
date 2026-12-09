@@ -5,6 +5,8 @@ namespace App\Support\Activity;
 use App\Models\Activity;
 use App\Support\Audit\AuditContext;
 use App\Support\Deploys\AppNodes;
+use App\Support\Deploys\DeployHooks;
+use App\Support\Deploys\DeployOnPush;
 use App\Support\Monitors\MonitorAlerts;
 use Closure;
 use Illuminate\Support\Carbon;
@@ -28,15 +30,9 @@ final class ActivityLine
             : '';
 
         match ($a->action) {
-            'service.deploy' => $set(($meta['retry'] ?? false) ? 'deployed again' : (($meta['no_cache'] ?? false) ? 'rebuilt from scratch' : 'deployed'), match (true) {
-                isset($meta['upload']) => $t('from :file', ['file' => $meta['upload']]),
-                ($meta['trigger'] ?? null) === 'push' => $t('after a push to GitHub'),
-                ($meta['trigger'] ?? null) === 'hook' => $t('from its deploy hook'),
-                is_string($meta['trigger'] ?? null) && str_starts_with($meta['trigger'], 'hook:') => $t('from a :provider push to its deploy hook', ['provider' => match (substr($meta['trigger'], 5)) {
-                    'github' => 'GitHub', 'gitlab' => 'GitLab', 'gitea' => 'Gitea', 'bitbucket' => 'Bitbucket', default => substr($meta['trigger'], 5),
-                }]),
-                default => null,
-            }),
+            'service.deploy' => $set(($meta['retry'] ?? false) ? 'deployed again' : (($meta['no_cache'] ?? false) ? 'rebuilt from scratch' : 'deployed'), isset($meta['upload'])
+                ? $t('from :file', ['file' => $meta['upload']])
+                : self::pushCause($meta['trigger'] ?? null, $t)),
             'service.rollback' => $set('rolled back', trim((isset($meta['commit']) && $meta['commit'] !== '' ? $t('to :commit', ['commit' => $meta['commit']]) : '').(($meta['data'] ?? false) ? $t(', with its data') : '')) ?: null, 'warn'),
             'service.start' => $set('started'),
             'service.stop' => $set('stopped', null, 'warn'),
@@ -627,15 +623,33 @@ final class ActivityLine
             return null;
         }
 
-        return match (true) {
-            $trigger === 'push' => $t('after a push to GitHub'),
-            $trigger === 'hook' => $t('from its deploy hook'),
-            str_starts_with($trigger, 'hook:') => $t('from a :provider push to its deploy hook', ['provider' => match (substr($trigger, 5)) {
-                'github' => 'GitHub', 'gitlab' => 'GitLab', 'gitea' => 'Gitea', 'bitbucket' => 'Bitbucket', default => substr($trigger, 5),
-            }]),
+        return self::pushCause($trigger, $t) ?? match (true) {
             $trigger === AppNodes::TRIGGER => $t('as a copy kept in step with its app'),
             str_starts_with($trigger, 'import:') => $t('while moving it from another panel'),
             default => $t('after :trigger', ['trigger' => str_replace(['.', '_', '-', ':'], ' ', $trigger)]),
+        };
+    }
+
+    /**
+     * A deploy a push started, already translated, or null. A push to a
+     * GitHub or GitLab repository, or an image pushed to Docker Hub, is
+     * saved as one trigger, so it doesn't name where.
+     *
+     * @param  Closure(string, array<string, mixed>=): string  $t
+     */
+    private static function pushCause(mixed $trigger, Closure $t): ?string
+    {
+        if (! is_string($trigger)) {
+            return null;
+        }
+
+        return match (true) {
+            $trigger === DeployOnPush::TRIGGER => $t('after a push to its repository'),
+            $trigger === DeployHooks::GENERIC => $t('from its deploy hook'),
+            str_starts_with($trigger, DeployHooks::GENERIC.':') => $t('from a :provider push to its deploy hook', ['provider' => match ($provider = substr($trigger, strlen(DeployHooks::GENERIC) + 1)) {
+                'github' => 'GitHub', 'gitlab' => 'GitLab', 'gitea' => 'Gitea', 'bitbucket' => 'Bitbucket', default => $provider,
+            }]),
+            default => null,
         };
     }
 

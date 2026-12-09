@@ -229,7 +229,7 @@ test('a read says what started the deploy: a push held until the one before it f
         ])
         ->and($reads->map(fn (Activity $read) => ActivityLine::describe($read, true)['after'])->all())->toBe([
             'DB_PASSWORD from secret/shop (OpenBao at bao.example.com)',
-            'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), after a push to GitHub, once the deploy before it finished',
+            'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), after a push to its repository, once the deploy before it finished',
             'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), from a GitLab push to its deploy hook',
             'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), for a deploy sent again',
         ]);

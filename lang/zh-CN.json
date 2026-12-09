@@ -7012,7 +7012,7 @@
     "after :duration": ":duration 后",
     "after :step": "在 :step 之后",
     "after :trigger": "在 :trigger 之后",
-    "after a push to GitHub": "在推送到 GitHub 后",
+    "after a push to its repository": "在推送到其仓库后",
     "after logging out there": "在那里注销之后",
     "after signing in to it": "登录它之后",
     "after signing in with Google on :domain": "此前在 :domain 上使用 Google 登录",
