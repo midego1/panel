@@ -55,6 +55,7 @@ final class SecretRotation
         'rolled_back' => 'it was rolled back since',
         'not_allowed' => 'a secret it reads is outside the account’s allowed paths',
         'no_one' => 'no one in the workspace can deploy it',
+        'unreadable' => 'a secret it reads has no version that can be read',
     ];
 
     /**
@@ -343,6 +344,10 @@ final class SecretRotation
      */
     private static function redeploy(Integration $integration, Machine $machine, array $app): string
     {
+        // OpenBao would turn its read down, so the deploy would only fail: not until there's a version to read.
+        if (($app['gone'] ?? []) !== []) {
+            return 'unreadable';
+        }
         $job = $app['job'] === null ? null : DaemonJob::query()->where('machine_id', $machine->id)->find($app['job']);
         if ($job === null || ! $job->isRetryable()) {
             return 'not_retryable';
