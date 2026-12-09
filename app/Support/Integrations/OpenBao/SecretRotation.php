@@ -9,6 +9,7 @@ use App\Models\Machine;
 use App\Support\Integrations\IntegrationFailed;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -260,6 +261,37 @@ final class SecretRotation
         }
 
         return $out;
+    }
+
+    /**
+     * What the app's page says about its secrets: the ones newer in OpenBao
+     * than it was deployed with. Null for an app with no setting that points
+     * at OpenBao.
+     *
+     * @param  array<array-key, mixed>  $env  the live deploy's settings
+     * @return array{newer: list<string>, account: string|null}|null
+     */
+    public static function forApp(Machine $machine, string $service, array $env): ?array
+    {
+        try {
+            if (SecretReferences::in($env) === []) {
+                return null;
+            }
+        } catch (RuntimeException) {
+            return null;
+        }
+        $newer = [];
+        $account = null;
+        $accounts = Integration::query()->where('workspace_id', $machine->workspace_id)->where('provider', 'openbao')->orderBy('id')->get();
+        foreach ($accounts as $integration) {
+            $app = self::apps($integration)[$machine->id.':'.$service] ?? null;
+            if ($app !== null) {
+                $newer = array_keys($app['newer']);
+                $account = $integration->label;
+            }
+        }
+
+        return ['newer' => $newer, 'account' => $account];
     }
 
     /**
