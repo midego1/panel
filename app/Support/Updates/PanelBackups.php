@@ -3,6 +3,7 @@
 namespace App\Support\Updates;
 
 use App\Models\BackupDestination;
+use App\Models\Workspace;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -12,8 +13,9 @@ use Illuminate\Support\Str;
  * panel only keeps the choice: serveros-panel on the server reads it with
  * panel:backup-schedule and writes its cron from it.
  *
- * Each backup can also be encrypted to a recovery key before it leaves the
- * server. Only the public half of that key is kept here.
+ * Each backup can also go, encrypted, to one of the workspace's S3
+ * destinations (PanelOffsite), keeping its own number there. Only the
+ * public half of the recovery key is kept here.
  */
 final class PanelBackups
 {
@@ -92,6 +94,27 @@ final class PanelBackups
         ];
     }
 
+    public static function saveOffsite(?int $destinationId, int $keep): void
+    {
+        self::row();
+        $changed = DB::table('install_identity')->where('id', 1)->value('backup_destination_id') != $destinationId;
+        DB::table('install_identity')->where('id', 1)->update([
+            'backup_destination_id' => $destinationId,
+            'backup_offsite_keep' => $keep,
+        ] + ($changed ? [
+            'backup_offsite_since' => $destinationId === null ? null : now(),
+            'backup_offsite_at' => null,
+            'backup_offsite_failed_at' => null,
+            'backup_offsite_error' => null,
+        ] : []));
+    }
+
+    /** Whether the install's own backups go to this destination. */
+    public static function uses(BackupDestination $destination): bool
+    {
+        return (int) DB::table('install_identity')->where('id', 1)->value('backup_destination_id') === $destination->id;
+    }
+
     /**
      * A new key's public half, kept aside: backups keep using the current
      * key until someone proves they saved the new one (confirmKey).
@@ -115,16 +138,56 @@ final class PanelBackups
         ]) === 1;
     }
 
-    /** @return array{frequency: 'daily'|'weekly', time: string, weekday: int, keep: int, updater: bool, offsite: array{key: string|null, pendingKey: string|null}} */
-    public static function props(): array
+    /** A backup got there; $warning when something after it didn't work. */
+    public static function recordSent(?string $warning = null): void
+    {
+        DB::table('install_identity')->where('id', 1)->update([
+            'backup_offsite_at' => now(),
+            'backup_offsite_failed_at' => $warning === null ? null : now(),
+            'backup_offsite_error' => $warning === null ? null : mb_substr($warning, 0, 500),
+        ]);
+    }
+
+    /** A backup didn't get there. The last one that did is kept. */
+    public static function recordFailure(string $error): void
+    {
+        DB::table('install_identity')->where('id', 1)->update([
+            'backup_offsite_failed_at' => now(),
+            'backup_offsite_error' => mb_substr($error, 0, 500),
+        ]);
+    }
+
+    /** The install's id, so two installs sending to one bucket never remove each other's backups. */
+    public static function installId(): string
+    {
+        self::row();
+
+        return (string) DB::table('install_identity')->where('id', 1)->value('install_id');
+    }
+
+    /**
+     * @return array{frequency: 'daily'|'weekly', time: string, weekday: int, keep: int, updater: bool, offsite: array{destinationId: int|null, destinationName: string|null, missing: bool, keep: int, key: string|null, pendingKey: string|null, sentAt: string|null, failedAt: string|null, error: string|null, destinations: list<array{id: int, name: string, where: string}>}}
+     */
+    public static function props(Workspace $workspace): array
     {
         $offsite = self::offsite();
+        $destinations = array_values($workspace->backupDestinations()->where('type', 's3')->orderBy('name')->get()
+            ->map(fn (BackupDestination $d): array => ['id' => $d->id, 'name' => $d->name, 'where' => $d->describe()])
+            ->all());
 
         return self::settings() + [
             'updater' => PanelUpdates::updaterSeen(),
             'offsite' => [
+                'destinationId' => $offsite['destination']?->id,
+                'destinationName' => $offsite['destination']?->name,
+                'missing' => $offsite['missing'],
+                'keep' => $offsite['keep'],
                 'key' => $offsite['public_key'] === null ? null : PanelBackupCipher::fingerprint($offsite['public_key']),
                 'pendingKey' => $offsite['pending_key'] === null ? null : PanelBackupCipher::fingerprint($offsite['pending_key']),
+                'sentAt' => $offsite['sent_at']?->toIso8601String(),
+                'failedAt' => $offsite['failed_at']?->toIso8601String(),
+                'error' => $offsite['error'],
+                'destinations' => $destinations,
             ],
         ];
     }
