@@ -318,6 +318,32 @@ test('a deploy that reports finished before the gateway has answered still keeps
         ->and($account->refresh()->setting('apps'))->toBe([$machine->id.':shop' => ['machine' => $machine->id, 'service' => 'shop', 'job' => $job->id, 'versions' => ['secret/shop' => 3], 'newer' => []]]);
 });
 
+test('a deploy the machine reported on is kept, with its read and versions, when the gateway’s answer is lost', function () {
+    $bao = FakeOpenBao::install();
+    $bao->secrets = ['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']];
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    // The machine took the job and said it's done, then the gateway's answer to the dispatch never arrives.
+    Http::fake(['127.0.0.1:8090/*' => function (HttpRequest $request) use ($machine) {
+        if (! str_ends_with($request->url(), '/commands')) {
+            return Http::response(['ok' => true]);
+        }
+        test()->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [['v' => 1, 'kind' => 'job_update', 'payload' => [
+            'job_id' => $request->data()['id'], 'state' => 'succeeded',
+        ]]]], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+
+        return Http::failedConnection('cURL error 28: Operation timed out after 5001 milliseconds');
+    }]);
+
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+
+    expect($job->refresh()->state)->toBe('succeeded')
+        ->and(Activity::query()->where('action', 'secret.read')->sole()->meta['job'])->toBe($job->id)
+        ->and($account->refresh()->setting('apps')[$machine->id.':shop']['versions'])->toBe(['secret/shop' => 3]);
+});
+
 test('a deploy whose versions can’t be kept is still reported as finished, and the rest of the report runs', function () {
     secretsBao()->versions = ['secret/metadata/shop' => 3];
     Exceptions::fake();
@@ -418,23 +444,26 @@ test('a deploy no account knows the app from locks no account', function () {
     $transactions = 0;
     SecretRotation::deployed($live);
     expect($transactions)->toBe(1)->and($account->refresh()->setting('apps'))->toHaveKey($machine->id.':shop');
+    $again = secretsDeploy($machine, ['APP_ENV' => 'production']);
+    $again->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
     $transactions = 0;
-    SecretRotation::deployed($plain);
+    SecretRotation::deployed($again);
     expect($transactions)->toBe(1)->and($account->refresh()->setting('apps'))->toBe([]);
 });
 
-test('an older deploy that reports while a newer one is deciding which accounts to lock ends as if it had reported first', function () {
+test('an older deploy that reports after a newer one, even while that one is deciding, never changes what the newer one kept', function (array $env, ?array $kept) {
     $bao = secretsBao();
-    $bao->versions = ['secret/metadata/shop' => 3];
+    $bao->secrets['secret/data/web'] = ['DB_PASSWORD' => 'fake-web-password'];
+    $bao->versions = ['secret/metadata/shop' => 3, 'secret/metadata/web' => 5];
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     $account = secretsAccount($workspace);
     $machine = secretsMachine($workspace);
     $older = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
     $older->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
-    $newer = secretsDeploy($machine, ['DB_PASSWORD' => 'a-plain-value']);
-    $newer->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    $newer = secretsDeploy($machine, $env);
+    $newer->forceFill(['state' => 'succeeded', 'finished_at' => now()->addSecond()])->save();
 
-    // The older deploy's report lands right after the newer one read the accounts, before it skipped this one.
+    // The older deploy's report lands right after the newer one read the accounts, and again once it's done.
     $pending = $older;
     Integration::retrieved(function () use (&$pending) {
         if ($pending !== null) {
@@ -444,16 +473,30 @@ test('an older deploy that reports while a newer one is deciding which accounts 
         }
     });
     SecretRotation::deployed($newer);
-    $pending = null;
+    Integration::flushEventListeners();
+    SecretRotation::deployed($older);
 
-    // The same as the newer deploy being handled first: the account keeps the older deploy's versions.
-    expect($account->refresh()->setting('apps')[$machine->id.':shop']['job'])->toBe($older->id);
+    expect($account->refresh()->setting('apps')[$machine->id.':shop']['versions'] ?? null)->toBe($kept);
+})->with([
+    'a newer deploy without secrets' => [['DB_PASSWORD' => 'a-plain-value'], null],
+    'a newer deploy with another secret' => [['DB_PASSWORD' => 'bao://secret/web#DB_PASSWORD'], ['secret/web' => 5]],
+]);
 
-    // The app's next deploy clears it.
-    $next = secretsDeploy($machine, ['DB_PASSWORD' => 'a-plain-value']);
-    $next->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
-    SecretRotation::deployed($next);
-    expect($account->refresh()->setting('apps'))->toBe([]);
+test('the same deploy reported twice keeps what was noted since the first time', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+    $noted = [...$account->refresh()->setting('apps'), $machine->id.':shop' => [...$account->setting('apps')[$machine->id.':shop'], 'newer' => ['secret/shop' => 4]]];
+    $account->forceFill(['settings' => [...$account->settings, 'apps' => $noted]])->save();
+
+    SecretRotation::deployed($job);
+
+    expect($account->refresh()->setting('apps'))->toBe($noted);
 });
 
 test('a deploy that is refused leaves no read in the activity log', function () {
@@ -580,6 +623,22 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
         fn (Workspace $w) => secretsAccount($w),
         ['API_KEY' => 'bao://secret/missing#key'],
         'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). It has no secret at secret/data/missing, which API_KEY points at.',
+    ],
+    'a newest version that was deleted' => [
+        function (Workspace $w, FakeOpenBao $bao) {
+            secretsAccount($w);
+            [$bao->versions, $bao->deleted] = [['secret/metadata/shop' => 3], ['secret/metadata/shop' => '2026-12-01T10:00:00Z']];
+        },
+        ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
+        'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). The newest version of secret/data/shop (version 3) was deleted or destroyed, so DB_PASSWORD can’t be read. Undelete it or write a new version, then deploy again.',
+    ],
+    'a newest version that was destroyed' => [
+        function (Workspace $w, FakeOpenBao $bao) {
+            secretsAccount($w);
+            [$bao->versions, $bao->destroyed] = [['secret/metadata/shop' => 3], ['secret/metadata/shop']];
+        },
+        ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
+        'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). The newest version of secret/data/shop (version 3) was deleted or destroyed, so DB_PASSWORD can’t be read. Undelete it or write a new version, then deploy again.',
     ],
     'a secret the sign-in can’t read' => [
         function (Workspace $w, FakeOpenBao $bao) {

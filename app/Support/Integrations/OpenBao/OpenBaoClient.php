@@ -219,26 +219,45 @@ final class OpenBaoClient extends ProviderClient
     }
 
     /**
-     * The newest version of a secret on a version 2 mount, from its
-     * metadata, which holds no values. Null when the sign-in can't read the
-     * metadata or there is none, so the version just isn't known.
+     * A secret's metadata on a version 2 mount, which holds no values: its
+     * newest version, when the secret was made (created_time, new when it's
+     * deleted and made again, though its versions start at 1 again), and
+     * whether that version can be read (not deleted or destroyed). Version
+     * 0 when there is no such secret. Null when the sign-in can't read the
+     * metadata, so none of it is known.
      *
      * @param  string  $path  the metadata's API path, like secret/metadata/shop
+     * @return array{version: int, created: string|null, readable: bool}|null
      *
      * @throws IntegrationFailed when OpenBao can't be asked at all
      */
-    public function version(string $path): ?int
+    public function metadata(string $path): ?array
     {
         try {
-            $version = $this->get($path)['data']['current_version'] ?? null;
+            $data = $this->get($path)['data'] ?? null;
         } catch (IntegrationFailed $e) {
             if (in_array($e->status, [403, 404], true) && $e->field === null) {
-                return null;
+                return $e->status === 404 ? ['version' => 0, 'created' => null, 'readable' => false] : null;
             }
             throw $e;
         }
+        $version = is_array($data) ? ($data['current_version'] ?? null) : null;
+        if (! is_int($version)) {
+            return null;
+        }
+        $created = is_string($data['created_time'] ?? null) && $data['created_time'] !== '' ? $data['created_time'] : null;
+        // Metadata with no version written yet: there's nothing to read.
+        if ($version < 1) {
+            return ['version' => 0, 'created' => $created, 'readable' => false];
+        }
+        $newest = is_array($data['versions'][(string) $version] ?? null) ? $data['versions'][(string) $version] : [];
+        $deleted = is_string($newest['deletion_time'] ?? null) && $newest['deletion_time'] !== '' && CarbonImmutable::parse($newest['deletion_time'])->isPast();
 
-        return is_int($version) && $version > 0 ? $version : null;
+        return [
+            'version' => $version,
+            'created' => $created,
+            'readable' => ! $deleted && ($newest['destroyed'] ?? false) !== true,
+        ];
     }
 
     protected function baseUrl(): string

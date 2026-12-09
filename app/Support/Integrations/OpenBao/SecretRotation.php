@@ -65,7 +65,12 @@ final class SecretRotation
             if (($entry === null || $id !== $from) && ! array_key_exists($key, self::apps($account))) {
                 continue;
             }
-            self::change($id, function (array $apps) use ($id, $from, $entry, $key): array {
+            self::change($id, function (array $apps) use ($id, $from, $entry, $key, $job): array {
+                // Under the lock: a deploy or rollback of the app that finished after this one owns the entry, and this
+                // deploy's own entry, written already, may hold changes a check saw since.
+                if (self::superseded($job) || ($apps[$key]['job'] ?? null) === $job->id) {
+                    return $apps;
+                }
                 if ($entry !== null && $id === $from) {
                     $apps[$key] = $entry;
                 } else {
@@ -75,6 +80,13 @@ final class SecretRotation
                 return $apps;
             });
         }
+    }
+
+    /** Whether a deploy or rollback of the same app finished after $job, so what's live isn't $job any more. */
+    private static function superseded(DaemonJob $job): bool
+    {
+        return DaemonJob::query()->where('machine_id', $job->machine_id)->where('service', $job->service)->whereIn('kind', ['deploy', 'rollback'])
+            ->where('state', 'succeeded')->whereKeyNot($job->id)->where('finished_at', '>', $job->fromDateTime($job->finished_at ?? now()))->exists();
     }
 
     /**

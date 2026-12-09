@@ -241,7 +241,12 @@ final class SecretReferences
                 foreach ($bySecret as $path => $settings) {
                     // The version first, then the read pinned to it (?version=N), so the version noted is the one
                     // the machine gets. The query isn't part of the path OpenBao gives as creation_path.
-                    $version = $kv === 2 ? self::versionOf($client, $mount, $path) : null;
+                    $metadata = $kv === 2 ? self::metadataOf($client, $mount, $path) : null;
+                    $version = ($metadata['version'] ?? 0) > 0 ? $metadata['version'] : null;
+                    // A deleted or destroyed version still gives a token, and the machine would only get a 404 unwrapping it.
+                    if ($version !== null && ! $metadata['readable']) {
+                        throw new IntegrationFailed(self::say('The newest version of :path (version :version) was deleted or destroyed, so :names can’t be read. Undelete it or write a new version, then deploy again.', ['path' => $path, 'version' => (string) $version, 'names' => implode(', ', array_keys($settings))]), IntegrationFailed::NOT_FOUND, 404);
+                    }
                     if ($kv === 2) {
                         $versions[self::secretPath($mount, $kv, $path)] = $version;
                     }
@@ -471,6 +476,7 @@ final class SecretReferences
             throw match (true) {
                 $e->field !== null => $e,
                 $e->status === 403 => new IntegrationFailed(self::say('Its sign-in can’t read the secret for :names. Give its policy read on :path.', ['names' => implode(', ', $settings), 'path' => $path]), IntegrationFailed::PERMISSION, 403),
+                $e->status === 404 && $version !== null => new IntegrationFailed(self::say('It has no version :version of :path, which :names points at. Deploy again to read its newest version.', ['version' => (string) $version, 'names' => implode(', ', $settings), 'path' => $path]), IntegrationFailed::NOT_FOUND, 404),
                 $e->status === 404 => new IntegrationFailed(self::say('It has no secret at :path, which :names points at.', ['names' => implode(', ', $settings), 'path' => $path]), IntegrationFailed::NOT_FOUND, 404),
                 default => $e,
             };
@@ -581,16 +587,17 @@ final class SecretReferences
     }
 
     /**
-     * A secret's newest version on a version 2 mount, or null when it can't
-     * be told (the sign-in can't read metadata, or OpenBao didn't answer):
-     * knowing it is never worth failing a deploy for.
+     * A secret's metadata on a version 2 mount (OpenBaoClient::metadata()),
+     * or null when it can't be told (the sign-in can't read metadata, or
+     * OpenBao didn't answer): knowing it is never worth failing a deploy for.
      *
      * @param  string  $path  the secret as people write it or its API path
+     * @return array{version: int, created: string|null, readable: bool}|null
      */
-    public static function versionOf(OpenBaoClient $client, string $mount, string $path): ?int
+    public static function metadataOf(OpenBaoClient $client, string $mount, string $path): ?array
     {
         try {
-            return $client->version($mount.'/metadata/'.substr(self::apiPath($mount, 2, $path), strlen($mount) + 6));
+            return $client->metadata($mount.'/metadata/'.substr(self::apiPath($mount, 2, $path), strlen($mount) + 6));
         } catch (IntegrationFailed) {
             return null;
         }
