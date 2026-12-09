@@ -456,7 +456,8 @@ class DaemonJobQueue
         }
     }
 
-    public function retry(DaemonJob $job, User $user, ?string $trigger = null): DaemonJob
+    /** @param  (Closure(): ?string)|null  $stillWanted  asked with the app's lock held: a reason (thrown) leaves the retry out */
+    public function retry(DaemonJob $job, User $user, ?string $trigger = null, ?Closure $stillWanted = null): DaemonJob
     {
         $command = $job->command ?? throw new RuntimeException('This deploy can’t be retried.');
         if (($reason = self::needsPlan($job->machine, $job->kind, (array) ($command['job'] ?? []))) !== null
@@ -475,7 +476,10 @@ class DaemonJobQueue
             $command['job'] = AppScaling::forJob($job->machine, $command['job']);
         }
 
-        return self::admitted($job->machine, $job->service, $job->kind, function () use ($job, $user, $session, $command, $trigger): DaemonJob {
+        return self::admitted($job->machine, $job->service, $job->kind, function () use ($job, $user, $session, $command, $trigger, $stillWanted): DaemonJob {
+            if ($stillWanted !== null && ($reason = $stillWanted()) !== null) {
+                throw new RuntimeException($reason);
+            }
             $record = DaemonJob::query()->create([
                 'id' => (string) Str::uuid(),
                 'machine_id' => $job->machine_id,

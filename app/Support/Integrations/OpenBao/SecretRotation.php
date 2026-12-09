@@ -347,13 +347,17 @@ final class SecretRotation
         if ($job === null || ! $job->isRetryable()) {
             return 'not_retryable';
         }
-        if (AppDeploys::busy($machine, $app['service']) !== null) {
-            return 'deploying';
-        }
-        // Only what's live now: sending an older deploy again would undo a newer one or a rollback.
-        $live = AppNodes::liveJob($machine, $app['service']);
-        if ($live?->id !== $job->id) {
-            return $live?->kind === 'rollback' ? 'rolled_back' : 'newer_live';
+        // Not next to another deploy, and only what's live now: sending an older deploy again would undo a newer one or a rollback.
+        $blocked = function () use ($machine, $app, $job): ?string {
+            if (AppDeploys::busy($machine, $app['service']) !== null) {
+                return 'deploying';
+            }
+            $live = AppNodes::liveJob($machine, $app['service']);
+
+            return $live?->id === $job->id ? null : ($live?->kind === 'rollback' ? 'rolled_back' : 'newer_live');
+        };
+        if (($reason = $blocked()) !== null) {
+            return $reason;
         }
         // Narrowed since that deploy: it would only be refused as it's sent, at every new version.
         foreach (array_keys($app['versions']) as $path) {
@@ -371,9 +375,11 @@ final class SecretRotation
             return 'no_one';
         }
         try {
-            $queue->retry($job, $user, self::TRIGGER);
+            // Asked again with the app's lock held (DaemonJobQueue::admitted()), so a deploy or rollback started
+            // since is seen, and none starts until this one is on its way.
+            $queue->retry($job, $user, self::TRIGGER, $blocked);
         } catch (RuntimeException $e) {
-            return $e->getMessage();
+            return $e->getMessage() === DaemonJobQueue::ADMISSION_BUSY ? 'deploying' : $e->getMessage();
         }
 
         return 'started';

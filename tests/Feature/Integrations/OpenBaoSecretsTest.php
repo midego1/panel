@@ -36,6 +36,8 @@ use Tests\Support\FakeOpenBao;
 /** When the fake OpenBao's tokens run out: its creation_time, 2026-12-06T09:00:00.123456789Z, plus the 180 seconds asked for. */
 const SECRETS_EXPIRE = 1796547780;
 
+afterEach(fn () => DaemonJobQueue::$admissionWait = 30);
+
 beforeEach(function () {
     Sleep::fake();
     config()->set('daemon.commands_enabled', true);
@@ -1472,6 +1474,56 @@ test('a failed deploy again isn’t retried every check, but the next new versio
     expect($said)->toHaveCount(2)
         ->and($said->pluck('meta')->pluck('redeploy')->unique()->all())->toBe(['This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.'])
         ->and(secretsSent())->toHaveCount(1);
+});
+
+/** @return array{0: FakeOpenBao, 1: Machine} an app deploying again by itself, on a gateway that runs $during as the next job is sent */
+function admittedApp(?Closure &$during, array &$sent): array
+{
+    DaemonJobQueue::$admissionWait = 0;
+    $bao = FakeOpenBao::install();
+    [$bao->secrets, $bao->versions] = [['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']], ['secret/metadata/shop' => 3]];
+    Http::fake(['127.0.0.1:8090/*' => function (HttpRequest $request) use (&$during, &$sent) {
+        if (str_ends_with($request->url(), '/commands')) {
+            $sent[] = $request->data()['command']['job']['commit'];
+            if ($during !== null) {
+                [$run, $during] = [$during, null];
+                $run();
+            }
+        }
+
+        return Http::response(['queued' => true], 202);
+    }]);
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $live = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $live->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($live);
+    $machine->forceFill(['app_settings' => ['shop' => ['redeploy_on_secret_change' => true]]])->save();
+
+    return [$bao, $machine];
+}
+
+test('a deploy started after the checks but before a changed secret’s deploy again is queued wins, and the deploy again is left out', function () {
+    $during = null;
+    $sent = [];
+    [$bao, $machine] = admittedApp($during, $sent);
+    // Someone deploys right after the check decided, before the deploy again takes the app's lock.
+    $started = false;
+    User::retrieved(function () use (&$started, $machine) {
+        if (! $started) {
+            $started = true;
+            secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'], ['commit' => str_repeat('b', 40)]);
+        }
+    });
+
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    expect($started)->toBeTrue()
+        ->and($sent)->toBe([str_repeat('a', 40), str_repeat('b', 40)])
+        ->and(DaemonJob::query()->where('trigger', SecretRotation::TRIGGER)->exists())->toBeFalse()
+        ->and(Activity::query()->where('action', 'secret.changed')->sole()->meta['redeploy'])->toBe('deploying');
 });
 
 test('a changed secret isn’t deployed again while the app is deploying, after a newer deploy or a rollback, and the log says why', function (string $kind, string $state, array $job, string $reason, string $why) {
