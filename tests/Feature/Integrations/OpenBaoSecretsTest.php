@@ -1488,15 +1488,21 @@ test('the app’s page says which secret changed', function () {
     $bao->destroyed = [];
     $this->artisan('secrets:check')->assertSuccessful();
 
-    // Rolled back to a release the versions kept aren't about: nothing to say about it.
-    DaemonJob::query()->create([
+    // Rolled back, even to the same release: what's kept is about the deploy, not the rollback, so nothing to say about it.
+    $rollback = fn (int $at) => DaemonJob::query()->create([
         'id' => (string) Str::uuid(), 'machine_id' => $machine->id, 'user_id' => $workspace->owner_id, 'service' => 'shop', 'log' => [],
-        'kind' => 'rollback', 'state' => 'succeeded', 'command' => ['job' => ['type' => 'rollback', 'service' => 'shop']], 'finished_at' => now()->addSecond(),
+        'kind' => 'rollback', 'state' => 'succeeded', 'command' => ['job' => ['type' => 'rollback', 'service' => 'shop', 'release' => str_repeat('a', 40)]],
+        'created_at' => now()->addSeconds($at), 'finished_at' => now()->addSeconds($at),
     ]);
+    $rollback(1);
     $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets.newer', []));
 
     // An app without a bao:// setting has nothing to say.
-    $plain = secretsDeploy($machine, ['APP_ENV' => 'production']);
-    $plain->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    $plain = secretsDeploy($machine, ['APP_ENV' => 'production'], ['commit' => str_repeat('b', 40)]);
+    $plain->forceFill(['state' => 'succeeded', 'finished_at' => now()->addSeconds(2)])->save();
     $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets', null));
+
+    // Rolled back to the release that reads OpenBao: the card is back, from the live release's settings.
+    $rollback(3);
+    $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets.account', 'bao.example.com'));
 });
