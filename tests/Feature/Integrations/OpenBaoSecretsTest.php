@@ -173,6 +173,39 @@ test('every hand-off is in the activity log by app, machine and secret, and on t
         ->and($provider->usage($account)[1])->toStartWith('Last: shop on web-1, ');
 });
 
+test('a read says what started the deploy: a push held until the one before it finished, a deploy hook, or a retry', function () {
+    secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $queue = app(DaemonJobQueue::class);
+    $env = ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'];
+
+    // A push deploy runs as whoever turned deploying on push on, so the person alone doesn't say why.
+    $pushed = secretsDeploy($machine, $env, ['commit' => str_repeat('b', 40)]);
+    $held = $queue->deploy($machine, $workspace->owner, [...$pushed->command['job'], 'commit' => str_repeat('c', 40)], hold: true, trigger: 'push');
+    expect(Activity::query()->where('action', 'secret.read')->count())->toBe(1);
+    $queue->release($held->refresh());
+    $queue->deploy($machine, $workspace->owner, $pushed->command['job'], trigger: 'hook:gitlab');
+    $queue->retry($held->refresh(), $workspace->owner);
+
+    $reads = Activity::query()->where('action', 'secret.read')->orderBy('id')->get();
+    expect($reads)->toHaveCount(4)
+        ->and($reads->every(fn (Activity $read) => $read->user_id === $workspace->owner->id))->toBeTrue()
+        ->and($reads->map(fn (Activity $read) => array_intersect_key($read->meta, array_flip(['trigger', 'held', 'retry'])))->all())->toBe([
+            [],
+            ['held' => true, 'trigger' => 'push'],
+            ['trigger' => 'hook:gitlab'],
+            ['retry' => true],
+        ])
+        ->and($reads->map(fn (Activity $read) => ActivityLine::describe($read, true)['after'])->all())->toBe([
+            'DB_PASSWORD from secret/shop (OpenBao at bao.example.com)',
+            'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), after a push to GitHub, once the deploy before it finished',
+            'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), from a GitLab push to its deploy hook',
+            'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), for a deploy sent again',
+        ]);
+});
+
 test('a deploy that is refused leaves no read in the activity log', function () {
     secretsBao();
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
