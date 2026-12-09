@@ -131,6 +131,7 @@ final class SecretRotation
         $mount = (string) ($integration->meta['mount'] ?? '');
         // Which deploy each app ran when OpenBao was asked: one deployed again meanwhile is compared next time.
         $sampled = array_map(fn (array $app) => $app['job'], $apps);
+        $asked = microtime(true);
         $now = [];
         // An account still saved at an http:// address can't be signed in to until it's moved to https: nothing is
         // asked, so its secrets stay as they were and are said below as unchecked, instead of the check failing every time.
@@ -156,6 +157,9 @@ final class SecretRotation
         $unreadable = [];
         $unknown = [];
         $waiting = 0;
+        // Applied only if no check that started later has been applied already (a manual secrets:check next to the
+        // scheduled one). That orders checks by their start, not by when each secret was read: one that started later but
+        // read a secret earlier can still put back an older state for it until the next check. It only drives notices.
         self::change($integration->id, function (array $apps) use ($integration, $now, $sampled, &$changed, &$unreadable, &$unknown, &$waiting): array {
             foreach ($apps as $key => $app) {
                 $machine = Machine::query()->where('workspace_id', $integration->workspace_id)->find($app['machine']);
@@ -223,7 +227,7 @@ final class SecretRotation
             }
 
             return $apps;
-        });
+        }, $asked);
 
         // `newer` is kept already, so a change one app can't say is reported, never left to stop the others'.
         foreach ($changed as [$machine, $app, $grown]) {
@@ -270,15 +274,25 @@ final class SecretRotation
      * Changes an account's `apps` with its row locked, from what's kept at
      * that moment, so two writers never undo each other.
      *
+     * With $asked, when a check started asking OpenBao, it changes nothing
+     * if a check that started later was applied already (kept as `checked`,
+     * by the clock of the machine that ran it). That's start order, not the
+     * order each secret was read in.
+     *
      * @param  callable(array<string, App>): array<string, App>  $change
      */
-    private static function change(int $id, callable $change): void
+    private static function change(int $id, callable $change, ?float $asked = null): void
     {
-        Integration::changeSettings($id, function (Integration $integration) use ($change): array {
+        Integration::changeSettings($id, function (Integration $integration) use ($change, $asked): array {
+            $settings = $integration->settings ?? [];
+            $checked = $settings['checked'] ?? null;
+            if ($asked !== null && is_numeric($checked) && (float) $checked > $asked) {
+                return $settings;
+            }
             $apps = self::apps($integration);
             $changed = $change($apps);
 
-            return $changed === $apps ? ($integration->settings ?? []) : [...($integration->settings ?? []), 'apps' => $changed];
+            return [...$settings, ...($changed === $apps ? [] : ['apps' => $changed]), ...($asked === null ? [] : ['checked' => $asked])];
         });
     }
 
