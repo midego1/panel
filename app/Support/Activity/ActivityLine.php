@@ -426,6 +426,7 @@ final class ActivityLine
                 ($meta['retry'] ?? false) ? $t('for a deploy sent again') : null,
                 self::deployCause($meta['trigger'] ?? null, $t),
                 ($meta['held'] ?? false) ? $t('once the deploy before it finished') : null,
+                ($meta['unconfirmed'] ?? false) ? $t('though the gateway didn’t confirm it took the job') : null,
             ]))),
             'integration.connect' => $set('connected', isset($meta['provider']) ? $t('(:provider)', ['provider' => (string) $meta['provider']]) : null, 'good'),
             'integration.reconnect' => $set('connected', isset($meta['provider']) ? $t('again (:provider)', ['provider' => (string) $meta['provider']]) : 'again', 'good'),

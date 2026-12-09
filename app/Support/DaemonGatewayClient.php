@@ -3,15 +3,13 @@
 namespace App\Support;
 
 use App\Models\Machine;
+use GuzzleHttp\Exception\ConnectException as GuzzleConnectException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
 class DaemonGatewayClient
 {
-    /** The code of the exception dispatch() throws when the job was sent but the gateway's answer never came: the machine may have it. */
-    public const int UNCONFIRMED = 1;
-
     /** @param  array<string, mixed>  $control */
     public function control(Machine $machine, array $control): void
     {
@@ -57,11 +55,13 @@ class DaemonGatewayClient
             try {
                 $response = $client->post($url.'/commands', ['id' => $id, 'command' => $command]);
             } catch (ConnectionException $e) {
-                // Connected and sent, then no answer in time: unlike a refused or failed connection, the job may be on the machine.
-                if (str_contains($e->getMessage(), 'Operation timed out')) {
-                    throw new RuntimeException('The gateway didn’t answer in time, so it isn’t known yet whether the machine got the job.', self::UNCONFIRMED, $e);
+                // Only a failure before the request could go out (name lookup, connecting, TLS handshake, or a timeout
+                // while connecting) proves the gateway never got it. After that, a timeout, reset or empty reply may
+                // come after the gateway took the job, so it's unconfirmed, not refused.
+                if ($e->getPrevious() instanceof GuzzleConnectException) {
+                    throw $e;
                 }
-                throw $e;
+                throw new DispatchUnconfirmed('The gateway didn’t answer, so it isn’t known yet whether the machine got the job.', previous: $e);
             }
             if ($response->status() !== 202) {
                 throw new RuntimeException($response->status() === 404 ? 'The daemon disconnected before the job could be queued.' : 'The gateway could not queue the deploy job.');
