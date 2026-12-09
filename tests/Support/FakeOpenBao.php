@@ -116,6 +116,7 @@ final class FakeOpenBao
             'method' => $method,
             'host' => (string) ($url['host'] ?? ''),
             'path' => $path,
+            'query' => (string) ($url['query'] ?? ''),
             'token' => $token,
             'namespace' => $request->header('X-Vault-Namespace')[0] ?? null,
             'wrap' => $request->header('X-Vault-Wrap-TTL')[0] ?? null,
