@@ -43,7 +43,9 @@ class DaemonGatewayClient
         }
 
         try {
-            $client = Http::timeout(5)->acceptJson()->withHeaders(['X-Gateway-Secret' => $secret]);
+            // Straight to the gateway, one attempt each: a redirect isn't followed (nothing past the gateway should send one), so a
+            // failure to connect can only be this request's own, never a later hop's after the gateway read it.
+            $client = Http::timeout(5)->withoutRedirecting()->acceptJson()->withHeaders(['X-Gateway-Secret' => $secret]);
             $url = rtrim($base, '/').'/machines/'.$machine->uid;
             $mode = $client->post($url.'/control', [
                 'control' => ['type' => 'reconfigure', 'mode' => 'managed'],
