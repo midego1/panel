@@ -217,6 +217,43 @@ test('linking a database whose password is in OpenBao gives the app the referenc
     expect($unlink['env'])->toBe(['APP_ENV' => 'production'])->and($unlink)->not->toHaveKey('secrets');
 });
 
+test('taking a link off removes the reference it set, even when the database’s password has moved or its deploy is gone', function (string $then) {
+    [$workspace, $web, , $base] = projectSetup(sameMachine: true);
+    $bao = FakeOpenBao::install();
+    $bao->secrets = ['secret/data/shop-db' => ['password' => 'value-the-panel-never-sees'], 'secret/data/shop-db-v2' => ['password' => 'value-the-panel-never-sees']];
+    app()->instance(HostResolver::class, new class extends HostResolver
+    {
+        protected function addresses(string $host): array
+        {
+            return ['93.184.215.14'];
+        }
+    });
+    $web->forceFill(['daemon_version' => '0.2.0', 'deploy_secrets' => true])->save();
+    $app = DaemonJob::query()->where('service', 'shop')->sole();
+    $app->forceFill(['command' => ['job' => [...$app->command['job'], 'env' => ['APP_ENV' => 'production']]]])->save();
+    $db = DaemonJob::query()->where('service', 'shop-db')->sole();
+    $db->forceFill(['command' => ['job' => [...$db->command['job'], 'env' => [...$db->command['job']['env'], 'POSTGRES_PASSWORD' => 'bao://secret/shop-db#password']]]])->save();
+    projectOpenBao($workspace);
+    $project = $workspace->projects()->create(['name' => 'Shop']);
+    foreach (['shop', 'shop-db'] as $name) {
+        $this->actingAs($workspace->owner)->post($base."/projects/{$project->uid}/nodes", ['machine' => $web->id, 'name' => $name])->assertRedirect();
+    }
+    $nodes = $project->nodes()->get()->keyBy('name');
+    $this->actingAs($workspace->owner)->post($base."/projects/{$project->uid}/links", ['app' => $nodes['shop']->id, 'resource' => $nodes['shop-db']->id])->assertRedirect();
+    expect(Placement::latestDeploy($web->refresh(), 'shop')->command['job']['env'])->toMatchArray(['DB_PASSWORD' => 'bao://secret/shop-db#password']);
+
+    if ($then === 'moved') {
+        $db->refresh()->forceFill(['command' => ['job' => [...$db->command['job'], 'env' => [...$db->command['job']['env'], 'POSTGRES_PASSWORD' => 'bao://secret/shop-db-v2#password']]]])->save();
+    } else {
+        DaemonJob::query()->where('service', 'shop-db')->delete();
+    }
+    $before = count(projectCommands());
+    $this->actingAs($workspace->owner)->delete($base."/projects/{$project->uid}/links/".ProjectLink::query()->sole()->id)->assertRedirect();
+
+    $unlink = collect(projectCommands())->slice($before)->last(fn ($c) => $c['job']['type'] === 'deploy')['job'];
+    expect($unlink['env'])->toBe(['APP_ENV' => 'production'])->and($unlink)->not->toHaveKey('secrets');
+})->with(['the database’s password moved to another reference' => ['moved'], 'the database’s deploy is gone' => ['gone']]);
+
 test('linking a database whose password is in OpenBao keeps a URL the app holds as a reference of its own', function () {
     [$workspace, $web, , $base] = projectSetup(sameMachine: true);
     $bao = FakeOpenBao::install();

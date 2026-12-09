@@ -171,13 +171,6 @@ class ProjectLinks
         return is_numeric($port) && ProjectNetwork::offers((int) $port) ? (int) $port : null;
     }
 
-    private function resourceDeploy(ProjectLink $link): ?DaemonJob
-    {
-        $link->loadMissing('resource.machine');
-
-        return $this->lastDeploy($link->resource);
-    }
-
     private function lastDeploy(ProjectNode $node): ?DaemonJob
     {
         return Deploys::lastDeploy($node->machine, $node->name);
@@ -227,11 +220,11 @@ class ProjectLinks
         }
 
         $env = (array) ($spec['env'] ?? []);
-        // A setting the app holds as an OpenBao reference of its own is never the link's: an older link may have
-        // set a plain URL there before the app swapped it, so it's neither removed nor remembered as the link's.
-        // The references the link does set are the database's own (its password as DB_PASSWORD), so those go.
-        $theirs = array_values(array_filter((array) ($this->resourceDeploy($link)?->command['job']['env'] ?? []), SecretReferences::isReference(...)));
-        $own = fn (string $name) => SecretReferences::isReference($env[$name] ?? null) && ! in_array($env[$name], $theirs, true);
+        // A connection URL the app holds as an OpenBao reference of its own is never the link's: an older link
+        // may have set a plain one there before the app swapped it, so it's neither removed nor remembered as the link's.
+        // Anything else the link set, a reference to the database's password included, goes with it.
+        $urls = $this->connections->urlSettings();
+        $own = fn (string $name) => in_array($name, $urls, true) && SecretReferences::isReference($env[$name] ?? null);
         $remove = array_values(array_filter($remove, fn (string $name) => ! $own($name)));
         $next = array_diff_key([...$env, ...$set], array_flip($remove));
         if ($next == $env) {

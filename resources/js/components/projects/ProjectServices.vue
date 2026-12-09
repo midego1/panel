@@ -233,7 +233,7 @@ const pill =
                                     (i) => i.link.note,
                                 )"
                                 :key="item.link.id"
-                                class="min-w-0 truncate text-[12px]/4 text-status-deploying"
+                                class="w-0 min-w-0 flex-1 truncate text-[12px]/4 text-status-deploying"
                                 :title="item.link.note ?? undefined"
                                 >{{ item.link.note }}</span
                             >
