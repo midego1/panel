@@ -431,6 +431,9 @@ final class ActivityLine
             'secret.changed' => $set('noticed a secret changed in OpenBao for', $t('(:secrets). Deploy it again to pick it up.', [
                 'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
             ]), 'warn'),
+            'secret.unchecked' => $set('couldn’t check secrets in OpenBao with', $t('(:secrets). Its sign-in can’t read their metadata, or OpenBao didn’t answer, so a change to them isn’t noticed until it can.', [
+                'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
+            ]), 'warn'),
             'secret.unreadable' => $set('noticed a secret can’t be read in OpenBao for', $t('(:secrets). Its newest version was deleted, so deploying it again fails until there is one to read.', [
                 'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
             ]), 'warn'),
