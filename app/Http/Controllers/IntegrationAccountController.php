@@ -144,11 +144,9 @@ class IntegrationAccountController extends Controller
         try {
             $account = $built->verify($credentials);
         } catch (IntegrationFailed $e) {
-            // The details were just sent: the form gets one of the panel's fixed messages, and the
-            // provider's words go only to the log, without anything that was typed in them.
-            $typed = array_values(array_filter($credentials, fn (string $value) => strlen($value) >= 4));
-            Log::info('Connecting an integration failed', ['provider' => $provider, 'reason' => $e->reason, 'status' => $e->status,
-                'message' => str_replace([...$typed, ...array_map('rawurlencode', $typed)], '[typed]', $e->getMessage())]);
+            // The details were just sent: the form gets one of the panel's fixed messages, and the log
+            // only the kind of failure. Neither gets the provider's words, which can repeat what was typed.
+            Log::info('Connecting an integration failed', ['provider' => $provider, 'reason' => $e->reason, 'status' => $e->status]);
             throw ValidationException::withMessages([$e->field === null ? $first : 'credentials.'.$e->field => $e->formMessage($built->name())]);
         }
         if ($account->credentials !== []) {
