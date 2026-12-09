@@ -100,7 +100,11 @@ abstract class ProviderClient
         }
 
         if ($response->failed()) {
-            throw $this->failure($response) ?? $this->byStatus($response);
+            $e = $this->failure($response) ?? $this->byStatus($response);
+            // A message with the provider's words in it is marked, so it's kept from a form that just sent a credential.
+            $said = rtrim(trim((string) $this->providerMessage($response)), '.!?');
+
+            throw $said !== '' && mb_stripos($e->getMessage(), $said) !== false ? $e->quoting(IntegrationFailed::plain($e->reason, $this->providerName())) : $e;
         }
 
         return $this->decode($response);
@@ -179,15 +183,21 @@ abstract class ProviderClient
         $said = $this->providerMessage($response);
         $said = $said === null || trim($said) === '' ? null : self::sentence($said);
 
-        return match (true) {
-            $status === 401 => new IntegrationFailed($this->t(':provider turned the token down. Check it’s copied in full and hasn’t been deleted.'), IntegrationFailed::CREDENTIALS, $status),
-            $status === 403 => new IntegrationFailed($said ?? $this->t(':provider says this token isn’t allowed to do that. Check its permissions.'), IntegrationFailed::PERMISSION, $status),
-            $status === 404 => new IntegrationFailed($this->t(':provider can’t find it. It may have been deleted there.'), IntegrationFailed::NOT_FOUND, $status),
-            $status === 409 || $status === 423 => new IntegrationFailed($said ?? $this->t(':provider is busy with something else on it. Try again in a minute.'), IntegrationFailed::CONFLICT, $status),
-            $status === 429 => new IntegrationFailed($this->t(':provider is limiting requests from this account right now. Try again in a few minutes.'), IntegrationFailed::RATE_LIMITED, $status),
-            $status >= 500 => new IntegrationFailed($this->t(':provider isn’t answering properly right now. Try again in a few minutes.'), IntegrationFailed::UNAVAILABLE, $status),
-            default => new IntegrationFailed($said ?? $this->t(':provider turned the request down.'), IntegrationFailed::INVALID, $status),
+        $reason = match (true) {
+            $status === 401 => IntegrationFailed::CREDENTIALS,
+            $status === 403 => IntegrationFailed::PERMISSION,
+            $status === 404 => IntegrationFailed::NOT_FOUND,
+            $status === 409 || $status === 423 => IntegrationFailed::CONFLICT,
+            $status === 429 => IntegrationFailed::RATE_LIMITED,
+            $status >= 500 => IntegrationFailed::UNAVAILABLE,
+            default => IntegrationFailed::INVALID,
         };
+        // The provider's own words only where they say more than the status does.
+        $quotes = $said !== null && in_array($reason, [IntegrationFailed::PERMISSION, IntegrationFailed::CONFLICT, IntegrationFailed::INVALID], true);
+
+        $plain = IntegrationFailed::plain($reason, $this->providerName());
+
+        return new IntegrationFailed($quotes ? $said : $plain, $reason, $status, plain: $quotes ? $plain : null);
     }
 
     /** @param  array<string, string|int>  $replace */

@@ -466,13 +466,14 @@ test('a token is never given back, even when the mount check fails', function ()
     expect($bao->called())->not->toContain('POST auth/token/revoke-self');
 });
 
-test('OpenBao’s own words show when it refuses a login for another reason than the IDs', function () {
+test('a login refused for another reason than the IDs says so in the panel’s words, never OpenBao’s, which can repeat the secret ID', function () {
     $bao = FakeOpenBao::install();
-    $bao->loginRefused = 'source address "203.0.113.9" unauthorized through CIDR restrictions on the secret ID';
+    $bao->loginRefused = 'secret ID '.FakeOpenBao::SECRET_ID.' is bound to CIDR 198.51.100.0/24';
     $workspace = Workspace::factory()->create();
 
     openBaoConnect($workspace, ['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID])
-        ->assertSessionHasErrors(['credentials.secret' => 'OpenBao turned the sign-in down: Source address "203.0.113.9" unauthorized through CIDR restrictions on the secret ID.']);
+        ->assertSessionHasErrors(['credentials.secret' => 'OpenBao turned the sign-in down for a reason other than the IDs, like an address the secret ID is limited to. Check the AppRole’s settings in OpenBao.']);
+    expect(serialize(session()->all()))->not->toContain(FakeOpenBao::SECRET_ID)->not->toContain('198.51.100.0');
 });
 
 test('a secret ID with a use limit stops working on a later check, and one without keeps working', function (?int $uses, bool $failing) {

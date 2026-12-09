@@ -143,7 +143,8 @@ class IntegrationAccountController extends Controller
         try {
             $account = $built->verify($credentials);
         } catch (IntegrationFailed $e) {
-            throw ValidationException::withMessages([$e->field === null ? $first : 'credentials.'.$e->field => $e->getMessage()]);
+            // The credential was just sent: never the provider's words, which could repeat it into the session.
+            throw ValidationException::withMessages([$e->field === null ? $first : 'credentials.'.$e->field => $e->safeMessage()]);
         }
         if ($account->credentials !== []) {
             $credentials = [...$credentials, ...$account->credentials];

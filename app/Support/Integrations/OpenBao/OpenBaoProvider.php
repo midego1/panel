@@ -126,7 +126,7 @@ final class OpenBaoProvider extends Provider
         } catch (IntegrationFailed $e) {
             throw $e->status !== null && $e->status < 500
                 ? new IntegrationFailed(self::t('That address answered, but not the way OpenBao does. Check it’s your OpenBao’s API address.'), IntegrationFailed::INVALID, $e->status, 'url')
-                : new IntegrationFailed($e->getMessage(), $e->reason, $e->status, 'url');
+                : new IntegrationFailed($e->getMessage(), $e->reason, $e->status, 'url', $e->plain);
         }
         $version = $health['version'] ?? null;
         if (! is_string($version) || $version === '') {
