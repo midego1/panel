@@ -628,6 +628,29 @@ test('an older look at a secret applied after a newer one, by two checks at once
         ->and(Activity::query()->where('action', 'secret.changed')->count())->toBe(1);
 });
 
+test('an older answer that a secret was deleted, applied after a newer one that it was undeleted, changes nothing', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+
+    // One check reads version 3 as deleted; before it writes, it's undeleted and a second check reads and writes that.
+    $bao->deleted['secret/metadata/shop'] = '2026-12-01T10:00:00Z';
+    $bao->whileReadingVersion = function () use ($bao) {
+        $bao->whileReadingVersion = null;
+        $bao->deleted = [];
+        test()->artisan('secrets:check')->assertSuccessful();
+    };
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    expect($account->refresh()->setting('apps')[$machine->id.':shop'])->not->toHaveKey('gone')
+        ->and(Activity::query()->where('action', 'secret.unreadable')->exists())->toBeFalse();
+});
+
 test('metadata read before a deploy of the app finished never undoes what that deploy kept', function () {
     $bao = secretsBao();
     [$bao->versions, $bao->created] = [['secret/metadata/shop' => 5], ['secret/metadata/shop' => '2026-12-01T10:00:00Z']];
