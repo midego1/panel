@@ -2,12 +2,14 @@
 
 use App\Enums\Plan;
 use App\Models\Activity;
+use App\Models\AppRemote;
 use App\Models\DaemonJob;
 use App\Models\Integration;
 use App\Models\Machine;
 use App\Models\Workspace;
 use App\Support\Activity\ActivityLine;
 use App\Support\DaemonJobQueue;
+use App\Support\Deploys\AppNodes;
 use App\Support\Deploys\BuildSettings;
 use App\Support\Integrations\IntegrationFailed;
 use App\Support\Integrations\OpenBao\OpenBaoClient;
@@ -171,6 +173,33 @@ test('every hand-off is in the activity log by app, machine and secret, and on t
         ])
         ->and($provider->usage($account)[0])->toBe('1 app read its settings from it in the last 30 days.')
         ->and($provider->usage($account)[1])->toStartWith('Last: shop on web-1, ');
+});
+
+test('the account’s page counts apps by machine and name, with an app’s copies on other machines as that app', function () {
+    secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $env = ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'];
+    $web = secretsMachine($workspace);
+    $other = secretsMachine($workspace);
+    $other->forceFill(['name' => 'web-2'])->save();
+
+    // Two apps that are both called shop, on two machines.
+    secretsDeploy($web, $env);
+    secretsDeploy($other, $env);
+    expect((new OpenBaoProvider)->usage($account)[0])->toBe('2 apps read their settings from it in the last 30 days.');
+
+    // The first one's copies on a third machine are still that app.
+    $node = secretsMachine($workspace);
+    $node->forceFill(['name' => 'web-3'])->save();
+    AppRemote::query()->create(['machine_id' => $web->id, 'service' => 'shop', 'node_machine_id' => $node->id]);
+    app(DaemonJobQueue::class)->deploy($node, $workspace->owner, ['type' => 'deploy', 'service' => 'shop', 'repo' => 'https://example.com/acme/shop.git', 'commit' => str_repeat('a', 40), 'env' => $env], trigger: AppNodes::TRIGGER);
+
+    expect(Activity::query()->where('action', 'secret.read')->count())->toBe(3)
+        ->and((new OpenBaoProvider)->usage($account))->sequence(
+            fn ($line) => $line->toBe('2 apps read their settings from it in the last 30 days.'),
+            fn ($line) => $line->toStartWith('Last: shop on web-3, '),
+        );
 });
 
 test('a read says what started the deploy: a push held until the one before it finished, a deploy hook, or a retry', function () {

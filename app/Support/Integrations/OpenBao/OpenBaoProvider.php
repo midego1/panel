@@ -3,6 +3,7 @@
 namespace App\Support\Integrations\OpenBao;
 
 use App\Models\Activity;
+use App\Models\AppRemote;
 use App\Models\Integration;
 use App\Support\Integrations\Capability;
 use App\Support\Integrations\ConnectedAccount;
@@ -192,7 +193,13 @@ final class OpenBaoProvider extends Provider
         if ($last === null) {
             return [self::t('No app reads its settings from it yet. Point one at a secret, like bao://:mount/shop#DB_PASSWORD.', ['mount' => (string) ($integration->meta['mount'] ?? self::DEFAULT_MOUNT)])];
         }
-        $apps = (clone $reads)->where('created_at', '>=', now()->subDays(30))->distinct()->count('subject');
+        // An app is its name on its machine: two apps called shop on two machines are two. Its copies on
+        // other machines (AppNodes) read for it there, so they count as the app on its own machine.
+        $recent = (clone $reads)->where('created_at', '>=', now()->subDays(30))->distinct()->get(['machine_id', 'subject']);
+        $entries = AppRemote::query()->whereIn('node_machine_id', $recent->pluck('machine_id')->filter()->unique()->all())
+            ->whereIn('service', $recent->pluck('subject')->filter()->unique()->all())->get(['machine_id', 'node_machine_id', 'service'])
+            ->mapWithKeys(fn (AppRemote $copy) => [$copy->node_machine_id.'|'.$copy->service => $copy->machine_id]);
+        $apps = $recent->map(fn (Activity $read) => ($entries[$read->machine_id.'|'.$read->subject] ?? $read->machine_id).'|'.$read->subject)->unique()->count();
 
         return [
             $apps === 1
