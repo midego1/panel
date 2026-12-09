@@ -28,6 +28,7 @@ use App\Support\Imports\Dokploy\DokployData;
 use App\Support\Imports\Imports;
 use App\Support\Integrations\GitLab\GitLabHooks;
 use App\Support\Integrations\OpenBao\SecretReferences;
+use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Integrations\Sentry\SentryReleases;
 use App\Support\Integrations\Slack\SlackChat;
 use App\Support\Logs\LogIngest;
@@ -320,6 +321,12 @@ class DaemonGatewayController extends Controller
                         }
                         if ($job->kind === 'image_update') {
                             ImageUpdates::finished($job);
+                        }
+                        try {
+                            SecretRotation::deployed($job);
+                        } catch (Throwable $e) {
+                            // The job is already saved as finished, so a resend would be dropped: what follows still has to run.
+                            report($e);
                         }
                         if ($job->kind === SshAccess::KIND) {
                             SshAccess::finished($job);
