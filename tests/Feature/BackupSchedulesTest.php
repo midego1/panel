@@ -7,6 +7,7 @@ use App\Models\BackupSchedule;
 use App\Models\DaemonJob;
 use App\Models\Machine;
 use App\Models\Workspace;
+use App\Support\Activity\ActivityLine;
 use App\Support\Backups\BackupSchedules;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Request as GatewayRequest;
@@ -148,6 +149,37 @@ test('on a daemon that would back a service up twice at once, a schedule waits f
     $this->artisan('backups:run-schedules')->assertSuccessful();
     expect(collect(scheduleJobsSent())->pluck('reason')->all())->toBe(["sched{$first->id}", "sched{$second->id}"])
         ->and(Activity::query()->where('action', 'backup.schedule_skipped')->exists())->toBeFalse();
+});
+
+test('a run that couldn’t start on its minute starts later within the hour, and is said to be missed after that', function () {
+    [, $machine, $r2] = scheduledDatabase(oneAtATime: true);
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 02:00:00'));
+    $schedule = dbSchedule($machine, $r2);
+
+    // The machine is offline at 03:00 and back at 03:07.
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 03:00:00'));
+    $machine->forceFill(['last_seen_at' => now()->subHour()])->save();
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    expect(scheduleJobsSent())->toBe([]);
+
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 03:07:00'));
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    expect(scheduleJobsSent())->toHaveCount(1);
+    finishScheduled($machine, Backup::query()->sole());
+
+    // The next day the panel's scheduler is down from 02:50 to 04:30.
+    $this->travelTo(CarbonImmutable::parse('2026-12-08 04:30:00'));
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+
+    $missed = Activity::query()->where('action', 'backup.schedule_skipped')->sole();
+    expect(scheduleJobsSent())->toHaveCount(1)
+        ->and($missed->meta['reason'])->toBe('it missed its run at 03:00 UTC, as it couldn’t start within an hour')
+        ->and(ActivityLine::describe($missed, false))->toMatchArray(['verb' => 'wasn’t backed up on its schedule to', 'subject' => 'shop-db'])
+        ->and($schedule->fresh()->last_run_at->toDateTimeString())->toBe('2026-12-07 03:07:00');
 });
 
 test('a run waits for the one before it, then still starts; one that can’t start says why', function () {
@@ -327,4 +359,98 @@ test('a schedule never sends a machine’s data to a destination in another work
 
     expect(scheduleJobsSent())->toBe([])
         ->and(Activity::query()->where('action', 'backup.schedule_skipped')->sole()->meta['reason'])->toBe('R2 is in another workspace now');
+});
+
+test('a run that waits past the next one is said to be missed, once', function (bool $oneAtATime) {
+    [, $machine, $r2] = scheduledDatabase($oneAtATime);
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 02:30:00'));
+    dbSchedule($machine, $r2, ['cron' => '@hourly']);
+    $tick = function (string $at) use ($machine) {
+        $this->travelTo(CarbonImmutable::parse("2026-12-07 {$at}"));
+        keepUp($machine);
+        DaemonJob::query()->update(['updated_at' => now()]);
+        $this->artisan('backups:run-schedules')->assertSuccessful();
+    };
+
+    // 03:00 starts, and is still going at 04:00 and 05:00.
+    $tick('03:00:00');
+    $tick('04:00:00');
+    $tick('05:01:00');
+    $tick('05:02:00');
+    expect(scheduleJobsSent())->toHaveCount(1)
+        ->and(Activity::query()->where('action', 'backup.schedule_skipped')->sole()->meta['reason'])->toBe('it missed its run at 04:00 UTC, as it couldn’t start within an hour');
+
+    finishScheduled($machine, Backup::query()->sole());
+    $tick('05:03:00');
+    expect(scheduleJobsSent())->toHaveCount(2)
+        ->and(Activity::query()->where('action', 'backup.schedule_skipped')->count())->toBe(1);
+})->with(['a daemon that takes snapshots side by side' => false, 'one that takes them one at a time' => true]);
+
+test('after a long outage the runs it missed are counted, not only the last', function () {
+    [, $machine, $r2] = scheduledDatabase(oneAtATime: true);
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 00:30:00'));
+    dbSchedule($machine, $r2, ['cron' => '@hourly']);
+
+    // The panel's scheduler is down until 05:10: 01:00 to 04:00 are gone, 05:00 still starts.
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 05:10:00'));
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+
+    expect(scheduleJobsSent())->toHaveCount(1)
+        ->and(Activity::query()->where('action', 'backup.schedule_skipped')->sole()->meta['reason'])->toBe('it missed 4 runs from 7 Dec 01:00 UTC, as none could start within an hour');
+});
+
+test('while a machine stays offline, each run it misses is said once, however long it waits', function () {
+    [, $machine, $r2] = scheduledDatabase(oneAtATime: true);
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 00:30:00'));
+    dbSchedule($machine, $r2, ['cron' => '@hourly']);
+    $machine->forceFill(['last_seen_at' => now()->subDay()])->save();
+    $tick = function (string $at) {
+        $this->travelTo(CarbonImmutable::parse($at));
+        $this->artisan('backups:run-schedules')->assertSuccessful();
+    };
+
+    $tick('2026-12-07 02:00:00');
+    $tick('2026-12-08 02:30:00');
+    $tick('2026-12-08 02:31:00');
+    // Past the 48 it checks, it carries on from there, not from the start again.
+    $tick('2026-12-10 02:30:00');
+    $tick('2026-12-10 03:30:00');
+
+    expect(scheduleJobsSent())->toBe([])
+        ->and(Activity::query()->where('action', 'backup.schedule_skipped')->orderBy('id')->get()->pluck('meta.reason')->all())->toBe([
+            'it missed its run at 01:00 UTC, as it couldn’t start within an hour',
+            'it missed 24 runs from 7 Dec 02:00 UTC, as none could start within an hour',
+            'it missed 48 or more runs from 8 Dec 02:00 UTC, as none could start within an hour',
+            'it missed its run at 02:00 UTC, as it couldn’t start within an hour',
+        ]);
+});
+
+test('at most 50 schedules start in one minute, and the rest on the next', function () {
+    [$workspace, , $r2] = scheduledDatabase(oneAtATime: true);
+    $second = Workspace::factory()->create();
+    $theirs = scheduleBucket($second, 'R2');
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 02:00:00'));
+    foreach (range(1, 11) as $i) {
+        // A workspace has room for 10 machines.
+        [$in, $bucket] = $i <= 6 ? [$workspace, $r2] : [$second, $theirs];
+        $box = Machine::factory()->for($in)->create(['name' => "db-{$i}", 'daemon_version' => '0.1.1-pre.60']);
+        $box->forceFill(['uid' => (string) Str::uuid(), 'inventory' => ['services' => [
+            ['key' => 'docker:pg1', 'name' => 'shop-db', 'kind' => 'database', 'details' => ['managed' => 'true', 'backup' => 'pg_dumpall']],
+        ]]])->save();
+        foreach (range(1, 5) as $n) {
+            dbSchedule($box, $bucket, ['prefix' => "copy-{$n}"]);
+        }
+    }
+    Machine::query()->update(['last_seen_at' => CarbonImmutable::parse('2026-12-07 03:00:00')]);
+
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 03:00:00'));
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    expect(scheduleJobsSent())->toHaveCount(BackupSchedules::MOST_PER_MINUTE);
+
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 03:01:00'));
+    Machine::query()->update(['last_seen_at' => now()]);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    expect(scheduleJobsSent())->toHaveCount(55);
 });

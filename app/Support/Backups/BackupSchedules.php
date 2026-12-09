@@ -34,6 +34,12 @@ final class BackupSchedules
 
     private const int RUNS_CHECKED = 48;
 
+    /** A run that couldn't start on its minute still starts this long after. */
+    public const int GRACE_MINUTES = 60;
+
+    /** At most this many start in one minute; the rest on the next. */
+    public const int MOST_PER_MINUTE = 50;
+
     public function __construct(
         private readonly BackupRunner $runner,
         private readonly DaemonJobQueue $queue,
@@ -246,7 +252,8 @@ final class BackupSchedules
     /**
      * Starts the schedules that are due, each once, called every minute by
      * the scheduler. A run that couldn't start on its minute (the panel or
-     * the machine was down, or the database was busy) starts on a later one.
+     * the machine was down, or the database was busy) starts on a later
+     * one, for up to an hour; after that it's said to be missed.
      *
      * @return array{started: int, skipped: int}
      */
@@ -256,7 +263,24 @@ final class BackupSchedules
         $now = CarbonImmutable::now();
 
         BackupSchedule::query()->with(['machine.workspace.owner', 'destination'])->orderBy('id')->each(function (BackupSchedule $schedule) use ($now, &$started, &$skipped) {
-            if (self::due($schedule, $now) === null) {
+            $due = self::due($schedule, $now);
+            if ($due === null) {
+                return;
+            }
+            // Runs it waited past (the machine was offline, the database
+            // busy, the panel down) until a later one came round are said
+            // to be missed too, with how many.
+            $late = $due->lt($now->subMinutes(self::GRACE_MINUTES));
+            $passed = self::passed($schedule, $due);
+            $this->missed($schedule, [...$passed, ...($late ? [$due] : [])], count($passed) === self::RUNS_CHECKED, $late ? $due : self::before($schedule, $due));
+            if ($late) {
+                $schedule->touch();
+                $skipped++;
+
+                return;
+            }
+            // The rest go on the next minutes, so a busy 03:00 can't hold the scheduler up.
+            if ($started >= self::MOST_PER_MINUTE) {
                 return;
             }
             match ($this->run($schedule)) {
@@ -317,6 +341,66 @@ final class BackupSchedules
         return DaemonJob::query()->where('machine_id', $schedule->machine_id)->where('service', $schedule->service)
             ->whereIn('kind', ['backup_to', 'restore'])->whereIn('state', ['queued', 'running'])->get()
             ->contains(fn (DaemonJob $job) => ! $job->isStale());
+    }
+
+    /**
+     * The runs before `$due` that weren't dealt with either, oldest first:
+     * at most RUNS_CHECKED of them.
+     *
+     * @return list<CarbonImmutable>
+     */
+    private static function passed(BackupSchedule $schedule, CarbonImmutable $due): array
+    {
+        $since = $schedule->updated_at ?? $schedule->created_at;
+        if ($since === null) {
+            return [];
+        }
+        // None already said to be missed, while the latest still waits.
+        if ($schedule->missed_until !== null && $schedule->missed_until->gt($since)) {
+            $since = $schedule->missed_until;
+        }
+        try {
+            $runs = (new CronExpression(trim($schedule->cron)))->getMultipleRunDates(self::RUNS_CHECKED, $since);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        return array_values(array_filter(array_map(fn (\DateTime $run) => CarbonImmutable::instance($run), $runs), fn (CarbonImmutable $run) => $run->lt($due)));
+    }
+
+    /** The run before `$due`. */
+    private static function before(BackupSchedule $schedule, CarbonImmutable $due): CarbonImmutable
+    {
+        try {
+            return CarbonImmutable::instance((new CronExpression(trim($schedule->cron)))->getPreviousRunDate($due));
+        } catch (\Throwable) {
+            return $due;
+        }
+    }
+
+    /**
+     * Says which runs were missed, in one line with the first and how
+     * many, and remembers up to which run (`$through`) it has, so none is
+     * said twice however long the latest waits.
+     *
+     * @param  list<CarbonImmutable>  $runs  oldest first
+     * @param  bool  $more  whether there were more than were checked
+     */
+    private function missed(BackupSchedule $schedule, array $runs, bool $more, CarbonImmutable $through): void
+    {
+        if ($runs === []) {
+            return;
+        }
+        $count = count($runs).($more ? ' or more' : '');
+        Activity::system($schedule->machine->workspace_id, 'backup.schedule_skipped', $schedule->service_name, $schedule->machine, [
+            'destination' => $schedule->destination->name,
+            'reason' => count($runs) === 1
+                ? "it missed its run at {$runs[0]->format('H:i')} UTC, as it couldn’t start within an hour"
+                : "it missed {$count} runs from {$runs[0]->format('j M H:i')} UTC, as none could start within an hour",
+        ]);
+        // Not updated_at, which says which runs are dealt with.
+        BackupSchedule::query()->whereKey($schedule->id)->toBase()->update(['missed_until' => $through]);
+        $schedule->forceFill(['missed_until' => $through])->syncOriginalAttribute('missed_until');
     }
 
     private function skip(BackupSchedule $schedule, string $reason): bool
