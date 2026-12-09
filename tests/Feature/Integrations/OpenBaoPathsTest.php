@@ -310,3 +310,15 @@ test('saving the paths keeps what a secrets check wrote after the account was lo
     expect($written)->toBeTrue()
         ->and($account->refresh()->settings)->toBe(['paths' => ['secret/apps', 'secret/web'], 'apps' => $apps]);
 });
+
+test('a reference to a path longer than machines take is refused as it is saved', function () {
+    pathsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    pathsAccount($workspace);
+    $machine = pathsApp($workspace);
+
+    $this->actingAs($workspace->owner)->putJson($workspace->url()."/machines/{$machine->id}/apps/shop/env", ['set' => ['DB_PASSWORD' => 'bao://secret/apps/'.str_repeat('p', 498).'#DB_PASSWORD']])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['set' => 'DB_PASSWORD points at a secret path longer than 507 characters, which machines can’t take. Use a shorter path.']);
+    expect(pathsSent())->toBe([]);
+});

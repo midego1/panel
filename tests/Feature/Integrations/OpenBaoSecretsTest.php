@@ -536,6 +536,11 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
         ['DB_PASSWORD' => 'bao://secret/shop#'.str_repeat('k', 129)],
         'DB_PASSWORD isn’t a secret reference ServerOS can read. Write it like bao://secret/shop#DB_PASSWORD: the mount, the secret, then the key.',
     ],
+    'a path longer than machines take' => [
+        fn (Workspace $w) => secretsAccount($w),
+        ['DB_PASSWORD' => 'bao://secret/'.str_repeat('p', 501).'#DB_PASSWORD'],
+        'DB_PASSWORD points at a secret path longer than 507 characters, which machines can’t take. Use a shorter path.',
+    ],
     'a reference only the build would get' => [
         fn (Workspace $w) => secretsAccount($w),
         ['APP_ENV' => 'production'],
@@ -618,6 +623,45 @@ test('a daemon says in its hello whether deploys can carry secrets, and one that
         ->and(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))
         ->toThrow(RuntimeException::class, 'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.')
         ->and(secretsSent())->toHaveCount(1);
+});
+
+test('a daemon that says in its hello it checks where a token was made is sent each token’s path, and one that leaves it out isn’t', function () {
+    $bao = secretsBao();
+    $bao->secrets['secret/data/apps/web'] = ['KEY' => 'the-web-key'];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $machine->forceFill(['certificate_serial' => 'abc123'])->save();
+    $hello = fn (array $extra) => $this->postJson('/api/gateway/hello', [
+        'serial' => 'abc123',
+        'hello' => ['machine_id' => $machine->uid, 'daemon_version' => '0.2.0', 'supported_majors' => [1], 'facts' => ['hostname' => 'web-1'], 'deploy_secrets' => true, ...$extra],
+    ], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+    $env = ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD', 'WEB_KEY' => 'bao://secret/apps/web#KEY'];
+
+    // A daemon from before the check: no path, as before.
+    $hello([]);
+    expect($machine->refresh()->deploy_secrets_path)->toBeFalse();
+    secretsDeploy($machine, $env);
+    expect(array_map(fn (array $wrap) => array_key_exists('path', $wrap), secretsSent()[0]['secrets']['wraps']))->toBe([false, false]);
+
+    // One that checks it: each token with the API path it was made by reading, the same as OpenBao's creation_path.
+    $hello(['deploy_secrets_path' => true]);
+    expect($machine->refresh()->deploy_secrets_path)->toBeTrue();
+    secretsDeploy($machine, $env);
+    expect(array_column(secretsSent()[1]['secrets']['wraps'], 'path'))->toBe(['secret/data/shop', 'secret/data/apps/web'])
+        ->and(array_column(secretsSent()[1]['secrets']['wraps'], 'env'))->toBe([['DB_PASSWORD' => 'DB_PASSWORD'], ['WEB_KEY' => 'KEY']]);
+
+    // The longest path a reference can have fits what the daemon takes, data/ and all.
+    $longest = str_repeat('p', SecretReferences::MAX_PATH - strlen('secret/'));
+    $bao->secrets['secret/data/'.$longest] = ['KEY' => 'the-long-key'];
+    secretsDeploy($machine, ['LONG_KEY' => 'bao://secret/'.$longest.'#KEY']);
+    expect(strlen(secretsSent()[2]['secrets']['wraps'][0]['path']))->toBe(512);
+
+    // The same machine on an older daemon again, whose hello leaves it out, stops getting it.
+    $hello([]);
+    expect($machine->refresh()->deploy_secrets_path)->toBeFalse();
+    secretsDeploy($machine, $env);
+    expect(array_map(fn (array $wrap) => array_key_exists('path', $wrap), secretsSent()[3]['secrets']['wraps']))->toBe([false, false]);
 });
 
 test('a machine that isn’t sent secrets is told which side to update, once the first daemon release that says so is known', function (?string $since, string $version, string $message) {

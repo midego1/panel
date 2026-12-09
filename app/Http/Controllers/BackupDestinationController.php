@@ -11,6 +11,7 @@ use App\Support\Audit\Audited;
 use App\Support\Backups\BackupDestinations;
 use App\Support\Backups\BackupReceivers;
 use App\Support\DaemonJobQueue;
+use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -24,6 +25,7 @@ class BackupDestinationController extends Controller
     public function store(Request $request, Workspace $workspace, BackupDestinations $destinations): RedirectResponse
     {
         Gate::authorize('manageMachines', $workspace);
+        self::throttle($workspace, $request);
 
         $type = $request->validate(['type' => ['required', Rule::in(BackupDestination::TYPES)]])['type'];
 
@@ -52,6 +54,7 @@ class BackupDestinationController extends Controller
     {
         abort_unless($destination->workspace_id === $workspace->id, 404);
         Gate::authorize('manageMachines', $workspace);
+        self::throttle($workspace, $request);
 
         $before = $destination->name;
         if ($destination->type === 's3') {
@@ -100,5 +103,13 @@ class BackupDestinationController extends Controller
         Inertia::flash('toast', ['type' => 'success', 'message' => "Removed {$destination->name}. Backups already there are untouched."]);
 
         return back();
+    }
+
+    /** The same limit as the API and MCP, counted together with them. */
+    private static function throttle(Workspace $workspace, Request $request): void
+    {
+        if (($wait = BackupDestinations::throttle($workspace, $request->user())) !== null) {
+            throw new ThrottleRequestsException('Too Many Attempts.', headers: ['Retry-After' => $wait]);
+        }
     }
 }

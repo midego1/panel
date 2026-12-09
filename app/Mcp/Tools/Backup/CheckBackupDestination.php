@@ -51,7 +51,7 @@ final class CheckBackupDestination extends Tool
     {
         $data = $this->validate($arguments, ['destination' => ['required', 'max:120', BackupView::reference()]]);
         $destination = BackupView::findDestination($context, $data['destination']);
-        BackupView::throttle($context, 'check', 'That’s a lot of checks in a minute.');
+        BackupView::throttle($context, 'That’s a lot of checks in a minute.');
 
         $problem = $this->destinations->check($destination);
 

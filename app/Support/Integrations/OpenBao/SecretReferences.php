@@ -44,6 +44,10 @@ final class SecretReferences
     // As long as the daemon takes (valid_key): a longer one is refused here, before anything is sent.
     private const string KEY = '/^[A-Za-z0-9_.-]{1,128}\z/';
 
+    // The daemon takes a wrap's path up to 512 characters (deploy_secrets_path). That is the
+    // API path, which on a version 2 mount can have data/ added, so a reference's path has 5 less.
+    public const int MAX_PATH = 507;
+
     /** What a reference pasted with something around it has there: spaces, line breaks, quotes. */
     private const string AROUND = " \t\n\r\0\x0B\"'`";
 
@@ -73,6 +77,9 @@ final class SecretReferences
             $path = trim($path, '/');
             if (preg_match(self::PATH, $path) !== 1 || preg_match(self::KEY, $key) !== 1) {
                 throw new RuntimeException(self::say(':name isn’t a secret reference ServerOS can read. Write it like bao://secret/shop#DB_PASSWORD: the mount, the secret, then the key.', ['name' => (string) $name]));
+            }
+            if (strlen($path) > self::MAX_PATH) {
+                throw new RuntimeException(self::say(':name points at a secret path longer than :max characters, which machines can’t take. Use a shorter path.', ['name' => (string) $name, 'max' => (string) self::MAX_PATH]));
             }
             $found[(string) $name] = ['path' => $path, 'key' => $key];
         }
@@ -188,9 +195,13 @@ final class SecretReferences
      * secrets' paths, the settings' names and, on a version 2 mount, each
      * secret's version at that moment. Never a value or a token.
      *
+     * $withPath gives each token the API path it was made by reading, for a
+     * daemon that checks it with OpenBao before unwrapping (its hello says
+     * deploy_secrets_path).
+     *
      * @throws RuntimeException in words for the person deploying
      */
-    public function forDeploy(Workspace $workspace, array $env): array
+    public function forDeploy(Workspace $workspace, array $env, bool $withPath = false): array
     {
         $references = self::in($env);
         if ($references === []) {
@@ -230,7 +241,7 @@ final class SecretReferences
                         $versions[self::secretPath($mount, $kv, $path)] = self::versionOf($client, $mount, $path);
                     }
                     $wrap = $this->wrap($client, $path, array_keys($settings));
-                    $wraps[] = array_filter(['token' => $wrap['token'], 'expires_at' => $wrap['expires_at'], 'env' => $settings], fn (mixed $value) => $value !== null);
+                    $wraps[] = array_filter(['token' => $wrap['token'], 'expires_at' => $wrap['expires_at'], 'path' => $withPath ? $path : null, 'env' => $settings], fn (mixed $value) => $value !== null);
                 }
             } finally {
                 // A wrapping token doesn't hang off the one that asked for it, so giving that back keeps them.
