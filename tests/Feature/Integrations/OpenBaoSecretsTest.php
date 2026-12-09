@@ -593,6 +593,87 @@ test('a secret named data/x is watched at its own metadata, not the one of the s
         ->and($account->refresh()->setting('apps')[$machine->id.':shop']['newer'])->toBe(['secret/data/data/x' => 8]);
 });
 
+test('a secret deleted and made again is noticed, though its versions start at 1 again', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 5];
+    $bao->created = ['secret/metadata/shop' => '2026-12-01T10:00:00Z'];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $deploy = fn (): DaemonJob => tap(secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']), function (DaemonJob $job) {
+        $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+        SecretRotation::deployed($job);
+    });
+    $deploy();
+    expect($account->refresh()->setting('apps')[$machine->id.':shop']['created'])->toBe(['secret/shop' => '2026-12-01T10:00:00Z']);
+
+    $bao->versions['secret/metadata/shop'] = 1;
+    $bao->created['secret/metadata/shop'] = '2026-12-02T10:00:00Z';
+    $this->artisan('secrets:check')->assertSuccessful();
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect(Activity::query()->where('action', 'secret.changed')->sole()->meta['secrets'])->toBe(['secret/shop'])
+        ->and(SecretRotation::waiting($account->refresh()))->toBe([['service' => 'shop', 'machine' => 'web-1', 'secrets' => ['secret/shop']]]);
+
+    // Deployed with the new one: nothing waiting.
+    $deploy();
+    expect(SecretRotation::waiting($account->refresh()))->toBe([])
+        ->and($account->setting('apps')[$machine->id.':shop'])->toMatchArray(['versions' => ['secret/shop' => 1], 'created' => ['secret/shop' => '2026-12-02T10:00:00Z']]);
+});
+
+test('a secret whose newest version can’t be read is said once, not as a change, and watched again once it can', function (Closure $remove, Closure $restore) {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+
+    $remove($bao);
+    $this->artisan('secrets:check')->assertSuccessful();
+    $this->artisan('secrets:check')->assertSuccessful();
+    $said = Activity::query()->where('action', 'secret.unreadable')->sole();
+    expect(ActivityLine::describe($said, true))->toMatchArray([
+        'verb' => 'noticed a secret can’t be read in OpenBao for',
+        'after' => '(secret/shop). Its newest version was deleted, so deploying it again fails until there is one to read.',
+        'tone' => 'warn',
+    ])
+        ->and(Activity::query()->where('action', 'secret.changed')->exists())->toBeFalse()
+        ->and(SecretRotation::waiting($account->refresh()))->toBe([]);
+
+    // Readable again at the version deployed: nothing more to say.
+    $restore($bao);
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect($account->refresh()->setting('apps')[$machine->id.':shop'])->not->toHaveKey('gone')
+        ->and(Activity::query()->whereIn('action', ['secret.unreadable', 'secret.changed'])->count())->toBe(1);
+})->with([
+    'deleted' => [fn (FakeOpenBao $bao) => $bao->deleted['secret/metadata/shop'] = '2026-12-01T10:00:00Z', fn (FakeOpenBao $bao) => $bao->deleted = []],
+    'destroyed' => [fn (FakeOpenBao $bao) => $bao->destroyed = ['secret/metadata/shop'], fn (FakeOpenBao $bao) => $bao->destroyed = []],
+    'no such secret' => [fn (FakeOpenBao $bao) => $bao->versions = [], fn (FakeOpenBao $bao) => $bao->versions = ['secret/metadata/shop' => 3]],
+]);
+
+test('metadata the sign-in can’t read, or a deletion set for later, says nothing and changes nothing', function (Closure $arrange) {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+    $kept = $account->refresh()->setting('apps');
+
+    $arrange($bao);
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    expect($account->refresh()->setting('apps'))->toBe($kept)
+        ->and(Activity::query()->whereIn('action', ['secret.unreadable', 'secret.changed'])->exists())->toBeFalse();
+})->with([
+    'no read on the metadata' => [fn (FakeOpenBao $bao) => $bao->unreadable = ['secret/metadata/shop']],
+    'deleted later' => [fn (FakeOpenBao $bao) => $bao->deleted['secret/metadata/shop'] = now()->addDay()->toRfc3339String()],
+]);
+
 test('a deploy that failed changes nothing, and a newer one without secrets takes the app off the list', function () {
     $bao = secretsBao();
     $bao->versions = ['secret/metadata/shop' => 3];
