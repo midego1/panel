@@ -314,6 +314,8 @@ class DaemonGatewayController extends Controller
                         'result' => is_array($payload['result'] ?? null) ? FileJobs::seal($job, $payload['result']) : $job->result,
                         'error' => is_array($payload['error'] ?? null) ? $payload['error'] : ($late && $state === 'succeeded' ? null : $job->error),
                         'finished_at' => in_array($state, self::FINISHED_JOB_STATES, true) ? now() : null,
+                        // Any report, even only that it was accepted: the machine has the job.
+                        'acknowledged_at' => $job->acknowledged_at ?? now(),
                     ])->save();
 
                     if (in_array($state, self::FINISHED_JOB_STATES, true)) {

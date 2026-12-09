@@ -20,10 +20,10 @@ use App\Support\Integrations\OpenBao\OpenBaoProvider;
 use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Monitors\HostResolver;
-use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
@@ -318,20 +318,20 @@ test('a deploy that reports finished before the gateway has answered still keeps
         ->and($account->refresh()->setting('apps'))->toBe([$machine->id.':shop' => ['machine' => $machine->id, 'service' => 'shop', 'job' => $job->id, 'versions' => ['secret/shop' => 3], 'newer' => []]]);
 });
 
-test('a deploy the machine reported on is kept, with its read and versions, when the gateway’s answer is lost', function () {
+test('a deploy the machine reported on is kept, with its read and versions, when the gateway’s answer is lost', function (string $reported, string $state, ?array $kept) {
     $bao = FakeOpenBao::install();
     $bao->secrets = ['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']];
     $bao->versions = ['secret/metadata/shop' => 3];
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     $account = secretsAccount($workspace);
     $machine = secretsMachine($workspace);
-    // The machine took the job and said it's done, then the gateway's answer to the dispatch never arrives.
-    Http::fake(['127.0.0.1:8090/*' => function (HttpRequest $request) use ($machine) {
+    // The machine took the job and reported on it, then the gateway's answer to the dispatch never arrives.
+    Http::fake(['127.0.0.1:8090/*' => function (HttpRequest $request) use ($machine, $reported) {
         if (! str_ends_with($request->url(), '/commands')) {
             return Http::response(['ok' => true]);
         }
         test()->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [['v' => 1, 'kind' => 'job_update', 'payload' => [
-            'job_id' => $request->data()['id'], 'state' => 'succeeded',
+            'job_id' => $request->data()['id'], 'state' => $reported,
         ]]]], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
 
         return Http::failedConnection('cURL error 28: Operation timed out after 5001 milliseconds');
@@ -339,10 +339,13 @@ test('a deploy the machine reported on is kept, with its read and versions, when
 
     $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
 
-    expect($job->refresh()->state)->toBe('succeeded')
+    expect($job->refresh()->state)->toBe($state)
         ->and(Activity::query()->where('action', 'secret.read')->sole()->meta['job'])->toBe($job->id)
-        ->and($account->refresh()->setting('apps')[$machine->id.':shop']['versions'])->toBe(['secret/shop' => 3]);
-});
+        ->and($account->refresh()->setting('apps')[$machine->id.':shop']['versions'] ?? null)->toBe($kept);
+})->with([
+    'done' => ['succeeded', 'succeeded', ['secret/shop' => 3]],
+    'only accepted, as the daemon says before it starts' => ['accepted', 'queued', null],
+]);
 
 test('a deploy whose versions can’t be kept is still reported as finished, and the rest of the report runs', function () {
     secretsBao()->versions = ['secret/metadata/shop' => 3];
@@ -420,35 +423,30 @@ test('a newer deploy that reads from another OpenBao takes the app off the first
         ->and($second->refresh()->setting('apps')[$machine->id.':shop'])->toMatchArray(['job' => $job->id, 'versions' => ['kv/shop' => 7], 'newer' => []]);
 });
 
-test('a deploy no account knows the app from locks no account', function () {
+test('a newer deploy clears an entry an older one writes just after the newer one read the accounts', function () {
     $bao = secretsBao();
     $bao->versions = ['secret/metadata/shop' => 3];
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     $account = secretsAccount($workspace);
-    secretsAccount($workspace, mount: 'kv');
     $machine = secretsMachine($workspace);
-    $transactions = 0;
-    Event::listen(TransactionBeginning::class, function () use (&$transactions) {
-        $transactions++;
+    $older = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $older->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    $newer = secretsDeploy($machine, ['APP_ENV' => 'production']);
+    $newer->forceFill(['state' => 'succeeded', 'finished_at' => now()->addSecond()])->save();
+    $entry = [$machine->id.':shop' => ['machine' => $machine->id, 'service' => 'shop', 'job' => $older->id, 'versions' => ['secret/shop' => 3], 'newer' => []]];
+
+    // The older deploy decided before the newer one finished, and its write commits right after the newer one read the accounts.
+    $committed = false;
+    Integration::retrieved(function (Integration $loaded) use ($account, $entry, &$committed) {
+        if (! $committed && $loaded->id === $account->id) {
+            $committed = true;
+            DB::table('integrations')->where('id', $account->id)->update(['settings' => json_encode(['apps' => $entry])]);
+        }
     });
+    SecretRotation::deployed($newer);
 
-    $plain = secretsDeploy($machine, ['APP_ENV' => 'production']);
-    $plain->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
-    $transactions = 0;
-    SecretRotation::deployed($plain);
-    expect($transactions)->toBe(0);
-
-    // One that reads from the first account locks that one only, and the next plain deploy only that one again.
-    $live = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
-    $live->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
-    $transactions = 0;
-    SecretRotation::deployed($live);
-    expect($transactions)->toBe(1)->and($account->refresh()->setting('apps'))->toHaveKey($machine->id.':shop');
-    $again = secretsDeploy($machine, ['APP_ENV' => 'production']);
-    $again->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
-    $transactions = 0;
-    SecretRotation::deployed($again);
-    expect($transactions)->toBe(1)->and($account->refresh()->setting('apps'))->toBe([]);
+    expect($committed)->toBeTrue()
+        ->and($account->refresh()->setting('apps'))->toBe([]);
 });
 
 test('an older deploy that reports after a newer one, even while that one is deciding, never changes what the newer one kept', function (array $env, ?array $kept) {
