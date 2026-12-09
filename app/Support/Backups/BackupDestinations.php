@@ -7,7 +7,9 @@ use App\Models\Machine;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\DaemonJobQueue;
+use App\Support\Edition;
 use App\Support\Integrations\Storage\BackupStorage;
+use App\Support\Updates\PanelBackups;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
@@ -73,6 +75,26 @@ class BackupDestinations
         }
 
         return ['name' => trim($data['name']), 'settings' => $settings];
+    }
+
+    /**
+     * Checks an S3 destination's new fields, as s3() does. ServerOS's own
+     * backups may go there: then only the install's admin can point it
+     * elsewhere, though anyone can still rename it.
+     *
+     * @param  array<string, mixed>  $input
+     * @return array{name: string, settings: array{endpoint: string, region: string, bucket: string, access_key: string, secret_key: string, path_style: bool, prefix: string}}
+     *
+     * @throws ValidationException
+     */
+    public function changeS3(BackupDestination $destination, array $input, User $by): array
+    {
+        $data = $this->s3($input, $destination->settings);
+        if ($data['settings'] != $destination->settings && PanelBackups::uses($destination) && ! Edition::installAdmin($by, $destination->workspace)) {
+            throw ValidationException::withMessages(['probe' => __('ServerOS’s own backups go to this destination, so only the install’s admin can change where it points. You can still rename it.')]);
+        }
+
+        return $data;
     }
 
     /**
@@ -146,10 +168,17 @@ class BackupDestinations
     /**
      * Removes a destination. Machines that used it stop backing up, and its
      * key stops working on the machine that took its backups. Backups
-     * already there are left alone.
+     * already there are left alone. The one ServerOS's own backups go to
+     * can't be removed until they go somewhere else.
+     *
+     * @throws ValidationException with a `destination` error when ServerOS's own backups go there
      */
     public function remove(BackupDestination $destination, User $by): void
     {
+        if (PanelBackups::uses($destination)) {
+            throw ValidationException::withMessages(['destination' => __('ServerOS’s own backups go to this destination. Choose another one for them in Settings › General first.')]);
+        }
+
         $destination->machines()->update(['backup_schedule' => 'off']);
         $receiver = $destination->type === 'machine' ? $destination->machine : null;
         $this->storage->destinationRemoved($destination);

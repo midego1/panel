@@ -1,9 +1,11 @@
 <?php
 
 use App\Console\Commands\PanelBackupUpload;
+use App\Mcp\Scopes;
 use App\Models\Activity;
 use App\Models\BackupDestination;
 use App\Models\Machine;
+use App\Models\McpToken;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Activity\ActivityLine;
@@ -88,6 +90,7 @@ test('backups stay on the server until a destination and a recovery key are chos
             ->where('panelBackups.offsite.destinationId', null)
             ->where('panelBackups.offsite.key', null)
             ->where('panelBackups.offsite.pendingKey', null)
+            ->where('panelBackups.offsite.staleSince', null)
             ->where('panelBackups.offsite.keep', 14));
 });
 
@@ -155,6 +158,95 @@ test('only this workspace’s S3 destinations can be chosen', function () {
     }
 
     expect(PanelBackups::offsite()['destination'])->toBeNull();
+});
+
+test('the panel’s destination can’t be removed, and only the install’s admin can point it elsewhere', function () {
+    FakeS3Bucket::fake();
+    $workspace = Workspace::factory()->create();
+    $destination = offsiteDestination($workspace, 'R2');
+    offsiteKey();
+    PanelBackups::saveOffsite($destination->id, 5);
+    $admin = User::factory()->create();
+    $workspace->members()->attach($admin, ['role' => 'admin']);
+    $form = fn (array $change = []) => $change + ['name' => 'R2', 'endpoint' => 'storage.example.com', 'region' => 'auto', 'bucket' => 'panel-test', 'access_key' => 'test-access', 'prefix' => 'backups'];
+
+    foreach ([$admin, $workspace->owner] as $user) {
+        $this->actingAs($user)->delete($workspace->url()."/backup-destinations/{$destination->id}")
+            ->assertSessionHasErrors(['destination' => 'ServerOS’s own backups go to this destination. Choose another one for them in Settings › General first.']);
+    }
+    expect(BackupDestination::query()->whereKey($destination->id)->exists())->toBeTrue();
+
+    $this->actingAs($admin)->put($workspace->url()."/backup-destinations/{$destination->id}", $form(['bucket' => 'somewhere-else']))
+        ->assertSessionHasErrors(['probe' => 'ServerOS’s own backups go to this destination, so only the install’s admin can change where it points. You can still rename it.']);
+    expect($destination->fresh()->settings['bucket'])->toBe('panel-test');
+
+    $this->actingAs($admin)->put($workspace->url()."/backup-destinations/{$destination->id}", $form(['name' => 'R2 EU']))->assertSessionHasNoErrors();
+    $this->actingAs($workspace->owner)->put($workspace->url()."/backup-destinations/{$destination->id}", $form(['name' => 'R2 EU', 'bucket' => 'somewhere-else']))->assertSessionHasNoErrors();
+    expect($destination->fresh())->name->toBe('R2 EU')->settings->bucket->toBe('somewhere-else');
+
+    // Once the panel sends elsewhere, it's an ordinary destination again.
+    PanelBackups::saveOffsite(null, 5);
+    $this->actingAs($admin)->delete($workspace->url()."/backup-destinations/{$destination->id}")->assertSessionHasNoErrors();
+    expect(BackupDestination::query()->whereKey($destination->id)->exists())->toBeFalse();
+});
+
+test('the panel’s destination can’t be removed over MCP or the API either', function () {
+    $workspace = Workspace::factory()->create();
+    $destination = offsiteDestination($workspace, 'R2');
+    offsiteKey();
+    PanelBackups::saveOffsite($destination->id, 5);
+    [, $apiKey] = McpToken::issueKey($workspace, $workspace->owner, 'CI', Scopes::ALL, McpToken::API);
+
+    $mcp = mcpCall($workspace, mcpKey($workspace), 'remove_backup_destination', ['destination' => 'R2', 'confirm' => 'R2']);
+    expect($mcp['error'])->toBeTrue()
+        ->and($mcp['text'])->toContain('ServerOS’s own backups go to this destination. Choose another one for them in Settings › General first.');
+
+    $this->withHeader('Authorization', "Bearer {$apiKey}")->deleteJson("/api/v1/backups/destinations/{$destination->id}", ['confirm' => 'R2'])
+        ->assertStatus(422)
+        ->assertJsonPath('error.type', 'unprocessable')
+        ->assertJsonPath('error.message', 'ServerOS’s own backups go to this destination. Choose another one for them in Settings › General first.');
+
+    expect(BackupDestination::query()->whereKey($destination->id)->exists())->toBeTrue()
+        ->and(PanelBackups::offsite()['destination']?->id)->toBe($destination->id)
+        ->and(Activity::query()->where('action', 'backup_destination.remove')->exists())->toBeFalse();
+
+    PanelBackups::saveOffsite(null, 5);
+    expect(mcpCall($workspace, mcpKey($workspace), 'remove_backup_destination', ['destination' => 'R2', 'confirm' => 'R2'])['error'])->toBeFalse()
+        ->and(BackupDestination::query()->whereKey($destination->id)->exists())->toBeFalse();
+});
+
+test('a workspace that holds the panel’s destination can’t be deleted until the panel sends elsewhere', function () {
+    $workspace = Workspace::factory()->create();
+    $destination = offsiteDestination($workspace, 'R2');
+    offsiteKey();
+    PanelBackups::saveOffsite($destination->id, 5);
+    $delete = fn () => $this->actingAs($workspace->owner)->delete($workspace->url().'/settings/workspace', ['confirmation' => $workspace->slug]);
+
+    $delete()->assertSessionHasErrors(['confirmation' => "ServerOS’s own backups go to R2 in {$workspace->name}. Choose another destination for them in Settings › General first."]);
+    expect(Workspace::query()->whereKey($workspace->id)->exists())->toBeTrue()
+        ->and(PanelBackups::offsite()['destination']?->id)->toBe($destination->id);
+
+    PanelBackups::saveOffsite(null, 5);
+    $delete()->assertSessionHasNoErrors();
+    expect(Workspace::query()->whereKey($workspace->id)->exists())->toBeFalse();
+});
+
+test('the install’s admin can’t delete their account while it would take the panel’s destination with it', function () {
+    $workspace = Workspace::factory()->create();
+    $destination = offsiteDestination($workspace, 'R2');
+    offsiteKey();
+    PanelBackups::saveOffsite($destination->id, 5);
+    $owner = $workspace->owner;
+    $delete = fn () => $this->actingAs($owner)->delete(route('profile.destroy'), ['password' => 'password']);
+
+    $delete()->assertSessionHasErrors(['account' => "ServerOS’s own backups go to R2 in {$workspace->name}. Choose another destination for them in Settings › General first."]);
+    expect($owner->fresh())->not->toBeNull()
+        ->and(BackupDestination::query()->whereKey($destination->id)->exists())->toBeTrue();
+
+    PanelBackups::saveOffsite(null, 5);
+    $delete()->assertSessionHasNoErrors();
+    expect($owner->fresh())->toBeNull()
+        ->and(Workspace::query()->whereKey($workspace->id)->exists())->toBeFalse();
 });
 
 test('a destination removed some other way shows, and nothing is sent', function () {
@@ -408,4 +500,30 @@ test('serveros-panel hands the backup over, then finishes or discards it, and th
             ->where('panelBackups.offsite.sentAt', $offsite['sent_at']?->toIso8601String())
             ->whereNot('panelBackups.offsite.failedAt', null));
     unlink($tar);
+});
+
+test('the settings say when nothing has got there for two backups’ time', function () {
+    $workspace = Workspace::factory()->create();
+    $destination = offsiteDestination($workspace);
+    offsiteKey();
+    $this->travelTo(now()->startOfDay()->addHours(3));
+    PanelBackups::saveOffsite($destination->id, 5);
+    $since = PanelBackups::offsite()['since'];
+
+    expect(PanelBackups::staleSince())->toBeNull();
+    $this->travel(2)->days();
+    $this->travel(7)->hours();
+    expect(PanelBackups::staleSince()?->toIso8601String())->toBe($since?->toIso8601String());
+
+    PanelBackups::recordSent();
+    expect(PanelBackups::staleSince())->toBeNull();
+    $this->travel(3)->days();
+    expect(PanelBackups::staleSince())->not->toBeNull();
+
+    // A weekly backup has a week each.
+    PanelBackups::save(['frequency' => 'weekly', 'weekday' => 0, 'time' => '03:17', 'keep' => 14]);
+    expect(PanelBackups::staleSince())->toBeNull();
+
+    $this->actingAs($workspace->owner)->get($workspace->url().'/settings/general')
+        ->assertInertia(fn (Assert $page) => $page->where('panelBackups.offsite.staleSince', null));
 });

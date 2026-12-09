@@ -4,6 +4,7 @@ namespace App\Http\Requests\Settings;
 
 use App\Concerns\PasswordValidationRules;
 use App\Models\User;
+use App\Support\Updates\PanelBackups;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -48,6 +49,12 @@ class ProfileDeleteRequest extends FormRequest
             $shared = self::sharedWorkspaces($user);
             if ($shared !== []) {
                 $validator->errors()->add('account', 'You own '.implode(', ', $shared).', which other people are in. Delete it, or ask us to hand it over, before you delete your account.');
+            }
+            // Deleting the account deletes the workspaces only its owner is in, and their destinations.
+            foreach ($user->ownedWorkspaces()->get() as $workspace) {
+                if (($why = PanelBackups::blocksDeleting($workspace)) !== null) {
+                    $validator->errors()->add('account', $why);
+                }
             }
         }];
     }

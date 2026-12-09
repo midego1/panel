@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Activity\ActivityLine;
 use App\Support\Monitors\HostResolver;
+use App\Support\Updates\PanelBackups;
 use Illuminate\Support\Sleep;
 use Illuminate\Testing\TestResponse;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -294,4 +295,21 @@ test('disconnecting with the keys ticked deletes the account token ServerOS made
         ->and($this->r2->made)->toBe([])
         ->and($this->r2->buckets)->toHaveKey('default/serveros-acme-backups')
         ->and(BackupDestination::query()->count())->toBe(0);
+});
+
+test('disconnecting with the keys ticked keeps the key and destination ServerOS’s own backups go to, and says so', function () {
+    $workspace = r2Workspace();
+    $integration = r2Account($workspace);
+    r2SetUp($workspace, $integration)->assertSessionHasNoErrors();
+    $bucket = IntegrationBucket::query()->sole();
+    PanelBackups::saveOffsite($bucket->backup_destination_id, 5);
+
+    $this->delete($workspace->url('/integrations/'.$integration->id), ['choices' => ['keys'], 'confirm' => 'Acme'])
+        ->assertRedirect()
+        ->assertInertiaFlash('toast.message', "Disconnected Acme. The buckets and backups stay at Cloudflare R2. The key for {$bucket->bucket} stays, since ServerOS’s own backups go there. Choose another destination for them in Settings › General, then delete it at Cloudflare R2.");
+
+    expect($this->r2->called())->not->toContain('DELETE accounts/'.FakeR2::ACCOUNT.'/tokens/'.$bucket->key_id)
+        ->and(BackupDestination::query()->whereKey($bucket->backup_destination_id)->exists())->toBeTrue()
+        ->and(PanelBackups::offsite()['missing'])->toBeFalse()
+        ->and(Activity::query()->where('action', 'backup_destination.remove')->exists())->toBeFalse();
 });

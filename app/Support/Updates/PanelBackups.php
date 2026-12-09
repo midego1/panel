@@ -116,6 +116,25 @@ final class PanelBackups
     }
 
     /**
+     * Why this workspace can't be deleted yet, on its own or with its owner's
+     * account: it holds the destination the install's own backups go to,
+     * which deleting it would delete too.
+     */
+    public static function blocksDeleting(Workspace $workspace): ?string
+    {
+        $chosen = DB::table('install_identity')->where('id', 1)->value('backup_destination_id');
+        $name = is_numeric($chosen) ? BackupDestination::query()->whereKey((int) $chosen)->where('workspace_id', $workspace->id)->value('name') : null;
+
+        if ($name === null) {
+            return null;
+        }
+        $replace = ['destination' => $name, 'workspace' => $workspace->name];
+        $text = 'ServerOS’s own backups go to :destination in :workspace. Choose another destination for them in Settings › General first.';
+
+        return is_string($line = __($text, $replace)) ? $line : strtr($text, [':destination' => $name, ':workspace' => $workspace->name]);
+    }
+
+    /**
      * A new key's public half, kept aside: backups keep using the current
      * key until someone proves they saved the new one (confirmKey).
      */
@@ -157,6 +176,22 @@ final class PanelBackups
         ]);
     }
 
+    /**
+     * Since when nothing has got there, when that's longer than two backups'
+     * time (and a few hours): null while things look fine.
+     */
+    public static function staleSince(): ?CarbonImmutable
+    {
+        $offsite = self::offsite();
+        $from = $offsite['sent_at'] ?? $offsite['since'];
+        if (($offsite['destination'] === null && ! $offsite['missing']) || $from === null) {
+            return null;
+        }
+        $days = self::settings()['frequency'] === 'weekly' ? 7 : 1;
+
+        return $from->addDays(2 * $days)->addHours(6)->isPast() ? $from : null;
+    }
+
     /** The install's id, so two installs sending to one bucket never remove each other's backups. */
     public static function installId(): string
     {
@@ -166,7 +201,7 @@ final class PanelBackups
     }
 
     /**
-     * @return array{frequency: 'daily'|'weekly', time: string, weekday: int, keep: int, updater: bool, offsite: array{destinationId: int|null, destinationName: string|null, missing: bool, keep: int, key: string|null, pendingKey: string|null, sentAt: string|null, failedAt: string|null, error: string|null, destinations: list<array{id: int, name: string, where: string}>}}
+     * @return array{frequency: 'daily'|'weekly', time: string, weekday: int, keep: int, updater: bool, offsite: array{destinationId: int|null, destinationName: string|null, missing: bool, keep: int, key: string|null, pendingKey: string|null, sentAt: string|null, failedAt: string|null, error: string|null, staleSince: string|null, destinations: list<array{id: int, name: string, where: string}>}}
      */
     public static function props(Workspace $workspace): array
     {
@@ -187,6 +222,7 @@ final class PanelBackups
                 'sentAt' => $offsite['sent_at']?->toIso8601String(),
                 'failedAt' => $offsite['failed_at']?->toIso8601String(),
                 'error' => $offsite['error'],
+                'staleSince' => self::staleSince()?->toIso8601String(),
                 'destinations' => $destinations,
             ],
         ];
