@@ -67,7 +67,7 @@ final class AddBackupDestination extends Tool
             'type' => ['nullable', 'string', Rule::in(BackupDestination::TYPES)],
             'machine' => ['nullable', 'max:120', BackupView::reference()],
         ])['type'] ?? (isset($arguments['machine']) ? 'machine' : 's3');
-        BackupView::throttle($context, 'add', 'That’s a lot of destinations added in a minute.');
+        BackupView::throttle($context, 'That’s a lot of destinations added in a minute.');
 
         try {
             if ($type === 's3') {

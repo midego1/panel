@@ -225,6 +225,18 @@ test('check_backup_destination says why a bucket turns the upload down', functio
         ->and($r2->fresh()->status)->toBe('ready');
 });
 
+test('check_backup_destination never names the endpoint, as the list doesn’t', function () {
+    [$workspace, , $key] = destToolSetup();
+    $r2 = destToolBucket($workspace);
+    $r2->forceFill(['settings' => [...$r2->settings, 'endpoint' => 'minio.internal.example:9000']])->save();
+
+    $result = mcpCall($workspace, $key, 'check_backup_destination', ['destination' => 'R2']);
+
+    expect($result['data'])->toMatchArray(['ok' => false, 'problem' => "Couldn't reach the storage endpoint, or it points into a private network."])
+        ->and($result['text'])->not->toContain('minio.internal')
+        ->and(destApi('POST', "backups/destinations/{$r2->id}/check", McpToken::issueKey($workspace, $workspace->owner, 'CI', Scopes::ALL, McpToken::API)[1])->json('data.problem'))->toBe("Couldn't reach the storage endpoint, or it points into a private network.");
+});
+
 test('check_backup_destination looks at a machine’s set up and whether it’s online', function () {
     [$workspace, , $key] = destToolSetup();
     $vault = destToolMachine($workspace, 'vault');
@@ -244,15 +256,22 @@ test('check_backup_destination looks at a machine’s set up and whether it’s 
         ->and(destToolPuts())->toBe(0);
 });
 
-test('checks and adds are rate limited per person', function () {
+test('checks and adds share one limit per person with the Backups page: 20 a minute in all', function () {
     [$workspace, , $key] = destToolSetup();
-    destToolBucket($workspace);
-    foreach (range(1, 20) as $_) {
-        RateLimiter::hit("mcp-backup-destinations:check:{$workspace->id}:{$workspace->owner->id}", 60);
+    $r2 = destToolBucket($workspace);
+    foreach (range(1, 18) as $_) {
+        RateLimiter::hit("backup-destinations:{$workspace->id}:{$workspace->owner->id}", 60);
     }
 
-    expect(mcpCall($workspace, $key, 'check_backup_destination', ['destination' => 'R2'])['text'])->toContain('That’s a lot of checks in a minute.')
-        ->and(destToolPuts())->toBe(0);
+    $this->actingAs($workspace->owner)->put($workspace->url()."/backup-destinations/{$r2->id}", [...destToolS3Fields(['name' => 'R2']), 'secret_key' => ''])->assertSessionHasNoErrors();
+    expect(mcpCall($workspace, $key, 'check_backup_destination', ['destination' => 'R2'])['data']['ok'])->toBeTrue()
+        ->and(destToolPuts())->toBe(2)
+        ->and(mcpCall($workspace, $key, 'check_backup_destination', ['destination' => 'R2'])['text'])->toContain('That’s a lot of checks in a minute.')
+        ->and(mcpCall($workspace, $key, 'add_backup_destination', destToolS3Fields())['text'])->toContain('That’s a lot of destinations added in a minute.');
+    $this->actingAs($workspace->owner)->post($workspace->url().'/backup-destinations', destToolS3Fields())->assertStatus(429);
+
+    expect(destToolPuts())->toBe(2)
+        ->and(BackupDestination::query()->count())->toBe(1);
 });
 
 test('remove_backup_destination needs the name typed back, and turns off the schedules that used it', function () {
@@ -357,6 +376,17 @@ test('the API refuses a secret in the query string, where access logs would keep
         destApi('POST', "backups/destinations?{$query}", $key, $body)->assertStatus(400)
             ->assertJsonPath('error.type', 'secret_in_query')
             ->assertJsonPath('error.message', "Send {$field} in the JSON body, not the query string: query strings end up in access logs.");
+    }
+
+    // The generic tool route doesn't read the query, but turns a secret there down the same way.
+    destApi('POST', 'tools/add_backup_destination?secret_key='.DEST_SECRET, $key, $fields)->assertStatus(400)
+        ->assertJsonPath('error.type', 'secret_in_query')
+        ->assertJsonPath('error.message', 'Send secret_key in the JSON body, not the query string: query strings end up in access logs.');
+
+    foreach (['x[secret_key]', 'x[y][0][access_key]'] as $nested) {
+        destApi('POST', 'backups/destinations?'.$nested.'='.DEST_SECRET, $key, $fields)->assertStatus(400)
+            ->assertJsonPath('error.type', 'secret_in_query')
+            ->assertJsonPath('error.message', "Send {$nested} in the JSON body, not the query string: query strings end up in access logs.");
     }
 
     expect(BackupDestination::query()->count())->toBe(0)
