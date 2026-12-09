@@ -66,19 +66,27 @@ final class Connections
         $env = array_map('strval', (array) ($spec['env'] ?? []));
         $port = (string) ($spec['port'] ?? $env['PORT'] ?? '');
         $get = fn (string $key, string $default = '') => $env[$key] ?? $default;
-        $url = fn (string $scheme, string $user, string $password, string $path = '') => $openBao && array_filter([$user, $password, ltrim($path, '/')], SecretReferences::isReference(...)) !== []
-            ? null
-            : $scheme.'://'.rawurlencode($user).':'.rawurlencode($password)."@{$host}:{$port}{$path}";
+        $references = [];
+        $url = function (string $scheme, string $user, string $password, string $path = '') use ($openBao, $host, $port, &$references): ?string {
+            $held = $openBao ? array_filter([$user, $password, ltrim($path, '/')], SecretReferences::isReference(...)) : [];
+            if ($held !== []) {
+                array_push($references, ...array_values($held));
+
+                return null;
+            }
+
+            return $scheme.'://'.rawurlencode($user).':'.rawurlencode($password)."@{$host}:{$port}{$path}";
+        };
 
         $settings = $this->settings($template, $get, $url, $host, $port);
         $given = array_filter($settings, fn (?string $value) => $value !== null);
         $leftOut = array_keys(array_diff_key($settings, $given));
         $uncovered = array_filter($leftOut, fn (string $name) => ! SecretReferences::isReference($app[$name] ?? null));
         if ($uncovered !== [] && array_filter($given, SecretReferences::isReference(...)) === []) {
-            throw new RuntimeException(__('The database’s login (:names) is kept in OpenBao, which ServerOS never reads, so it can’t build :url for the app. Store the whole :url in OpenBao and give the app a reference to it, or give the database a plain login.', [
-                'names' => implode(', ', array_keys(array_filter($env, SecretReferences::isReference(...)))),
-                'url' => implode(', ', $leftOut),
-            ]));
+            // In English, like the link's other errors: it's stored on the link.
+            $names = implode(', ', array_keys(array_filter($env, fn (string $value) => in_array($value, $references, true))));
+            $urls = implode(', ', $uncovered);
+            throw new RuntimeException("The database’s login ({$names}) is kept in OpenBao, which ServerOS never reads, so it can’t build {$urls} for the app. Store the whole {$urls} in OpenBao and give the app a reference to it, or give the database a plain login.");
         }
 
         return $given;

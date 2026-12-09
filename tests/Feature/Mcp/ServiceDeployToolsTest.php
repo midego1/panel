@@ -321,7 +321,8 @@ test('get_connection refuses a MongoDB whose login is in OpenBao, saying why, in
     $template = app(ServiceTemplateCatalog::class)->find('mongodb');
     DaemonJob::query()->create(['id' => (string) Str::uuid(), 'machine_id' => $machine->id, 'kind' => 'deploy', 'service' => 'mongo', 'state' => 'succeeded', 'log' => [],
         'command' => ['job' => ['type' => 'deploy', 'service' => 'mongo', 'commit' => sha1("mongodb\n".json_encode($template->files)), 'port' => 27017,
-            'env' => ['MONGO_USER' => 'bao://secret/mongo#user', 'MONGO_PASSWORD' => 'bao://secret/mongo#password']]]]);
+            // BACKUP_KEY is a reference too, but not part of the login, so the refusal doesn't name it.
+            'env' => ['MONGO_USER' => 'bao://secret/mongo#user', 'MONGO_PASSWORD' => 'bao://secret/mongo#password', 'BACKUP_KEY' => 'bao://secret/mongo#backup']]]]);
     $credentials = ['url' => 'https://bao.example.com:8200', 'secret' => 'hvs.token', 'mount' => 'secret', 'namespace' => ''];
     Integration::query()->create(['workspace_id' => $workspace->id, 'provider' => 'openbao', 'label' => 'bao.example.com', 'fingerprint' => Integration::fingerprintOf('openbao', $credentials),
         'credentials' => $credentials, 'meta' => ['address' => $credentials['url'], 'mount' => 'secret', 'kv' => 2, 'auth' => 'token'], 'status' => Integration::CONNECTED]);
