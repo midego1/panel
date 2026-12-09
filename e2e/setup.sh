@@ -135,38 +135,56 @@ union_merge() {
     gitc add "$file"
 }
 
-# Only what's trivial is settled: translation files (their own script) and docs.
+# Only what's trivial is settled: translation files (their own script), docs,
+# and files the kit has a resolution for (merges/NAME/FILE), made for exactly
+# these two sides (FILE.sides holds their blob ids). Each is said in the log.
 settle_conflicts() {
-    local file
+    local name=$1 file kept sides
     if gitc diff --name-only --diff-filter=U | grep -q '^lang/.*\.json$'; then
         (cd "$DIR" && "${RUNNER[@]}" php scripts/lang.php merge)
     fi
     for file in $(gitc diff --name-only --diff-filter=U); do
+        kept=$HERE/merges/$name/$file
         case $file in
             docs/*.md) union_merge "$file"; log "kept both sides of $file (docs only)" ;;
+            *)
+                [ -f "$kept" ] || continue
+                sides="$(gitc rev-parse ":2:$file") $(gitc rev-parse ":3:$file")"
+                if [ "$sides" != "$(cat "$kept.sides")" ]; then
+                    log "the kit's resolution of $file was made for other versions of it; not used"
+                    continue
+                fi
+                # Read as root: the panel's user may not see the kit's folder.
+                "${RUNNER[@]}" tee "$DIR/$file" <"$kept" >/dev/null || return 1
+                cmp -s "$kept" "$DIR/$file" || return 1
+                gitc add "$file" || return 1
+                echo "CONFLICT RESOLVED FOR THE TEST ONLY: $file (both sides kept, from e2e/merges/$name)" | tee -a "$STATE/$name.conflicts"
+                ;;
         esac
     done
-    [ -z "$(gitc diff --name-only --diff-filter=U)" ]
+    [ -z "$(gitc diff --name-only --diff-filter=U)" ] || return 1
+    # Nothing settled may keep a conflict marker (this runs where set -e is off).
+    ! gitc diff --cached --name-only -z | (cd "$DIR" && xargs -0r grep -lE '^(<<<<<<<|>>>>>>>) ')
 }
 
-# merge_branches NAME BRANCH...  (in $DIR; makes $TEST_BRANCH unless it's current)
+# merge_branches NAME REF...  (in $DIR; makes $TEST_BRANCH unless it's current)
 merge_branches() {
     local name=$1 inputs branch
     shift
-    inputs=$(for branch in "$@"; do gitc rev-parse "origin/$branch"; done)
+    inputs=$(for branch in "$@"; do gitc rev-parse "$branch^{commit}"; done)
     if [ -f "$STATE/$name.inputs" ] && [ "$(cat "$STATE/$name.inputs")" = "$inputs" ] \
         && [ "$(gitc rev-parse --abbrev-ref HEAD)" = "$TEST_BRANCH" ]; then
         log "$name: $TEST_BRANCH already merged from these commits"
         return 0
     fi
-    rm -f "$STATE/$name.inputs"
+    rm -f "$STATE/$name.inputs" "$STATE/$name.conflicts"
     gitc merge --abort 2>/dev/null || true
     gitc reset -q --hard
-    gitc checkout -q -B "$TEST_BRANCH" "origin/$1"
+    gitc checkout -q -B "$TEST_BRANCH" "$1"
     shift
     for branch in "$@"; do
-        if ! gitc merge --no-ff --no-edit "origin/$branch"; then
-            if settle_conflicts; then
+        if ! gitc merge --no-ff --no-edit "$branch"; then
+            if settle_conflicts "$name"; then
                 gitc commit --no-edit -q
             else
                 echo "Conflicts merging $branch into $name that need a person:"
@@ -179,37 +197,46 @@ merge_branches() {
     printf '%s' "$inputs" >"$STATE/$name.inputs"
 }
 
-step "panel sources: $PANEL_BRANCHES"
+step "panel sources: $PANEL_REFS"
 RUNNER=(runuser -u "$PANEL_USER" -- env HOME="$E2E_ROOT/home")
 DIR=$PANEL_DIR
 [ -d "$PANEL_DIR/.git" ] || "${RUNNER[@]}" git clone -q "$PANEL_REPO" "$PANEL_DIR"
+gitc remote get-url upstream >/dev/null 2>&1 || gitc remote add upstream "$PANEL_UPSTREAM"
 gitc fetch -q origin
-# shellcheck disable=SC2086  # a list of branch names
-merge_branches panel $PANEL_BRANCHES
+gitc fetch -q upstream
+# A new merge resets the tree, test patch and all; it is applied again below.
+# shellcheck disable=SC2086  # a list of refs
+merge_branches panel $PANEL_REFS
 for branch in $PANEL_STACK; do
-    gitc merge-base --is-ancestor "origin/$branch" HEAD || die_setup "origin/$branch is not inside the merged panel"
+    gitc merge-base --is-ancestor "$branch" HEAD || die_setup "$branch is not inside the merged panel"
 done
-for branch in $PANEL_BRANCHES $PANEL_STACK; do
-    echo "    $branch $(gitc rev-parse --short "origin/$branch")"
+for branch in $PANEL_REFS; do
+    echo "    $branch $(gitc rev-parse --short "$branch^{commit}")"
 done
-ok "$TEST_BRANCH is $(gitc rev-parse --short HEAD)"
+[ ! -f "$STATE/panel.conflicts" ] || sed 's/^/    /' "$STATE/panel.conflicts"
+# Off unless a scenario creates storage/app/e2e-wrap-path: then each wrap carries
+# the path the daemon (serveroshq/daemon#55) checks. The panel doesn't send it yet.
+# Over standard input: the panel's user may not see the kit's folder.
+gitc apply --reverse --check <"$HERE/patches/panel-e2e-wrap-path.patch" 2>/dev/null \
+    || gitc apply <"$HERE/patches/panel-e2e-wrap-path.patch"
+! grep -rlE '^(<<<<<<<|>>>>>>>) ' "$PANEL_DIR/app" "$PANEL_DIR/tests" || die_setup "the merged panel has conflict markers"
+ok "$TEST_BRANCH is $(gitc rev-parse --short HEAD), wrap path patch applied"
 
-step "daemon sources: $DAEMON_BRANCHES"
+step "daemon sources: $DAEMON_REFS"
 RUNNER=()
 DIR=$DAEMON_DIR
 [ -d "$DAEMON_DIR/.git" ] || git clone -q "$DAEMON_REPO" "$DAEMON_DIR"
 gitc remote get-url upstream >/dev/null 2>&1 || gitc remote add upstream "$DAEMON_UPSTREAM"
 gitc fetch -q origin
-gitc fetch -q upstream
+gitc fetch -q --tags upstream
 # A new merge resets the tree, test patch and all; it is applied again below.
-# shellcheck disable=SC2086  # a list of branch names
-merge_branches daemon $DAEMON_BRANCHES
-for branch in $DAEMON_BRANCHES; do
-    echo "    $branch $(gitc rev-parse --short "origin/$branch")"
+# shellcheck disable=SC2086  # a list of refs
+merge_branches daemon $DAEMON_REFS
+for branch in $DAEMON_REFS; do
+    echo "    $branch $(gitc rev-parse --short "$branch^{commit}")"
 done
-# The "old" daemon: where the OpenBao branch left upstream, so it has no deploy_secrets.
-read -r first_daemon_branch _ <<<"$DAEMON_BRANCHES"
-old_base=$(gitc merge-base "origin/$first_daemon_branch" upstream/main)
+# The "old" daemon: upstream just before deploy_secrets.
+old_base=$(gitc rev-parse "$OLD_DAEMON_REF^{commit}")
 if [ -e "$OLD_DAEMON_DIR/.git" ]; then
     git -C "$OLD_DAEMON_DIR" checkout -q --detach "$old_base"
 else
@@ -221,7 +248,19 @@ if grep -q deploy_secrets "$OLD_DAEMON_DIR/crates/daemon-protocol/src/messages.r
 fi
 git -C "$DAEMON_DIR" apply --reverse --check "$HERE/patches/daemon-e2e-extra-ca.patch" 2>/dev/null \
     || git -C "$DAEMON_DIR" apply "$HERE/patches/daemon-e2e-extra-ca.patch"
-ok "$TEST_BRANCH is $(gitc rev-parse --short HEAD), old daemon is ${old_base:0:7}, test CA patch applied"
+# The gateway docker/self-hosted/Dockerfile builds, at the tag and commit it pins.
+dockerfile=$PANEL_DIR/docker/self-hosted/Dockerfile
+pinned_ref=$(sed -n 's/^ARG DAEMON_REF=//p' "$dockerfile")
+pinned_commit=$(sed -n 's/^ARG DAEMON_COMMIT=//p' "$dockerfile")
+[ -n "$pinned_ref" ] || die_setup "no ARG DAEMON_REF in $dockerfile"
+[ "$(gitc rev-parse "$pinned_ref^{commit}")" = "$pinned_commit" ] || die_setup "the tag $pinned_ref is not $pinned_commit, as the Dockerfile says"
+if [ -e "$PINNED_GATEWAY_DIR/.git" ]; then
+    git -C "$PINNED_GATEWAY_DIR" checkout -q --detach "$pinned_commit"
+else
+    gitc worktree add -q --detach "$PINNED_GATEWAY_DIR" "$pinned_commit"
+fi
+printf '%s %s\n' "$pinned_ref" "$pinned_commit" >"$STATE/gateway-pinned.ref"
+ok "$TEST_BRANCH is $(gitc rev-parse --short HEAD), old daemon is ${old_base:0:7}, pinned gateway is $pinned_ref (${pinned_commit:0:7}), test CA patch applied"
 
 # ---------------------------------------------------------------- build daemons
 step "build daemons and gateway (the first run takes a while)"
@@ -233,10 +272,14 @@ build_daemon() {
 }
 build_daemon "$DAEMON_DIR" "$DAEMON_VERSION" "$E2E_ROOT/target" -p serverosd -p serveros-gateway
 build_daemon "$OLD_DAEMON_DIR" "$OLD_DAEMON_VERSION" "$E2E_ROOT/target-old" -p serverosd
+(cd "$PINNED_GATEWAY_DIR" && CARGO_TARGET_DIR=$E2E_ROOT/target-pinned cargo build --release --locked -p serveros-gateway)
+install -m 0755 "$E2E_ROOT/target-pinned/release/serveros-gateway" "$E2E_ROOT/bin/serveros-gateway-pinned"
 install -m 0755 "$E2E_ROOT/target/release/serverosd" "$E2E_ROOT/bin/serverosd"
 install -m 0755 "$E2E_ROOT/target-old/release/serverosd" "$E2E_ROOT/bin/serverosd-old"
 # Moved into place, so a running gateway doesn't make the copy fail.
-install -m 0755 "$E2E_ROOT/target/release/serveros-gateway" "$E2E_ROOT/bin/serveros-gateway.new"
+install -m 0755 "$E2E_ROOT/target/release/serveros-gateway" "$E2E_ROOT/bin/serveros-gateway-test"
+# The gateway the service runs; the gateway-pin scenario swaps it for the pinned one and back.
+install -m 0755 "$E2E_ROOT/bin/serveros-gateway-test" "$E2E_ROOT/bin/serveros-gateway.new"
 mv "$E2E_ROOT/bin/serveros-gateway.new" "$E2E_ROOT/bin/serveros-gateway"
 new_banner=$("$E2E_ROOT/bin/serverosd" version)
 old_banner=$("$E2E_ROOT/bin/serverosd-old" version)
@@ -319,6 +362,8 @@ if [ -z "$role_id" ] || [ -z "$secret_id" ] \
     secret_set APPROLE_SECRET_ID "$(bao write -f -field=secret_id auth/approle/role/serveros/secret-id)"
 fi
 bao_put secret/shop DB_PASSWORD "e2eval-$(openssl rand -hex 20)"
+# A secret the relay can wrap instead of the one asked for (creation-path).
+bao_put secret/e2e-decoy DB_PASSWORD "e2eval-$(openssl rand -hex 20)"
 ok "$(bao version | head -n1)"
 
 # ---------------------------------------------------------------- MinIO
@@ -525,7 +570,31 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 UNIT
+# The panel's scheduler, as a real install runs it every minute. Not started:
+# the rotation scenario runs it for as long as it needs it.
+cat >/etc/systemd/system/serveros-e2e-scheduler.service <<UNIT
+[Unit]
+Description=ServerOS e2e: panel scheduler (schedule:run)
+
+[Service]
+Type=oneshot
+# schedule:run starts some commands in the background (secrets:check among
+# them) and exits; as under cron, they keep running.
+KillMode=process
+User=$PANEL_USER
+WorkingDirectory=$PANEL_DIR
+ExecStart=/usr/bin/php8.4 artisan schedule:run
+UNIT
+cat >/etc/systemd/system/serveros-e2e-scheduler.timer <<UNIT
+[Unit]
+Description=ServerOS e2e: panel scheduler every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+UNIT
 systemctl daemon-reload
+systemctl stop serveros-e2e-scheduler.timer 2>/dev/null || true
 systemctl enable php8.4-fpm serveros-e2e-queue serveros-e2e-gateway >/dev/null 2>&1
 systemctl restart php8.4-fpm serveros-e2e-queue serveros-e2e-gateway
 wait_until 60 "the panel" curl -fsS --cacert "$CA" "$PANEL_URL/up"
@@ -625,12 +694,15 @@ ok
 step "machine $OLD_NODE (daemon without deploy_secrets, $OLD_DAEMON_VERSION)"
 ensure_machine "$OLD_NODE" "$OLD_DAEMON_VERSION"
 ok
+step "machine $NODE2 (test daemon $DAEMON_VERSION, a second one)"
+ensure_machine "$NODE2" "$DAEMON_VERSION"
+ok
 
 # ---------------------------------------------------------------- final checks
 step "the test daemon says it takes deploy secrets, the old one doesn't"
 # The hello that carries it arrives just after the machine shows online.
-new_takes_secrets() { [ "$(machine_json "$NODE" | jq -r .deploySecrets)" = true ]; }
-wait_until 60 "$NODE's hello" new_takes_secrets
+new_takes_secrets() { [ "$(machine_json "$NODE" | jq -r .deploySecrets)" = true ] && [ "$(machine_json "$NODE2" | jq -r .deploySecrets)" = true ]; }
+wait_until 60 "$NODE's and $NODE2's hello" new_takes_secrets
 [ "$(machine_json "$OLD_NODE" | jq -r .deploySecrets)" = false ] || die_setup "$OLD_NODE says deploy_secrets"
 ok
 

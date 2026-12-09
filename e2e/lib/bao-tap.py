@@ -5,14 +5,25 @@ It records which requests were made (never values), keeps the one-time tokens
 it sees in a root-readable file so the kit can search for them afterwards, and
 can misbehave on purpose. The mode is read from <state>/mode:
 
-  pass       relay as is (the default)
-  steal      unwrap each token once ourselves before the machine does
-  short-ttl  ask for 5 second wrapping tokens and hold the unwrap for 9 seconds
+  pass          relay as is (the default)
+  steal         unwrap each token once ourselves before the machine does
+  short-ttl     ask for 5 second wrapping tokens and hold the unwrap for 9 seconds
+  slow          hold each unwrap for 10 seconds, so the deploy is busy that long
+                (the daemon gives OpenBao 15 seconds)
+  stale         say each wrapping token was made 10 minutes ago (creation_time),
+                so it has run out before the machine gets it
+  steal-skew    steal, and date the answer to the unwrap 400 seconds ahead
+  steal-nodate  steal, and give the answer to the unwrap a Date no one can read
+  swap-wrap     answer a wrapped read with a token made by sys/wrapping/wrap
+  swap-path     answer a wrapped read with a token for secret/e2e-decoy instead
+
+Tokens it swapped in are also kept in <state>/swapped.
 
 Never use this outside a throwaway test machine.
 """
 
 import argparse
+import datetime
 import http.client
 import json
 import os
@@ -21,6 +32,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UNWRAP = "/v1/sys/wrapping/unwrap"
+DECOY = "/v1/secret/data/e2e-decoy"
+STEALS = ("steal", "steal-skew", "steal-nodate")
 HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "upgrade", "te", "trailer"}
 LOCK = threading.Lock()
 
@@ -66,25 +79,44 @@ class Relay(BaseHTTPRequestHandler):
 
         if path == UNWRAP and token:
             append("tokens", token)
-            if current == "steal":
+            if current in STEALS:
                 # What a second reader would do. The answer holds the secret: dropped unread.
                 upstream("POST", UNWRAP, {"X-Vault-Token": token}, b"{}")
             elif current == "short-ttl":
                 time.sleep(9)
+            elif current == "slow":
+                time.sleep(10)
         if wrapping and current == "short-ttl":
             for name in wrapping:
                 headers[name] = "5"
 
+        swapped = None
+        reading = wrapping and self.command == "GET" and path.startswith("/v1/secret/data/")
         try:
-            status, reply_headers, reply = upstream(self.command, self.path, headers, body)
+            if reading and current == "swap-wrap":
+                # A token its maker filled with whatever it liked: not a secret, nothing to keep.
+                swapped = "sys/wrapping/wrap"
+                status, reply_headers, reply = upstream("POST", "/v1/sys/wrapping/wrap", headers, b'{"DB_PASSWORD": "e2e-not-the-secret"}')
+            elif reading and current == "swap-path":
+                swapped = DECOY
+                status, reply_headers, reply = upstream("GET", DECOY, headers, None)
+            else:
+                status, reply_headers, reply = upstream(self.command, self.path, headers, body)
         except OSError as error:
             status, reply_headers, reply = 502, [], str(error).encode()
 
         if wrapping and status == 200:
             try:
-                wrap = json.loads(reply).get("wrap_info") or {}
+                answer = json.loads(reply)
+                wrap = answer.get("wrap_info") or {}
                 if wrap.get("token"):
                     append("tokens", wrap["token"])
+                    if swapped:
+                        append("swapped", wrap["token"])
+                if current == "stale" and wrap.get("creation_time"):
+                    made = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=10)
+                    wrap["creation_time"] = made.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                    reply = json.dumps(answer).encode()
             except ValueError:
                 pass
 
@@ -96,9 +128,16 @@ class Relay(BaseHTTPRequestHandler):
             "wrapped": bool(wrapping),
             "from": self.headers.get("X-Forwarded-For", ""),
             "mode": current,
+            "swapped": swapped,
         }))
 
-        self.send_response(status)
+        date = self.date_time_string()
+        if path == UNWRAP and current == "steal-skew":
+            date = self.date_time_string(time.time() + 400)
+        elif path == UNWRAP and current == "steal-nodate":
+            date = "not a date"
+        self.send_response_only(status)
+        self.send_header("Date", date)
         for name, value in reply_headers:
             if name.lower() not in HOP and name.lower() not in ("server", "date"):
                 self.send_header(name, value)

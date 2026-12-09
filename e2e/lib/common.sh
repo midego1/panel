@@ -5,15 +5,21 @@
 
 E2E_ROOT=${E2E_ROOT:-/opt/serveros-e2e}
 
-# Where the code under test comes from.
+# Where the code under test comes from: the midego1 forks as origin, serveroshq as upstream.
 PANEL_REPO=${PANEL_REPO:-https://github.com/midego1/panel.git}
+PANEL_UPSTREAM=${PANEL_UPSTREAM:-https://github.com/serveroshq/panel.git}
 DAEMON_REPO=${DAEMON_REPO:-https://github.com/midego1/daemon.git}
 DAEMON_UPSTREAM=${DAEMON_UPSTREAM:-https://github.com/serveroshq/daemon.git}
-# The first branch is checked out, the others are merged into it.
-PANEL_BRANCHES=${PANEL_BRANCHES:-"openbao-secret-rotation-app-v4 openbao-secret-allowlist backups-retention-offsite"}
-# Already inside the first branch; setup checks that they are.
-PANEL_STACK=${PANEL_STACK:-"openbao-secret-refs-v4 openbao-secret-audit-v4 openbao-secret-rotation-v4"}
-DAEMON_BRANCHES=${DAEMON_BRANCHES:-"openbao-secret-refs midego1/backups-164-daemon-keep-v2"}
+# The first ref is checked out, the others are merged into it. A ref is a
+# remote branch (origin/x, upstream/main) or a commit, so a run is pinned.
+# Panel: main + openbao-secret-rotation-app (#198 audit and rotation) + openbao-panel-followups (#199).
+PANEL_REFS=${PANEL_REFS:-"upstream/main 2a5b2749969184da4589c36d343f3a98af9f199d fbb6f0594a6e793296c652a63e682e3035cf8c40"}
+# Already inside those; setup checks that they are (#198's audit and rotation commits).
+PANEL_STACK=${PANEL_STACK:-"b8a86c6 9c79e46"}
+# Daemon: main (#49, #51, #54 merged) + openbao-followups (#55).
+DAEMON_REFS=${DAEMON_REFS:-"upstream/main 3ddbf61401850c4cdfe8901e78ab524ac95eda68"}
+# The daemon without deploy_secrets: main just before #51 was merged.
+OLD_DAEMON_REF=${OLD_DAEMON_REF:-5ff19b5^}
 TEST_BRANCH=e2e-test
 
 # Versions stamped on the two daemons built here. The panel turns the keep
@@ -36,11 +42,10 @@ PANEL_URL=https://$PANEL_HOST
 # The gateway's own API, on loopback. Not 8090: cloud VMs often have something there.
 GATEWAY_INTERNAL_PORT=${E2E_GATEWAY_INTERNAL_PORT:-18090}
 BAO_URL=https://$BAO_HOST:8200
-# On 443, so the endpoint has no port: the daemon signs an S3 upload for
-# host:port but sends "Host: host", so any other port fails with
-# SignatureDoesNotMatch (daemon-http, also on upstream main). To see it:
-# E2E_S3_PORT=9443, then run setup.sh and the backups scenario.
-S3_PORT=${E2E_S3_PORT:-443}
+# Not 443, so the endpoint carries a port (s3.e2e.test:9443). Daemons before
+# serveroshq/daemon#54 signed an upload for host:port but sent "Host: host",
+# and every backup failed with SignatureDoesNotMatch. E2E_S3_PORT=443 drops it.
+S3_PORT=${E2E_S3_PORT:-9443}
 S3_ENDPOINT=$S3_HOST
 [ "$S3_PORT" = 443 ] || S3_ENDPOINT=$S3_HOST:$S3_PORT
 
@@ -58,6 +63,8 @@ TEST_REPO_COMMIT=${TEST_REPO_COMMIT:-bbed28cb775515c10d98d8e807aae4ac06e0fa8c}
 
 NODE=e2e-node
 OLD_NODE=e2e-old
+# A second machine with the test daemon: same-named apps on two machines.
+NODE2=e2e-two
 PANEL_USER=serveros-e2e
 OWNER_EMAIL=owner@e2e.test
 WORKSPACE=e2ekit
@@ -67,6 +74,8 @@ DESTINATION=e2e-minio
 PANEL_DIR=$E2E_ROOT/panel
 DAEMON_DIR=$E2E_ROOT/daemon
 OLD_DAEMON_DIR=$E2E_ROOT/daemon-old
+# The gateway the self-hosted image pins (docker/self-hosted/Dockerfile), built beside ours.
+PINNED_GATEWAY_DIR=$E2E_ROOT/gateway-pinned
 STATE=$E2E_ROOT/state
 LOGS=$E2E_ROOT/logs
 LIB=$E2E_ROOT/lib

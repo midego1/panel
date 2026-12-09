@@ -21,7 +21,10 @@ use App\Models\McpToken;
 use App\Models\Project;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\Activity\ActivityLine;
+use App\Support\Deploys\DeployOnPush;
 use App\Support\Install\Installer;
+use App\Support\Integrations\OpenBao\OpenBaoProvider;
 use App\Support\Projects\Previews;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Contracts\Encryption\DecryptException;
@@ -106,7 +109,7 @@ switch ($command) {
         [$machine, $service] = $args;
         $out(DaemonJob::query()->where('machine_id', (int) $machine)->where('service', $service)->where('kind', 'deploy')
             ->orderBy('created_at')->get()
-            ->map(fn (DaemonJob $j) => ['id' => $j->id, 'state' => $j->state, 'trigger' => $j->trigger, 'error' => $j->error['message'] ?? null])
+            ->map(fn (DaemonJob $j) => ['id' => $j->id, 'state' => $j->state, 'trigger' => $j->trigger, 'held' => (bool) $j->held, 'error' => $j->error['message'] ?? null])
             ->all());
         break;
 
@@ -115,7 +118,16 @@ switch ($command) {
         $out(Activity::query()->where('action', $args[0])
             ->when(isset($args[1]), fn ($q) => $q->where('subject', $args[1]))
             ->orderBy('id')->get()
-            ->map(fn (Activity $a) => ['id' => $a->id, 'subject' => $a->subject, 'machineId' => $a->machine_id, 'meta' => $a->meta])
+            ->map(fn (Activity $a) => [
+                'id' => $a->id,
+                'subject' => $a->subject,
+                'machineId' => $a->machine_id,
+                'userId' => $a->user_id,
+                'meta' => $a->meta,
+                // What the activity log shows: the line after the subject, and the whole sentence.
+                'after' => ActivityLine::describe($a, true)['after'],
+                'sentence' => ActivityLine::sentence($a),
+            ])
             ->all());
         break;
 
@@ -131,6 +143,41 @@ switch ($command) {
         ]);
         break;
 
+    // openbao-usage SLUG  (the lines the account's page shows under Usage)
+    case 'openbao-usage':
+        $account = $workspace($args[0])->integrations()->where('provider', 'openbao')->firstOrFail();
+        $out((new OpenBaoProvider)->usage($account));
+        break;
+
+    // push SLUG MACHINE_ID APP OWNER/REPO COMMIT
+    // Turns deploying on push on for the app (that switch wants a connected
+    // GitHub App), then calls DeployOnPush::handle(), what the GitHub push
+    // webhook calls, for a push of COMMIT to the app's branch.
+    case 'push':
+        [$slug, $machineId, $app, $repo, $commit] = $args;
+        $ws = $workspace($slug);
+        $machine = $ws->machines()->findOrFail((int) $machineId);
+        $settings = $machine->app_settings ?? [];
+        $settings[$app] = [...($settings[$app] ?? []), 'deploy_on_push' => true];
+        $machine->forceFill(['app_settings' => $settings])->save();
+        $branch = DeployOnPush::setting($machine->refresh(), $app)['branch'];
+        $out([...app(DeployOnPush::class)->handle([$ws->id], $repo, $branch, $commit), 'branch' => $branch]);
+        break;
+
+    // links SLUG PROJECT  (its links, with their state and error)
+    case 'links':
+        [$slug, $name] = $args;
+        $project = Project::query()->where('workspace_id', $workspace($slug)->id)->where('name', $name)->firstOrFail();
+        $out($project->links()->with(['app', 'resource'])->orderBy('id')->get()->map(fn ($link) => [
+            'id' => $link->id,
+            'app' => $link->app?->name,
+            'resource' => $link->resource?->name,
+            'state' => $link->state,
+            'error' => $link->error,
+            'env' => $link->env,
+        ])->all());
+        break;
+
     // forget-openbao SLUG
     case 'forget-openbao':
         $workspace($args[0])->integrations()->where('provider', 'openbao')->get()->each->delete();
@@ -141,7 +188,7 @@ switch ($command) {
     case 'destination':
         [$slug, $name] = $args;
         $destination = $workspace($slug)->backupDestinations()->where('name', $name)->first();
-        $out($destination === null ? new stdClass : ['id' => $destination->id, 'status' => $destination->status, 'where' => $destination->describe()]);
+        $out($destination === null ? new stdClass : ['id' => $destination->id, 'status' => $destination->status, 'where' => $destination->describe(), 'endpoint' => $destination->settings['endpoint'] ?? null]);
         break;
 
     // backups MACHINE_ID  (oldest first)

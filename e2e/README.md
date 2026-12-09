@@ -10,15 +10,24 @@ time, all scenarios about 6.
 
 ## Code under test
 
-| Repository | Branches merged into a local `e2e-test` branch                                                                                                     |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| panel      | `openbao-secret-rotation-app-v4` (holds refs-v4, audit-v4 and rotation-v4) + `openbao-secret-allowlist` (#191) + `backups-retention-offsite` (#177) |
-| daemon     | `openbao-secret-refs` (#51) + `midego1/backups-164-daemon-keep-v2` (#49)                                                                           |
+Setup merges these, fresh, into a local `e2e-test` branch. A ref is a remote
+branch (`upstream/main`, `origin/x`) or a commit, so a run is pinned; set
+`PANEL_REFS`, `DAEMON_REFS` to change them.
 
-Setup merges them fresh from `origin`. It settles only translation files
-(`scripts/lang.php merge`) and Markdown under `docs/` (both sides kept); any
-other conflict stops it and lists the files. When the kit was written the only
-conflict was `docs/integrations.md`.
+| Repository | Merged                                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------ |
+| panel      | `upstream/main` + `openbao-secret-rotation-app` at 2a5b274 (#198: audit and rotation) + `openbao-panel-followups` at fbb6f05 (#199) |
+| daemon     | `upstream/main` (#49, #51, #54 merged) + `openbao-followups` at 3ddbf61 (#55)                                            |
+| old daemon | `5ff19b5^`: upstream just before #51, so no `deploy_secrets`                                                             |
+| gateway    | built from the merged daemon; also the one `docker/self-hosted/Dockerfile` pins (`DAEMON_REF`), for `gateway-pin`         |
+
+Setup settles translation files (`scripts/lang.php merge`) and Markdown under
+`docs/` (both sides kept). For other files it uses a resolution kept in
+`merges/<repo>/<file>`, only when the two sides are exactly the ones it was
+made for (`<file>.sides`), and prints `CONFLICT RESOLVED FOR THE TEST ONLY`.
+Any other conflict stops it and lists the files. #198 and #199 conflict in
+`SecretReferences.php` and `OpenBaoSecretsTest.php`: both add functions in the
+same place, and the kit keeps both.
 
 ## The VM
 
@@ -28,7 +37,7 @@ conflict was `docs/integrations.md`.
   Composer, npm, crates.io, nodejs.org.
 - No inbound ports and no DNS. Nothing listens on the VM's public address.
 - Not a machine that already runs Caddy, a panel or anything on ports
-  443, 8200 or 8443: setup replaces `/etc/caddy/Caddyfile`. It also
+  443, 8200, 8443 or 9443: setup replaces `/etc/caddy/Caddyfile`. It also
   uses loopback ports 18090, 18200, 18201 and 19000.
 
 ## Running it
@@ -51,9 +60,10 @@ removes the containers and volumes earlier runs left on the test machines.
 Ubuntu 24.04 VM
 ├── Caddy               https://panel.e2e.test        panel (PHP-FPM 8.4, PostgreSQL, queue worker)
 │                       https://bao.e2e.test:8200     → relay → OpenBao (Docker, dev mode)
-│                       https://s3.e2e.test           → MinIO (Docker)
-├── serveros-gateway    gateway.e2e.test:8443         built from the merged daemon
+│                       https://s3.e2e.test:9443      → MinIO (Docker)
+├── serveros-gateway    gateway.e2e.test:8443         built from the merged daemon (or the pinned one)
 ├── e2e-node            systemd container + own Docker, merged daemon  (v0.1.1-pre.900)
+├── e2e-two             the same, a second machine                     (v0.1.1-pre.900)
 └── e2e-old             the same, daemon without deploy_secrets        (v0.1.1-pre.899)
 ```
 
@@ -74,16 +84,21 @@ Dev tokens and passwords are generated on the VM and kept in
 - **A relay in front of OpenBao** (`lib/bao-tap.py`). It logs which requests
   were made, keeps the one-time tokens it sees (root only) so they can be
   searched for, and on request unwraps a token first or makes it expire.
-- **MinIO is on port 443.** The daemon signs an S3 upload for `host:port`
-  but sends `Host` without the port, so a destination on another port passes
-  the panel's test upload and then fails every backup with
-  `SignatureDoesNotMatch`. `E2E_S3_PORT=9443` shows it.
+- **MinIO is on port 9443**, so the destination's endpoint carries a port.
+  Before serveroshq/daemon#54 every backup to such an endpoint failed with
+  `SignatureDoesNotMatch`. `E2E_S3_PORT=443` puts it back on 443.
+- **The wrap's `path`.** #55 lets the daemon check where a token was made,
+  but the panel doesn't send the path yet. `patches/panel-e2e-wrap-path.patch`
+  adds it, only while `storage/app/e2e-wrap-path` exists, which only the
+  `creation-path` scenario creates.
 - **MinIO** is the community build `pgsty/minio`, since MinIO stopped
   publishing images. Override with `MINIO_IMAGE`.
 - **Made-up daemon versions**, with `DAEMON_BACKUP_KEEP_SINCE=0.1.1-pre.900`,
   so the keep feature is on for one machine and off for the other.
-- The panel runs without its scheduler. The scenarios run `secrets:check`
-  themselves, and setup checks that it is in the schedule.
+- The panel's scheduler (`schedule:run` every minute, a systemd timer) is
+  off, except in `rotation`, which turns it on and waits for the scheduled
+  `secrets:check` (up to 15 minutes). The scenarios' other checks run it by
+  hand.
 
 ## Scenarios
 
@@ -93,15 +108,22 @@ calls (with a signed-in session), an artisan command, or `lib/panel.php`.
 
 | Scenario             | What it checks                                                                                                                                                                                                                                                                            | Driven by                                                                    |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `secret-deploy`      | `DB_PASSWORD=bao://secret/shop#DB_PASSWORD` deploys; the container has the value; the panel only asked wrapped; the machine unwrapped; one `secret.read`                                                                                                                                  | API                                                                          |
-| `daemon-gating`      | A daemon without `deploy_secrets` is refused, nothing is asked of OpenBao; a plain app still deploys there                                                                                                                                                                                | API                                                                          |
+| `secret-deploy`      | `DB_PASSWORD=bao://secret/shop#DB_PASSWORD` deploys; the container has the value; the panel only asked wrapped; the machine unwrapped; one `secret.read` naming machine, app, job and account                                                                                             | API                                                                          |
+| `daemon-gating`      | A daemon without `deploy_secrets` is refused with #199's words (both sides named while `DAEMON_DEPLOY_SECRETS_SINCE` is unset, the daemon once it is set), nothing is asked of OpenBao; a plain app still deploys there                                                                   | API                                                                          |
+| `gateway-pin`        | The gateway the self-hosted image pins drops `deploy_secrets`: an up-to-date daemon behind it is refused with "Update the gateway"; plain deploys still go; back on the gateway under test it deploys                                                                                     | API, the gateway binary swapped                                              |
 | `token-used`         | A token unwrapped by someone else: the deploy says so, and `secret.token_used` appears once, also after a second try                                                                                                                                                                      | API, relay                                                                   |
 | `token-expired`      | A token that ran out says "ran out", with no `secret.token_used`                                                                                                                                                                                                                          | API, relay                                                                   |
+| `token-stale`        | A token whose `expires_at` has passed when the machine gets it: refused before OpenBao is asked, "the deploy waited too long to start, or this machine's clock is ahead", `timedatectl` in the next step; the token stays unused                                                         | API, relay                                                                   |
+| `clock-skew`         | OpenBao's `Date` 400 s ahead: a turned-down token counts as ran out, the message gives the difference, no event. No readable `Date`: "or this machine's clock is behind", and the event is raised                                                                                       | API, relay                                                                   |
+| `creation-path`      | With a `path` in the wrap, the machine looks the token up before unwrapping: a `sys/wrapping/wrap` token or one for another secret is refused and left unused; without a `path` nothing is looked up                                                                                       | API, relay, wrap path patch                                                  |
 | `allowlist`          | Inside the list deploys; outside is refused on save and at deploy; `secret/app` doesn't cover `secret/apps`; an empty list allows all                                                                                                                                                     | API; the allowed paths dialog's route                                        |
 | `preview-no-secrets` | A pull request preview has no `bao://` setting and asks OpenBao for nothing                                                                                                                                                                                                               | API; `Previews::opened()` from `lib/panel.php`                               |
 | `build-only-refused` | A build-only reference is refused; for build and runtime it deploys and isn't baked into the image                                                                                                                                                                                        | API                                                                          |
-| `rotation`           | A new version gives one notice; with the switch on, a deploy with the new value                                                                                                                                                                                                           | API; the switch's route; `artisan secrets:check`                             |
-| `backups`            | keep=2 to MinIO; two uploads with a wrong key push nothing out; restore of the oldest kept; raising offers nothing already removed; lowering removes at the next backup; backups made without a number block lowering once. After each step: every backup offered is still on the machine | API                                                                          |
+| `activity-causes`    | `secret.read` for a person, a deploy sent again, a push held until the deploy before it finished, and a GitHub push to the deploy hook: each names its machine, app and job, and the line says the cause                                                                               | API; `DeployOnPush::handle()`; the hook's URL                                |
+| `usage-count`        | The account page's count: an app on one machine +1, the same name on a second machine +1, the same app again +0; "Last:" names app and machine                                                                                                                                         | API, `OpenBaoProvider::usage()`                                              |
+| `rotation`           | A new version gives one notice, also on the account page; with the switch on, the real scheduler's `secrets:check` deploys the new value; that `secret.read` says "after a secret changed in OpenBao"                                                                                  | API; the switch's route; the scheduler                                       |
+| `links`              | PostgreSQL with its password in OpenBao: a link passes `DB_PASSWORD` on as the reference, leaves `DATABASE_URL` out and removes a stale plain one, keeps an app's own `bao://` `DATABASE_URL`; `get_connection` says the same. MongoDB with its login there: the link fails with the reason, `get_connection` refuses, and it applies once the app holds `MONGODB_URI` as a reference | API (`connect_project_app`, `get_connection`)                                |
+| `backups`            | keep=2 to MinIO at `s3.e2e.test:9443`; two uploads with a wrong key push nothing out; restore of the oldest kept; raising offers nothing already removed; lowering removes at the next backup; backups made without a number block lowering once. After each step: every backup offered is still on the machine | API                                                                          |
 | `no-leaks`           | No one-time token and no secret value in the panel's database or logs, the gateway's log, the daemon's logs or `state.db`; the stored job holds the reference only. Runs last, over everything                                                                                             | `pg_dump`, journals, files; positive controls show the search reads them      |
 
 ### Not scripted
@@ -112,10 +134,11 @@ calls (with a signed-in session), an artisan command, or `lib/panel.php`.
 - **A real pull request and the GitHub webhook.** That needs a GitHub App and a
   public address. The kit calls what the webhook calls, with the settings the
   previews route stores, which skips that route's "Connect GitHub first" check.
-- **The 15 minute schedule itself**: the command is run by hand.
-- **A token that waits past its life before the deploy starts** (the daemon's
-  check before it asks OpenBao). `token-expired` covers the path where OpenBao
-  turns it down.
+- **A push from GitHub's own webhook**: `activity-causes` calls
+  `DeployOnPush::handle()`, what the webhook calls. The deploy hook gets a
+  real HTTP request with GitHub's headers.
+- **A machine whose clock is really wrong**: the relay changes the token's
+  `creation_time` or the answer's `Date` instead.
 - **SFTP backup destinations** and the keep behaviour of a really older daemon
   (it is simulated by unsetting `DAEMON_BACKUP_KEEP_SINCE`).
 

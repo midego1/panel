@@ -19,6 +19,8 @@ case "${1:-}" in
 esac
 
 log "services"
+systemctl disable --now serveros-e2e-scheduler.timer >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/serveros-e2e-scheduler.timer /etc/systemd/system/serveros-e2e-scheduler.service
 for unit in serveros-e2e-queue serveros-e2e-gateway serveros-e2e-baotap; do
     systemctl disable --now "$unit" >/dev/null 2>&1 || true
     rm -f "/etc/systemd/system/$unit.service"
@@ -39,8 +41,8 @@ fi
 
 log "containers, volumes, network"
 if command -v docker >/dev/null; then
-    docker rm -f "$NODE" "$OLD_NODE" e2e-openbao e2e-minio >/dev/null 2>&1 || true
-    docker volume rm "$NODE-docker" "$OLD_NODE-docker" e2e-minio-data >/dev/null 2>&1 || true
+    docker rm -f "$NODE" "$OLD_NODE" "$NODE2" e2e-openbao e2e-minio >/dev/null 2>&1 || true
+    docker volume rm "$NODE-docker" "$OLD_NODE-docker" "$NODE2-docker" e2e-minio-data >/dev/null 2>&1 || true
     docker image rm serveros-e2e-node >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
 fi
