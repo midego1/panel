@@ -906,8 +906,9 @@ class DaemonJobQueue
             // withMaps again, so settings that were all references still go as an empty map.
             $this->gateway->dispatch($machine, $record->id, self::withMaps($command));
         } catch (RuntimeException $e) {
-            // Only a job still waiting: one the machine reported on already reached it, though the gateway's answer was lost.
-            $turnedDown = DaemonJob::query()->whereKey($record->id)->where('state', 'queued')->update([
+            // Only a job the machine never reported on: one it reported on at all, even only as accepted, reached it,
+            // though the gateway's answer was lost.
+            $turnedDown = DaemonJob::query()->whereKey($record->id)->where('state', 'queued')->whereNull('acknowledged_at')->update([
                 'state' => 'refused',
                 'error' => json_encode(['phase' => 'queue', 'message' => $e->getMessage()]),
                 'finished_at' => now(),
