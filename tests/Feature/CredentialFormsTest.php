@@ -6,6 +6,7 @@ use App\Models\Workspace;
 use App\Models\WorkspaceAiKey;
 use App\Support\Entitlements\Entitlements;
 use App\Support\Entitlements\SelfHostedEntitlements;
+use App\Support\Integrations\Grafana\GrafanaPush;
 use App\Support\Monitors\HostResolver;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
@@ -60,25 +61,65 @@ test('a turned-down Grafana metrics form keeps the token out of the session', fu
     expectSessionWithout($token);
 });
 
-test('what an OTLP endpoint says back is shown without the token in it', function () {
+test('a turned-down Grafana metrics form shows the panel’s words, not what the OTLP endpoint said', function () {
     $workspace = Workspace::factory()->create();
     $grafana = grafanaAccount($workspace);
     $token = 'glc_fake-otlp-token-for-tests-1111';
-    $basic = base64_encode('1234567:'.$token);
-    Http::fake(['otlp.example.com/*' => Http::response(['message' => "bad request for {$token} (Basic {$basic})"], 400)]);
+    $form = ['endpoint' => 'https://otlp.example.com/otlp', 'instance' => '1234567', 'token' => $token];
+    Http::fake(['otlp.example.com/*' => Http::response(['message' => "bad request for {$token}"], 400)]);
 
-    $this->actingAs($workspace->owner)->put($workspace->url()."/integrations/{$grafana->id}/grafana/push", [
-        'endpoint' => 'https://otlp.example.com/otlp', 'instance' => '1234567', 'token' => $token,
-    ])->assertSessionHasErrors('endpoint');
-
-    expect(session('errors')->first('endpoint'))->toStartWith('The OTLP endpoint answered 400: bad request for');
-    expectSessionWithout($token, $basic);
+    $this->actingAs($workspace->owner)->put($workspace->url()."/integrations/{$grafana->id}/grafana/push", $form)
+        ->assertSessionHasErrors(['endpoint' => 'The OTLP endpoint answered 400.']);
+    expectSessionWithout($token);
 
     Http::swap(new Factory);
     Http::fake(['otlp.example.com/*' => Http::response(['partialSuccess' => ['rejectedDataPoints' => 3, 'errorMessage' => "not for {$token}"]])]);
+    $this->actingAs($workspace->owner)->put($workspace->url()."/integrations/{$grafana->id}/grafana/push", $form)
+        ->assertSessionHasErrors(['endpoint' => 'The OTLP endpoint turned 3 points away.']);
+    expectSessionWithout($token);
+});
+
+test('a scheduled push keeps what the endpoint said, without the token as sent, URL-encoded or in the Basic auth value', function () {
+    $workspace = Workspace::factory()->create();
+    $grafana = grafanaAccount($workspace);
+    $token = 'glc_fake+otlp/token-for-tests=3333';
+    Http::fake(['otlp.example.com/*' => Http::response([])]);
     $this->actingAs($workspace->owner)->put($workspace->url()."/integrations/{$grafana->id}/grafana/push", [
         'endpoint' => 'https://otlp.example.com/otlp', 'instance' => '1234567', 'token' => $token,
-    ])->assertSessionHasErrors(['endpoint' => 'The OTLP endpoint turned 3 points away: not for …']);
+    ])->assertSessionHasNoErrors();
+
+    $basic = base64_encode('1234567:'.$token);
+    Http::swap(new Factory);
+    Http::fake(['otlp.example.com/*' => Http::response("denied {$token} ".rawurlencode($token)." Basic {$basic}", 400)]);
+    app(GrafanaPush::class)->push($grafana->fresh());
+
+    expect($error = GrafanaPush::of($grafana->fresh())['error'])->toBe('The OTLP endpoint answered 400: denied … … Basic ….')
+        ->and($error)->not->toContain('token-for-tests');
+});
+
+test('a turned-down monitor alerts form keeps the Telegram token and the webhook link out of the session', function () {
+    $workspace = Workspace::factory()->create();
+    $token = '123456789:fake-telegram-token-for-tests-0000000';
+    $webhook = 'https://hooks.example.com/services/fake-webhook-key-for-tests';
+
+    $this->actingAs($workspace->owner)->put($workspace->url().'/monitor-alerts', [
+        'email' => 'not a yes or no', 'webhook' => $webhook, 'telegram_chat' => '-1001234567', 'telegram_token' => $token,
+    ])->assertSessionHasErrors('email')->assertSessionHasInput('telegram_chat', '-1001234567');
+
+    expect(session()->getOldInput())->not->toHaveKeys(['telegram_token', 'webhook']);
+    expectSessionWithout($token, 'fake-webhook-key-for-tests');
+});
+
+test('connecting an account shows the panel’s words, not what the provider says back with the token in it', function () {
+    $workspace = Workspace::factory()->create();
+    $token = 'glsa_fake-grafana-token-for-tests-2222';
+    Http::fake(['grafana.example.com/api/health' => Http::response(['message' => "token {$token} is not valid here"], 400)]);
+
+    $this->actingAs($workspace->owner)->post($workspace->url().'/integrations/connect/grafana', ['credentials' => [
+        'url' => 'https://grafana.example.com', 'token' => $token,
+    ]])->assertSessionHasErrors(['credentials.token' => 'Grafana turned the request down.']);
+
+    expect(Integration::query()->count())->toBe(0);
     expectSessionWithout($token);
 });
 

@@ -148,19 +148,21 @@ final class GrafanaPush
         if ($response->status() === 404) {
             throw new IntegrationFailed(self::t('Nothing takes metrics at :url. Use the OTLP address from your stack’s OpenTelemetry page, ending in /otlp.', ['url' => $url]), IntegrationFailed::NOT_FOUND, 404, 'endpoint');
         }
-        // An endpoint can echo the request back: what it says never shows the token.
+        // What the endpoint says is kept for the scheduled push's error with the token taken out,
+        // as sent, URL-encoded and in the Basic auth value. The form shows $plain, the panel's words.
         $hide = [$token, rawurlencode($token), base64_encode($instance.':'.$token)];
         if (! $response->successful()) {
             $said = self::said($response, $hide);
+            $plain = self::t('The OTLP endpoint answered :status.', ['status' => $response->status()]);
 
             throw new IntegrationFailed($said === null
-                ? self::t('The OTLP endpoint answered :status.', ['status' => $response->status()])
-                : self::t('The OTLP endpoint answered :status: :message', ['status' => $response->status(), 'message' => $said]), $response->status() >= 500 ? IntegrationFailed::UNAVAILABLE : IntegrationFailed::INVALID, $response->status());
+                ? $plain
+                : self::t('The OTLP endpoint answered :status: :message', ['status' => $response->status(), 'message' => $said]), $response->status() >= 500 ? IntegrationFailed::UNAVAILABLE : IntegrationFailed::INVALID, $response->status(), plain: $plain);
         }
 
         $rejected = (int) $response->json('partialSuccess.rejectedDataPoints', 0);
         if ($rejected > 0) {
-            throw new IntegrationFailed(self::t('The OTLP endpoint turned :count points away: :message', ['count' => $rejected, 'message' => self::hide((string) $response->json('partialSuccess.errorMessage', ''), $hide)]), IntegrationFailed::INVALID, 200);
+            throw new IntegrationFailed(self::t('The OTLP endpoint turned :count points away: :message', ['count' => $rejected, 'message' => self::hide((string) $response->json('partialSuccess.errorMessage', ''), $hide)]), IntegrationFailed::INVALID, 200, plain: self::t('The OTLP endpoint turned :count points away.', ['count' => $rejected]));
         }
 
         return WorkspaceMetrics::count($series);
