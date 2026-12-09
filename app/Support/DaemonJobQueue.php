@@ -443,10 +443,12 @@ class DaemonJobQueue
             'state' => 'queued',
             'log' => [],
             'mcp_call_id' => self::callId(),
+            // What started the deploy before it still did: a push, a hook, a copy kept in step.
+            'trigger' => $job->trigger,
         ]);
 
         $read = $this->send($job->machine, $record, $command, how: ['retry' => true]);
-        $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, ['retry' => true]);
+        $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, array_filter(['retry' => true, 'trigger' => $job->trigger]));
         self::recordSecretRead($job->machine, $record, $read, ['retry' => true]);
 
         return $record;

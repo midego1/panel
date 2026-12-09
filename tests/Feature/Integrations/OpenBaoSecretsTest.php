@@ -205,7 +205,7 @@ test('the account’s page counts apps by machine and name, with an app’s copi
         );
 });
 
-test('a read says what started the deploy: a push held until the one before it finished, a deploy hook, or a retry', function () {
+test('a read says what started the deploy: a push held until the one before it finished, a deploy hook, or a retry that keeps the cause', function () {
     secretsBao();
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     secretsAccount($workspace);
@@ -226,7 +226,7 @@ test('a read says what started the deploy: a push held until the one before it f
     $held->refresh()->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
     // What DeployHooks asks for a push GitLab sent to the app's deploy hook.
     expect($pushes->deployCommit($machine, 'shop', str_repeat('d', 40), 'main', DeployHooks::GENERIC.':gitlab')['started'])->toBeTrue();
-    $queue->retry($held->refresh(), $workspace->owner);
+    expect($queue->retry($held->refresh(), $workspace->owner)->trigger)->toBe('push');
 
     $reads = Activity::query()->where('action', 'secret.read')->orderBy('id')->get();
     expect($reads)->toHaveCount(4)
@@ -235,17 +235,17 @@ test('a read says what started the deploy: a push held until the one before it f
             [],
             ['held' => true, 'trigger' => 'push'],
             ['trigger' => 'hook:gitlab'],
-            ['retry' => true],
+            ['retry' => true, 'trigger' => 'push'],
         ])
         ->and($reads->map(fn (Activity $read) => ActivityLine::describe($read, true)['after'])->all())->toBe([
             'DB_PASSWORD from secret/shop (OpenBao at bao.example.com)',
             'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), after a push to its repository, once the deploy before it finished',
             'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), from a GitLab push to its deploy hook',
-            'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), for a deploy sent again',
+            'DB_PASSWORD from secret/shop (OpenBao at bao.example.com), for a deploy sent again, after a push to its repository',
         ])
         // The deploy's own line says the same, from the same words.
         ->and(Activity::query()->where('action', 'service.deploy')->orderBy('id')->get()->map(fn (Activity $deploy) => ActivityLine::describe($deploy, true)['after'])->all())
-        ->toBe([null, 'after a push to its repository', 'from a GitLab push to its deploy hook', null]);
+        ->toBe([null, 'after a push to its repository', 'from a GitLab push to its deploy hook', 'after a push to its repository']);
 });
 
 test('the hand-off is newer than the deploy’s own line, sent now, again or by a retry', function () {
