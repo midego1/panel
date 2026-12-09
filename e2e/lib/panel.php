@@ -150,14 +150,20 @@ switch ($command) {
         break;
 
     // push SLUG MACHINE_ID APP OWNER/REPO COMMIT
-    // Turns deploying on push on for the app (that switch wants a connected
-    // GitHub App), then calls DeployOnPush::handle(), what the GitHub push
+    // Turns deploying on push on for the app, and off for the machine's
+    // others (that switch wants a connected GitHub App), then calls DeployOnPush::handle(), what the GitHub push
     // webhook calls, for a push of COMMIT to the app's branch.
     case 'push':
         [$slug, $machineId, $app, $repo, $commit] = $args;
         $ws = $workspace($slug);
         $machine = $ws->machines()->findOrFail((int) $machineId);
         $settings = $machine->app_settings ?? [];
+        // Only this app: apps of earlier runs keep their switch in the panel after their containers went.
+        foreach ($settings as $name => $setting) {
+            if (is_array($setting) && ($setting['deploy_on_push'] ?? false)) {
+                $settings[$name]['deploy_on_push'] = false;
+            }
+        }
         $settings[$app] = [...($settings[$app] ?? []), 'deploy_on_push' => true];
         $machine->forceFill(['app_settings' => $settings])->save();
         $branch = DeployOnPush::setting($machine->refresh(), $app)['branch'];
