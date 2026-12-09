@@ -145,7 +145,7 @@ test('a setting that points at a secret is sent as a one-time token, and neither
         ])
         // The secret's version, then one wrapped read for it, with the account's token.
         ->and($bao->called())->toBe(['GET secret/metadata/shop', 'GET secret/data/shop'])
-        ->and($bao->calls[1])->toMatchArray(['token' => FakeOpenBao::TOKEN, 'wrap' => (string) SecretReferences::WRAP_TTL])
+        ->and($bao->calls[1])->toMatchArray(['token' => FakeOpenBao::TOKEN, 'wrap' => (string) SecretReferences::WRAP_TTL, 'query' => ''])
         ->and($bao->wrapped)->toHaveCount(1);
 
     // The job keeps the references, as written. Nothing kept holds a token or a value.
@@ -280,7 +280,10 @@ test('a deploy notes each secret’s version, and the app keeps the ones its liv
     expect(Activity::query()->where('action', 'secret.read')->sole()->meta['versions'])->toBe(['secret/shop' => 3])
         ->and($account->refresh()->setting('apps'))->toBe([$machine->id.':shop' => ['machine' => $machine->id, 'service' => 'shop', 'job' => $first->id, 'versions' => ['secret/shop' => 3], 'newer' => []]])
         // Only version numbers were asked for: no read of the secret without a wrap.
-        ->and(collect($bao->calls)->where('path', 'secret/data/shop')->pluck('wrap')->unique()->all())->toBe([(string) SecretReferences::WRAP_TTL]);
+        ->and(collect($bao->calls)->where('path', 'secret/data/shop')->pluck('wrap')->unique()->all())->toBe([(string) SecretReferences::WRAP_TTL])
+        // The read is pinned to the version noted, and the token was made at the path without the query.
+        ->and(collect($bao->calls)->where('path', 'secret/data/shop')->pluck('query')->all())->toBe(['version=3'])
+        ->and($bao->wrapped[0]['path'])->toBe('secret/data/shop');
 
     // A new version in OpenBao, deployed: the app runs with that one now.
     $bao->versions['secret/metadata/shop'] = 4;

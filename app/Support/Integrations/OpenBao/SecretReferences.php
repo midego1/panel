@@ -236,11 +236,13 @@ final class SecretReferences
             [$client, $signedIn] = self::signIn($integration, quick: true);
             try {
                 foreach ($bySecret as $path => $settings) {
-                    // The version first: one written between the two reads is then newer than the one noted, so it's noticed, never missed.
+                    // The version first, then the read pinned to it (?version=N), so the version noted is the one
+                    // the machine gets. The query isn't part of the path OpenBao gives as creation_path.
+                    $version = $kv === 2 ? self::versionOf($client, $mount, $path) : null;
                     if ($kv === 2) {
-                        $versions[self::secretPath($mount, $kv, $path)] = self::versionOf($client, $mount, $path);
+                        $versions[self::secretPath($mount, $kv, $path)] = $version;
                     }
-                    $wrap = $this->wrap($client, $path, array_keys($settings));
+                    $wrap = $this->wrap($client, $path, array_keys($settings), $version);
                     $wraps[] = array_filter(['token' => $wrap['token'], 'expires_at' => $wrap['expires_at'], 'path' => $withPath ? $path : null, 'env' => $settings], fn (mixed $value) => $value !== null);
                 }
             } finally {
@@ -453,14 +455,15 @@ final class SecretReferences
 
     /**
      * @param  list<string>  $settings
+     * @param  int|null  $version  the one to read on a version 2 mount, or null for the newest
      * @return array{token: string, expires_at: int|null}
      *
      * @throws IntegrationFailed
      */
-    private function wrap(OpenBaoClient $client, string $path, array $settings): array
+    private function wrap(OpenBaoClient $client, string $path, array $settings, ?int $version = null): array
     {
         try {
-            return $client->wrapped($path, self::WRAP_TTL);
+            return $client->wrapped($path, self::WRAP_TTL, $version === null ? [] : ['version' => $version]);
         } catch (IntegrationFailed $e) {
             throw match (true) {
                 $e->field !== null => $e,

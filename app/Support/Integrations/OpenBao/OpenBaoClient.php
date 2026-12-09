@@ -189,13 +189,14 @@ final class OpenBaoClient extends ProviderClient
      * plus its ttl), or null when OpenBao didn't say.
      *
      * @param  string  $path  the API path, like secret/data/shop
+     * @param  array<string, int>  $query  like ['version' => 3]: it isn't part of wrap_info's creation_path
      * @return array{token: string, expires_at: int|null}
      *
      * @throws IntegrationFailed
      */
-    public function wrapped(string $path, int $ttl): array
+    public function wrapped(string $path, int $ttl, array $query = []): array
     {
-        $answer = (new self($this->address, $this->token, $this->namespace, max(1, $ttl), $this->quick, $this->deadline, $this->pinned))->get($path);
+        $answer = (new self($this->address, $this->token, $this->namespace, max(1, $ttl), $this->quick, $this->deadline, $this->pinned))->get($path, $query);
         $info = $answer['wrap_info'] ?? null;
         $token = is_array($info) ? ($info['token'] ?? null) : null;
         // A proxy that drops X-Vault-Wrap-TTL gets the plain secret here instead: it's refused, never kept, logged or put in the message.
