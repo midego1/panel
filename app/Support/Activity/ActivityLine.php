@@ -408,13 +408,13 @@ final class ActivityLine
             'registry.update' => $set('changed the login for the registry', isset($meta['username']) ? $t('to :username', ['username' => (string) $meta['username']]) : null),
             'registry.remove' => $set('removed the login for the registry', null, 'warn'),
             'secret.token_used' => $set('found a one-time OpenBao token already used for', $t('(:settings from OpenBao at :host). Something else unwrapped it first, so the deploy stopped. OpenBao’s audit log shows who.', [
-                'settings' => implode(', ', array_map('strval', (array) ($meta['settings'] ?? []))),
+                'settings' => self::someNames($meta['settings'] ?? [], $t),
                 'host' => (string) ($meta['host'] ?? ''),
             ]), 'bad'),
             'secret.read' => $set('sent one-time tokens for secrets to', implode(', ', array_filter([
                 trim($t(':settings from :secrets', [
-                    'settings' => implode(', ', array_map('strval', (array) ($meta['settings'] ?? []))),
-                    'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
+                    'settings' => self::someNames($meta['settings'] ?? [], $t),
+                    'secrets' => self::someNames($meta['secrets'] ?? [], $t),
                 ]).(isset($meta['account']) ? ' '.$t('(OpenBao at :account)', ['account' => (string) $meta['account']]) : '')),
                 // What started the deploy: a push runs as whoever turned it on, so the person alone doesn't say.
                 ($meta['retry'] ?? false) ? $t('for a deploy sent again') : null,
@@ -661,6 +661,22 @@ final class ActivityLine
             'annual' => '(billed yearly)',
             default => null,
         };
+    }
+
+    /**
+     * Names for a line or a spreadsheet cell: the first few, then how many
+     * more, so an app with a lot of references doesn't make a line of them.
+     *
+     * @param  Closure(string, array<string, mixed>=): string  $t
+     */
+    private static function someNames(mixed $names, Closure $t, int $show = 5): string
+    {
+        $names = array_map('strval', array_values((array) $names));
+        if (count($names) <= $show) {
+            return implode(', ', $names);
+        }
+
+        return $t(':names and :count more', ['names' => implode(', ', array_slice($names, 0, $show)), 'count' => count($names) - $show]);
     }
 
     /** @return array{name: string, email: string|null, avatar: string|null, support: bool}|null */

@@ -173,7 +173,7 @@ class DaemonJobQueue
         }
 
         try {
-            $this->send($record->machine, $record, $command, how: ['held' => true]);
+            self::recordSecretRead($record->machine, $record, $this->send($record->machine, $record, $command, how: ['held' => true]), ['held' => true]);
         } catch (RuntimeException) {
             // send() has marked it refused, with why.
         }
@@ -234,13 +234,13 @@ class DaemonJobQueue
             'held' => $hold,
         ]);
 
-        if (! $hold) {
-            $this->send($machine, $record, $command, $secretEnv);
-        }
+        $read = $hold ? null : $this->send($machine, $record, $command, $secretEnv);
         // A scheduled command is recorded once, when it's saved, not every run.
         if ($audit) {
             $this->recordActivity($machine, $user, $kind, $job, $service, $meta);
         }
+        // After the deploy's own line, so newest first the hand-off reads above "deployed".
+        self::recordSecretRead($machine, $record, $read, []);
 
         return $record;
     }
@@ -445,8 +445,9 @@ class DaemonJobQueue
             'mcp_call_id' => self::callId(),
         ]);
 
-        $this->send($job->machine, $record, $command, how: ['retry' => true]);
+        $read = $this->send($job->machine, $record, $command, how: ['retry' => true]);
         $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, ['retry' => true]);
+        self::recordSecretRead($job->machine, $record, $read, ['retry' => true]);
 
         return $record;
     }
@@ -580,21 +581,30 @@ class DaemonJobQueue
     /**
      * Who was handed which secret, and when, once the gateway took the job:
      * OpenBao's own audit log has the other half, the machine unwrapping it.
+     * Nothing when `$read` is null (no secrets, or the send was deferred and
+     * records this itself once it goes).
      *
      * What started the deploy goes with it, since a push or a deploy hook
      * runs as the person who turned it on (or the workspace's owner).
      *
-     * @param  array<string, mixed>  $read
+     * A held deploy is sent when something else lets it go (the deploy
+     * before it finishing, or someone cancelling that deploy), so it's
+     * recorded apart from the request that happened to do it: the source,
+     * client, address and browser of a cancel don't belong to this entry.
+     *
+     * @param  array<string, mixed>|null  $read
      * @param  array{retry?: true, held?: true}  $how
      */
-    private static function recordSecretRead(Machine $machine, DaemonJob $record, array $read, array $how): void
+    private static function recordSecretRead(Machine $machine, DaemonJob $record, ?array $read, array $how): void
     {
-        $meta = array_filter([...$read, ...$how, 'trigger' => $record->trigger, 'job' => $record->id], fn (mixed $value) => $value !== null && $value !== '');
-        if ($record->user === null) {
-            Activity::system($machine->workspace_id, 'secret.read', $record->service, $machine, $meta);
-        } else {
-            Activity::record($machine->workspace_id, 'secret.read', $record->service, $machine, $record->user, $meta);
+        if ($read === null) {
+            return;
         }
+        $meta = array_filter([...$read, ...$how, 'trigger' => $record->trigger, 'job' => $record->id], fn (mixed $value) => $value !== null && $value !== '');
+        $write = fn () => $record->user === null
+            ? Activity::system($machine->workspace_id, 'secret.read', $record->service, $machine, $meta)
+            : Activity::record($machine->workspace_id, 'secret.read', $record->service, $machine, $record->user, $meta);
+        isset($how['held']) ? AuditContext::detached($write) : $write();
     }
 
     /**
@@ -866,13 +876,14 @@ class DaemonJobQueue
      * @param  array<string, mixed>  $command
      * @param  array<string, string>  $secretEnv
      * @param  array{retry?: true, held?: true}  $how  sent again, or after waiting for the deploy before it: for the activity log
+     * @return array<string, mixed>|null what the job was handed from OpenBao, for the caller to record (null when it was deferred, which records it)
      */
-    private function send(Machine $machine, DaemonJob $record, array $command, array $secretEnv = [], array $how = []): void
+    private function send(Machine $machine, DaemonJob $record, array $command, array $secretEnv = [], array $how = []): ?array
     {
         if (self::$deferred !== null) {
-            self::$deferred[] = fn () => $this->send($machine, $record, $command, $secretEnv, $how);
+            self::$deferred[] = fn () => self::recordSecretRead($machine, $record, $this->send($machine, $record, $command, $secretEnv, $how), $how);
 
-            return;
+            return null;
         }
         if ($secretEnv !== []) {
             $command['job']['env'] = [...(array) ($command['job']['env'] ?? []), ...$secretEnv];
@@ -901,9 +912,8 @@ class DaemonJobQueue
 
             throw $e;
         }
-        // Only a job the gateway took was handed its tokens.
-        if ($read !== null) {
-            self::recordSecretRead($machine, $record, $read, $how);
-        }
+
+        // Only a job the gateway took was handed its tokens: the caller records it.
+        return $read;
     }
 }
