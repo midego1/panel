@@ -287,3 +287,15 @@ test('a reference in quotes is refused as it is saved', function () {
         ->assertJsonValidationErrors(['set' => 'DB_PASSWORD has spaces or quotes around a secret reference. Take them out, so it reads like bao://secret/shop#DB_PASSWORD.']);
     expect(pathsSent())->toBe([]);
 });
+
+test('a reference to a path longer than machines take is refused as it is saved', function () {
+    pathsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    pathsAccount($workspace);
+    $machine = pathsApp($workspace);
+
+    $this->actingAs($workspace->owner)->putJson($workspace->url()."/machines/{$machine->id}/apps/shop/env", ['set' => ['DB_PASSWORD' => 'bao://secret/apps/'.str_repeat('p', 498).'#DB_PASSWORD']])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['set' => 'DB_PASSWORD points at a secret path longer than 507 characters, which machines can’t take. Use a shorter path.']);
+    expect(pathsSent())->toBe([]);
+});

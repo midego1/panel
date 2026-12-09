@@ -370,6 +370,11 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
         ['DB_PASSWORD' => 'bao://secret/shop#'.str_repeat('k', 129)],
         'DB_PASSWORD isn’t a secret reference ServerOS can read. Write it like bao://secret/shop#DB_PASSWORD: the mount, the secret, then the key.',
     ],
+    'a path longer than machines take' => [
+        fn (Workspace $w) => secretsAccount($w),
+        ['DB_PASSWORD' => 'bao://secret/'.str_repeat('p', 501).'#DB_PASSWORD'],
+        'DB_PASSWORD points at a secret path longer than 507 characters, which machines can’t take. Use a shorter path.',
+    ],
     'a reference only the build would get' => [
         fn (Workspace $w) => secretsAccount($w),
         ['APP_ENV' => 'production'],
@@ -480,11 +485,17 @@ test('a daemon that says in its hello it checks where a token was made is sent e
     expect(array_column(secretsSent()[1]['secrets']['wraps'], 'path'))->toBe(['secret/data/shop', 'secret/data/apps/web'])
         ->and(array_column(secretsSent()[1]['secrets']['wraps'], 'env'))->toBe([['DB_PASSWORD' => 'DB_PASSWORD'], ['WEB_KEY' => 'KEY']]);
 
-    // The same machine on an older daemon again stops getting it.
-    $hello(['deploy_secrets_path' => false]);
+    // The longest path a reference can have fits what the daemon takes, data/ and all.
+    $longest = str_repeat('p', SecretReferences::MAX_PATH - strlen('secret/'));
+    $bao->secrets['secret/data/'.$longest] = ['KEY' => 'the-long-key'];
+    secretsDeploy($machine, ['LONG_KEY' => 'bao://secret/'.$longest.'#KEY']);
+    expect(strlen(secretsSent()[2]['secrets']['wraps'][0]['path']))->toBe(512);
+
+    // The same machine on an older daemon again, whose hello leaves it out, stops getting it.
+    $hello([]);
     expect($machine->refresh()->deploy_secrets_path)->toBeFalse();
     secretsDeploy($machine, $env);
-    expect(array_map(fn (array $wrap) => array_key_exists('path', $wrap), secretsSent()[2]['secrets']['wraps']))->toBe([false, false]);
+    expect(array_map(fn (array $wrap) => array_key_exists('path', $wrap), secretsSent()[3]['secrets']['wraps']))->toBe([false, false]);
 });
 
 test('a machine that isn’t sent secrets is told which side to update, once the first daemon release that says so is known', function (?string $since, string $version, string $message) {
