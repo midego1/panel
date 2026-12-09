@@ -5,6 +5,7 @@ namespace App\Support\Backups;
 use App\Models\Activity;
 use App\Models\Backup;
 use App\Models\BackupDestination;
+use App\Models\BackupSchedule;
 use App\Models\DaemonJob;
 use App\Models\Machine;
 use App\Models\User;
@@ -216,30 +217,7 @@ class BackupRunner
         $started = 0;
 
         foreach ($machine->backupableServices() as $service) {
-            $backup = $machine->backups()->create([
-                'backup_destination_id' => $destination->id,
-                'service' => $service['key'],
-                'service_name' => $service['name'] ?? $service['key'],
-                'trigger' => $trigger,
-                'keep' => self::keepFor($machine)['keep'] ?? null,
-                'state' => 'queued',
-            ]);
-
-            try {
-                $job = $this->queue->queue($machine, $user, 'backup_to', [
-                    'type' => 'backup_to',
-                    'service' => $service['key'],
-                    'reason' => $trigger,
-                    'prefix' => $prefix,
-                    ...self::keepFor($machine),
-                    'destination' => $destination->forDaemon(),
-                ], $service['key'], self::TIMEOUT_SECS);
-                $backup->forceFill(['daemon_job_id' => $job->id])->save();
-                $started++;
-            } catch (RuntimeException $e) {
-                $backup->forceFill(['state' => 'failed', 'error' => $e->getMessage(), 'finished_at' => now()])->save();
-                app(JobAlerts::class)->backupFinished($backup);
-            }
+            $started += $this->start($machine, $user, $trigger, $service, $destination, $prefix, self::keepFor($machine)) === null ? 1 : 0;
         }
 
         return $started;
@@ -249,6 +227,92 @@ class BackupRunner
     public static function machineFolder(Machine $machine): string
     {
         return $machine->workspace->slug.'/'.MachineName::clean($machine->name);
+    }
+
+    /**
+     * Why a database's own schedule can't back it up now, or null.
+     */
+    public function scheduleUnavailable(BackupSchedule $schedule): ?string
+    {
+        $machine = $schedule->machine;
+        $destination = $schedule->destination;
+
+        return match (true) {
+            // Never send a machine's data to another workspace's destination.
+            $destination->workspace_id !== $machine->workspace_id => "{$destination->name} is in another workspace now.",
+            $destination->status !== 'ready' => "{$destination->name} isn't ready yet.",
+            $destination->machine_id === $machine->id => 'A machine can\'t keep its own backups; pick somewhere else.',
+            BackupSchedules::service($machine, $schedule->service) === null => "{$schedule->service_name} is no longer on {$machine->name}, or ServerOS no longer manages it.",
+            default => $this->queue->unavailable($machine),
+        };
+    }
+
+    /**
+     * Backs up the database of a schedule to that schedule's destination.
+     *
+     * @throws RuntimeException
+     */
+    public function runSchedule(BackupSchedule $schedule, User $user, string $trigger): void
+    {
+        if (($reason = $this->scheduleUnavailable($schedule)) !== null) {
+            throw new RuntimeException($reason);
+        }
+
+        $machine = $schedule->machine;
+        /** @var array<string, mixed> $service */
+        $service = BackupSchedules::service($machine, $schedule->service);
+        $destination = $schedule->destination;
+        $prefix = trim(($destination->settings['prefix'] ?? '').'/'.BackupSchedules::folder($schedule), '/');
+        // The machine's number stays the one kept on it; the schedule's is
+        // for its destination, which only a daemon that can tell the two
+        // apart is sent. Before that the destination keeps the machine's.
+        $keep = [
+            ...self::keepFor($machine),
+            ...($schedule->keep !== null && DaemonJobQueue::canChooseBackupDestinationKeep($machine) ? ['destination_keep' => $schedule->keep] : []),
+        ];
+
+        if (($error = $this->start($machine, $user, $trigger, $service, $destination, $prefix, $keep, $schedule, BackupSchedules::reason($schedule))) !== null) {
+            throw new RuntimeException($error);
+        }
+    }
+
+    /**
+     * Queues one service's backup_to job, recording the backup: null once
+     * it's sent, or why it couldn't be.
+     *
+     * @param  array<string, mixed>  $service
+     * @param  array{keep?: int, destination_keep?: int}  $keep
+     */
+    private function start(Machine $machine, User $user, string $trigger, array $service, BackupDestination $destination, string $prefix, array $keep, ?BackupSchedule $schedule = null, ?string $reason = null): ?string
+    {
+        $backup = $machine->backups()->create([
+            'backup_destination_id' => $destination->id,
+            'backup_schedule_id' => $schedule?->id,
+            'service' => $service['key'],
+            'service_name' => $service['name'] ?? $service['key'],
+            'trigger' => $trigger,
+            'keep' => $keep['keep'] ?? null,
+            'state' => 'queued',
+        ]);
+
+        try {
+            $job = $this->queue->queue($machine, $user, 'backup_to', [
+                'type' => 'backup_to',
+                'service' => $service['key'],
+                'reason' => $reason ?? $trigger,
+                'prefix' => $prefix,
+                ...$keep,
+                'destination' => $destination->forDaemon(),
+            ], $service['key'], self::TIMEOUT_SECS);
+            $backup->forceFill(['daemon_job_id' => $job->id])->save();
+
+            return null;
+        } catch (RuntimeException $e) {
+            $backup->forceFill(['state' => 'failed', 'error' => $e->getMessage(), 'finished_at' => now()])->save();
+            app(JobAlerts::class)->backupFinished($backup);
+
+            return $e->getMessage();
+        }
     }
 
     public static function record(DaemonJob $job): void

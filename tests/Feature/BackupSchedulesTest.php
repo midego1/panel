@@ -1,10 +1,15 @@
 <?php
 
+use App\Models\Activity;
+use App\Models\Backup;
 use App\Models\BackupDestination;
 use App\Models\BackupSchedule;
+use App\Models\DaemonJob;
 use App\Models\Machine;
 use App\Models\Workspace;
 use App\Support\Backups\BackupSchedules;
+use Carbon\CarbonImmutable;
+use Illuminate\Http\Client\Request as GatewayRequest;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 
@@ -68,6 +73,132 @@ function trySchedule(Machine $machine, BackupDestination $destination, array $at
     return BackupSchedules::save($schedule, $destination);
 }
 
+/** @return list<array<string, mixed>> */
+function scheduleJobsSent(): array
+{
+    return collect(Http::recorded())->map(fn (array $pair) => $pair[0])
+        ->filter(fn (GatewayRequest $r) => str_ends_with($r->url(), '/commands'))
+        ->map(fn (GatewayRequest $r) => json_decode($r->body(), true)['command']['job'])
+        ->values()->all();
+}
+
+function keepUp(Machine $machine): void
+{
+    $machine->forceFill(['last_seen_at' => now()])->save();
+}
+
+function finishScheduled(Machine $machine, Backup $backup): void
+{
+    test()->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', [
+        'envelopes' => [['v' => 1, 'kind' => 'job_update', 'payload' => ['job_id' => $backup->daemon_job_id, 'state' => 'succeeded', 'result' => ['bytes' => 10]]]],
+    ], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+}
+
+test('a database’s schedules to two destinations each back it up alone, under snapshot names of their own', function () {
+    [$workspace, $machine, $r2, $b2] = scheduledDatabase(oneAtATime: true);
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 02:59:00'));
+    $first = dbSchedule($machine, $r2);
+    $second = dbSchedule($machine, $b2, ['prefix' => 'nightly/shop']);
+
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    expect(scheduleJobsSent())->toBe([]);
+
+    $this->travel(1)->minutes();
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+
+    $jobs = scheduleJobsSent();
+    expect($jobs)->toHaveCount(2)
+        ->and($jobs[0])->toMatchArray(['type' => 'backup_to', 'service' => 'docker:pg1', 'reason' => "sched{$first->id}", 'prefix' => "serveros/{$workspace->slug}/shop-box/scheduled", 'keep' => 7])
+        ->and($jobs[0]['destination']['bucket'])->toBe('worlds')
+        ->and($jobs[0])->not->toHaveKey('destination_keep')
+        ->and($jobs[1])->toMatchArray(['service' => 'docker:pg1', 'reason' => "sched{$second->id}", 'prefix' => 'serveros/nightly/shop'])
+        ->and($jobs[1]['destination']['bucket'])->toBe('b2-copies')
+        ->and(Backup::query()->get(['backup_schedule_id', 'trigger'])->toArray())->toBe([
+            ['backup_schedule_id' => $first->id, 'trigger' => 'scheduled'],
+            ['backup_schedule_id' => $second->id, 'trigger' => 'scheduled'],
+        ]);
+
+    // The machine's own daily backup isn't held back by the database's, and names its snapshots apart.
+    $machine->forceFill(['backup_destination_id' => $r2->id, 'backup_schedule' => 'daily'])->save();
+    $this->artisan('backups:run-due')->assertSuccessful();
+    expect(Backup::query()->whereNull('backup_schedule_id')->pluck('service')->all())->toBe(['docker:pg1', 'docker:web'])
+        ->and(collect(scheduleJobsSent())->last()['reason'])->toBe('scheduled');
+});
+
+test('on a daemon that would back a service up twice at once, a schedule waits for the backup before it', function () {
+    [, $machine, $r2, $b2] = scheduledDatabase();
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 02:59:00'));
+    $first = dbSchedule($machine, $r2);
+    $second = dbSchedule($machine, $b2, ['prefix' => 'copies']);
+
+    $this->travel(1)->minutes();
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    $this->travel(5)->minutes();
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    expect(scheduleJobsSent())->toHaveCount(1)
+        ->and(scheduleJobsSent()[0]['reason'])->toBe("sched{$first->id}");
+
+    finishScheduled($machine, Backup::query()->sole());
+    $this->travel(1)->minutes();
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    expect(collect(scheduleJobsSent())->pluck('reason')->all())->toBe(["sched{$first->id}", "sched{$second->id}"])
+        ->and(Activity::query()->where('action', 'backup.schedule_skipped')->exists())->toBeFalse();
+});
+
+test('a run waits for the one before it, then still starts; one that can’t start says why', function () {
+    [, $machine, $r2] = scheduledDatabase(oneAtATime: true);
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 02:59:00'));
+    dbSchedule($machine, $r2, ['cron' => '@hourly']);
+
+    $this->travel(1)->minutes();
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    // 04:00 comes while 03:00's is still going: it waits, and isn't dealt with.
+    $this->travel(1)->hours();
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    expect(Backup::query()->count())->toBe(1)
+        ->and(Activity::query()->where('action', 'backup.schedule_skipped')->exists())->toBeFalse();
+
+    finishScheduled($machine, Backup::query()->sole());
+    $this->travel(1)->minutes();
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    expect(Backup::query()->count())->toBe(2);
+
+    finishScheduled($machine, Backup::query()->latest('id')->first());
+    $r2->forceFill(['status' => 'setting_up'])->save();
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 05:00:00'));
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+
+    expect(Backup::query()->count())->toBe(2)
+        ->and(Activity::query()->where('action', 'backup.schedule_skipped')->sole()->meta)->toMatchArray(['destination' => 'R2', 'reason' => "R2 isn't ready yet"]);
+});
+
+test('removing a database’s schedule never holds back the machine’s own daily backup', function () {
+    [, $machine, $r2] = scheduledDatabase(oneAtATime: true);
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 02:59:00'));
+    $schedule = dbSchedule($machine, $r2);
+    $this->travel(1)->minutes();
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    finishScheduled($machine, Backup::query()->sole());
+    $schedule->delete();
+
+    $machine->forceFill(['backup_destination_id' => $r2->id, 'backup_schedule' => 'daily'])->save();
+    $this->travel(1)->hours();
+    keepUp($machine);
+    $this->artisan('backups:run-due')->assertSuccessful();
+
+    expect(Backup::query()->whereNull('backup_schedule_id')->pluck('service')->all())->toBe(['docker:pg1', 'docker:web']);
+});
+
 test('schedules run at least an hour apart, only for databases, and never to the machine itself or into its own folder', function () {
     [$workspace, $machine, $r2] = scheduledDatabase();
 
@@ -99,6 +230,7 @@ test('schedules run at least an hour apart, only for databases, and never to the
 
 test('a schedule keeps as many as the machine until its daemon can keep another number at the destination', function () {
     [, $machine, $r2] = scheduledDatabase(oneAtATime: true);
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 02:00:00'));
     $machine->forceFill(['backup_keep' => 14])->save();
 
     expect(trySchedule($machine, $r2, ['keep' => 30]))->toBe(['keep', 'shop-box keeps as many at the destination as on the machine (14). Update its daemon to choose a different number for a schedule.'])
@@ -108,12 +240,23 @@ test('a schedule keeps as many as the machine until its daemon can keep another 
         ->and(BackupSchedules::keeps($schedule))->toBe(14)
         ->and(BackupSchedules::prunes($schedule))->toBeFalse();
 
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 03:00:00'));
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    expect(scheduleJobsSent()[0])->toMatchArray(['keep' => 14])->not->toHaveKey('destination_keep');
+
     config()->set('daemon.backup_destination_keep_since', '0.1.1-pre.70');
     $machine->forceFill(['daemon_version' => '0.1.1-pre.70'])->save();
     $schedule->forceFill(['keep' => 30])->save();
     $schedule = $schedule->fresh();
     expect(BackupSchedules::keeps($schedule))->toBe(30)
         ->and(BackupSchedules::prunes($schedule))->toBeTrue();
+
+    finishScheduled($machine, Backup::query()->sole());
+    $this->travel(1)->days();
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+    expect(collect(scheduleJobsSent())->last())->toMatchArray(['keep' => 14, 'destination_keep' => 30]);
 
     // Another machine's SFTP keeps every backup.
     $vault = Machine::factory()->for($machine->workspace)->create();
@@ -153,4 +296,35 @@ test('a database container recreated since keeps its schedules, so another to th
         ->and($unchanged->wasChanged())->toBeFalse()
         ->and($unchanged->fresh()->service)->toBe('docker:pg4')
         ->and($unchanged->fresh()->updated_at?->equalTo($updated))->toBeTrue();
+});
+
+test('a database container recreated since is still backed up on its schedule, under its new key', function () {
+    [, $machine, $r2] = scheduledDatabase();
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 02:00:00'));
+    $schedule = dbSchedule($machine, $r2);
+    $machine->forceFill(['inventory' => ['services' => [
+        ['key' => 'docker:pg2', 'name' => 'shop-db', 'kind' => 'database', 'details' => ['managed' => 'true', 'backup' => 'pg_dumpall']],
+    ]]])->save();
+
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 03:00:00'));
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+
+    expect(scheduleJobsSent()[0]['service'])->toBe('docker:pg2')
+        ->and($schedule->fresh()->service)->toBe('docker:pg2')
+        ->and(DaemonJob::query()->sole()->service)->toBe('docker:pg2');
+});
+
+test('a schedule never sends a machine’s data to a destination in another workspace', function () {
+    [, $machine, $r2] = scheduledDatabase(oneAtATime: true);
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 02:00:00'));
+    dbSchedule($machine, $r2);
+    $r2->forceFill(['workspace_id' => Workspace::factory()->create()->id])->save();
+
+    $this->travelTo(CarbonImmutable::parse('2026-12-07 03:00:00'));
+    keepUp($machine);
+    $this->artisan('backups:run-schedules')->assertSuccessful();
+
+    expect(scheduleJobsSent())->toBe([])
+        ->and(Activity::query()->where('action', 'backup.schedule_skipped')->sole()->meta['reason'])->toBe('R2 is in another workspace now');
 });

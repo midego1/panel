@@ -2,13 +2,19 @@
 
 namespace App\Support\Backups;
 
+use App\Models\Activity;
+use App\Models\Backup;
 use App\Models\BackupDestination;
 use App\Models\BackupSchedule;
+use App\Models\DaemonJob;
 use App\Models\Machine;
 use App\Support\DaemonJobQueue;
+use Carbon\CarbonImmutable;
 use Closure;
 use Cron\CronExpression;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use RuntimeException;
 
 /**
  * A database's own backup schedules, on top of its machine's: each a cron
@@ -27,6 +33,11 @@ final class BackupSchedules
     public const string FOLDER = 'scheduled';
 
     private const int RUNS_CHECKED = 48;
+
+    public function __construct(
+        private readonly BackupRunner $runner,
+        private readonly DaemonJobQueue $queue,
+    ) {}
 
     /** @return array<string, list<mixed>> without the destination, which each caller finds its own way */
     public static function rules(bool $partial = false): array
@@ -207,5 +218,117 @@ final class BackupSchedules
     public static function cannotChooseKeep(Machine $machine): string
     {
         return "{$machine->name} keeps as many at the destination as on the machine (".BackupRunner::keeps($machine).'). Update its daemon to choose a different number for a schedule.';
+    }
+
+    /** The reason a schedule's runs are sent with, which names their snapshots: its own, so two never share one. */
+    public static function reason(BackupSchedule $schedule): string
+    {
+        // The daemon keeps the first 12 letters and digits.
+        return 'sched'.$schedule->id;
+    }
+
+    /**
+     * The schedule's latest time to run that hasn't been dealt with yet,
+     * or null. Saving a schedule, or dealing with a run, moves it on.
+     */
+    public static function due(BackupSchedule $schedule, CarbonImmutable $now): ?CarbonImmutable
+    {
+        try {
+            $previous = CarbonImmutable::instance((new CronExpression(trim($schedule->cron)))->getPreviousRunDate($now, 0, true));
+        } catch (\Throwable) {
+            return null;
+        }
+        $since = $schedule->updated_at ?? $schedule->created_at;
+
+        return $since === null || $previous->gt($since) ? $previous : null;
+    }
+
+    /**
+     * Starts the schedules that are due, each once, called every minute by
+     * the scheduler. A run that couldn't start on its minute (the panel or
+     * the machine was down, or the database was busy) starts on a later one.
+     *
+     * @return array{started: int, skipped: int}
+     */
+    public function runDue(): array
+    {
+        [$started, $skipped] = [0, 0];
+        $now = CarbonImmutable::now();
+
+        BackupSchedule::query()->with(['machine.workspace.owner', 'destination'])->orderBy('id')->each(function (BackupSchedule $schedule) use ($now, &$started, &$skipped) {
+            if (self::due($schedule, $now) === null) {
+                return;
+            }
+            match ($this->run($schedule)) {
+                true => $started++,
+                false => $skipped++,
+                null => null,
+            };
+        });
+
+        return ['started' => $started, 'skipped' => $skipped];
+    }
+
+    /** Whether it started (true), was skipped (false), or waits for a later minute (null). */
+    private function run(BackupSchedule $schedule): ?bool
+    {
+        $machine = $schedule->machine;
+        // Its own run before it, still going, holds this one back too, without dealing with it.
+        $going = $machine->backups()->where('backup_schedule_id', $schedule->id)->whereIn('state', ['queued', 'running'])
+            ->where('created_at', '>=', now()->subHours(6))->exists();
+        if ($going || $this->queue->unavailable($machine) !== null || $this->busy($schedule)) {
+            return null;
+        }
+        $schedule->forceFill(['last_run_at' => now()])->save();
+
+        $found = self::service($machine, $schedule->service, $schedule->service_name);
+        if ($found !== null && $found['key'] !== $schedule->service) {
+            $schedule->forceFill(['service' => $found['key']])->save();
+        }
+        $owner = $machine->workspace->owner;
+
+        $reason = $owner === null ? 'the workspace has no owner' : $this->runner->scheduleUnavailable($schedule);
+        if ($reason !== null) {
+            return $this->skip($schedule, $reason);
+        }
+
+        try {
+            $this->runner->runSchedule($schedule, $owner, 'scheduled');
+        } catch (RuntimeException) {
+            // It's recorded as a failed backup already, and alerted on.
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether another backup or restore of the database is under way on a
+     * daemon that would take its snapshots side by side. Daemons that can
+     * be told how many to keep take a service's snapshots one at a time;
+     * their uploads may overlap, each under its own snapshot name and path.
+     */
+    private function busy(BackupSchedule $schedule): bool
+    {
+        if (DaemonJobQueue::canChooseBackupKeep($schedule->machine)) {
+            return false;
+        }
+
+        return DaemonJob::query()->where('machine_id', $schedule->machine_id)->where('service', $schedule->service)
+            ->whereIn('kind', ['backup_to', 'restore'])->whereIn('state', ['queued', 'running'])->get()
+            ->contains(fn (DaemonJob $job) => ! $job->isStale());
+    }
+
+    private function skip(BackupSchedule $schedule, string $reason): bool
+    {
+        // Said once an hour at most, so an hourly schedule doesn't fill the activity.
+        if (Cache::add("backup-schedule-skipped:{$schedule->id}", true, 3600)) {
+            Activity::system($schedule->machine->workspace_id, 'backup.schedule_skipped', $schedule->service_name, $schedule->machine, [
+                'destination' => $schedule->destination->name,
+                'reason' => rtrim($reason, '.'),
+            ]);
+        }
+
+        return false;
     }
 }

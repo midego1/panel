@@ -694,7 +694,7 @@ final class ReadmeFacts
             $good[] = ['id' => 'auto-updates', 'text' => self::t('Security updates install on their own.')];
         }
 
-        $last = Backup::query()->where('machine_id', $machine->id)->where('trigger', 'scheduled')->whereIn('state', ['succeeded', 'failed'])->latest('id')->first();
+        $last = Backup::query()->where('machine_id', $machine->id)->where('trigger', 'scheduled')->whereNull('backup_schedule_id')->whereIn('state', ['succeeded', 'failed'])->latest('id')->first();
         if ($machine->backup_schedule !== 'off' && $last?->state === 'succeeded' && ($last->finished_at ?? $last->created_at)?->gt(now()->subHours($machine->backup_schedule === 'weekly' ? 24 * 8 : 36))) {
             $good[] = ['id' => 'backups', 'text' => $machine->backup_schedule === 'weekly'
                 ? self::t('Backed up every week. The last copy finished :time.', ['time' => ($last->finished_at ?? $last->created_at)->diffForHumans()])
