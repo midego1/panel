@@ -9,6 +9,9 @@ use RuntimeException;
 
 class DaemonGatewayClient
 {
+    /** The code of the exception dispatch() throws when the job was sent but the gateway's answer never came: the machine may have it. */
+    public const int UNCONFIRMED = 1;
+
     /** @param  array<string, mixed>  $control */
     public function control(Machine $machine, array $control): void
     {
@@ -51,7 +54,15 @@ class DaemonGatewayClient
                 throw new RuntimeException($mode->status() === 404 ? 'The daemon is offline. Reconnect it before deploying.' : 'The gateway could not enable daemon commands.');
             }
 
-            $response = $client->post($url.'/commands', ['id' => $id, 'command' => $command]);
+            try {
+                $response = $client->post($url.'/commands', ['id' => $id, 'command' => $command]);
+            } catch (ConnectionException $e) {
+                // Connected and sent, then no answer in time: unlike a refused or failed connection, the job may be on the machine.
+                if (str_contains($e->getMessage(), 'Operation timed out')) {
+                    throw new RuntimeException('The gateway didn’t answer in time, so it isn’t known yet whether the machine got the job.', self::UNCONFIRMED, $e);
+                }
+                throw $e;
+            }
             if ($response->status() !== 202) {
                 throw new RuntimeException($response->status() === 404 ? 'The daemon disconnected before the job could be queued.' : 'The gateway could not queue the deploy job.');
             }

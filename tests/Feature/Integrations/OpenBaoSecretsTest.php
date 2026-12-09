@@ -347,6 +347,39 @@ test('a deploy the machine reported on is kept, with its read and versions, when
     'only accepted, as the daemon says before it starts' => ['accepted', 'queued', null],
 ]);
 
+test('a deploy sent without an answer in time stays queued with its read, and the machine’s later report keeps its versions', function () {
+    $bao = FakeOpenBao::install();
+    [$bao->secrets, $bao->versions] = [['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']], ['secret/metadata/shop' => 3]];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    // The job goes out, then the gateway's answer never comes and the machine hasn't said anything yet.
+    Http::fake(['127.0.0.1:8090/*/control' => Http::response(['ok' => true]), '127.0.0.1:8090/*/commands' => Http::failedConnection('cURL error 28: Operation timed out after 5001 milliseconds with 0 bytes received')]);
+
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    expect($job->refresh()->state)->toBe('queued')
+        ->and($job->log)->toContain('The gateway didn’t answer in time, so it isn’t known yet whether the machine got the job.')
+        ->and(Activity::query()->where('action', 'secret.read')->sole()->meta['job'])->toBe($job->id);
+
+    $this->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [['v' => 1, 'kind' => 'job_update', 'payload' => [
+        'job_id' => $job->id, 'state' => 'succeeded',
+    ]]]], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+    expect($job->refresh()->state)->toBe('succeeded')
+        ->and($account->refresh()->setting('apps')[$machine->id.':shop']['versions'])->toBe(['secret/shop' => 3]);
+});
+
+test('a deploy the gateway can’t be reached for is still refused, since the machine never got it', function () {
+    FakeOpenBao::install()->secrets = ['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']];
+    Http::fake(['127.0.0.1:8090/*/control' => Http::response(['ok' => true]), '127.0.0.1:8090/*/commands' => Http::failedConnection('cURL error 7: Failed to connect to 127.0.0.1 port 8090')]);
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+
+    expect(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))->toThrow(RuntimeException::class, 'The daemon gateway is unreachable.')
+        ->and(DaemonJob::query()->sole()->state)->toBe('refused')
+        ->and(Activity::query()->where('action', 'secret.read')->exists())->toBeFalse();
+});
+
 test('a deploy whose versions can’t be kept is still reported as finished, and the rest of the report runs', function () {
     secretsBao()->versions = ['secret/metadata/shop' => 3];
     Exceptions::fake();
