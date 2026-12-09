@@ -894,6 +894,7 @@ class DaemonJobQueue
             $command['job'] = SettingNames::strip($command['job']);
         }
 
+        $read = null;
         try {
             // Asked of every deploy however it's sent (queued, retried, or released after waiting), so none gives a domain to an app whose database is copying.
             if (($refused = DokployData::refusal($machine, $record->kind, is_array($command['job'] ?? null) ? $command['job'] : [])) !== null) {
@@ -905,13 +906,16 @@ class DaemonJobQueue
             // withMaps again, so settings that were all references still go as an empty map.
             $this->gateway->dispatch($machine, $record->id, self::withMaps($command));
         } catch (RuntimeException $e) {
-            $record->forceFill([
+            // Only a job still waiting: one the machine reported on already reached it, though the gateway's answer was lost.
+            $turnedDown = DaemonJob::query()->whereKey($record->id)->where('state', 'queued')->update([
                 'state' => 'refused',
-                'error' => ['phase' => 'queue', 'message' => $e->getMessage()],
+                'error' => json_encode(['phase' => 'queue', 'message' => $e->getMessage()]),
                 'finished_at' => now(),
-            ])->save();
-
-            throw $e;
+            ]);
+            $record->refresh();
+            if ($turnedDown > 0) {
+                throw $e;
+            }
         }
         // Only a job the gateway took was handed its tokens.
         if ($read !== null) {
