@@ -333,6 +333,19 @@ test('a database container recreated since keeps its schedules, so another to th
         ->and($unchanged->fresh()->updated_at?->equalTo($updated))->toBeTrue();
 });
 
+test('a database container recreated since still lists its schedules, under its new key', function () {
+    [, $machine, $r2] = scheduledDatabase();
+    $schedule = dbSchedule($machine, $r2);
+    $machine->forceFill(['inventory' => ['services' => [
+        ['key' => 'docker:pg2', 'name' => 'shop-db', 'kind' => 'database', 'details' => ['managed' => 'true', 'backup' => 'pg_dumpall']],
+    ]]])->save();
+
+    $listed = BackupSchedules::byService([$machine->id]);
+    expect($listed->keys()->all())->toBe(["{$machine->id}|docker:pg2"])
+        ->and($listed->first()[0])->toMatchArray(['id' => $schedule->id, 'service' => 'docker:pg2'])
+        ->and($schedule->fresh()->service)->toBe('docker:pg1');
+});
+
 test('a database container recreated since is still backed up on its schedule, under its new key', function () {
     [, $machine, $r2] = scheduledDatabase();
     $this->travelTo(CarbonImmutable::parse('2026-12-07 02:00:00'));

@@ -178,6 +178,8 @@ final class ActivityLine
                 null => null,
                 default => $t(isset($meta['destination']) ? 'to :schedule to :destination' : 'to :schedule', ['schedule' => $t($meta['schedule']), 'destination' => $meta['destination'] ?? '']),
             })),
+            'backups.service_schedule' => $set('set a backup schedule for', self::keeping($t, $meta, $t(':cron to :destination', ['cron' => (string) ($meta['cron'] ?? ''), 'destination' => (string) ($meta['destination'] ?? '')]))),
+            'backups.service_schedule_remove' => $set('removed a backup schedule of', $t(':cron to :destination', ['cron' => (string) ($meta['cron'] ?? ''), 'destination' => (string) ($meta['destination'] ?? '')]), 'warn'),
             'backup.schedule_skipped' => $set('wasn’t backed up on its schedule to', $t(':destination: :reason', ['destination' => (string) ($meta['destination'] ?? ''), 'reason' => rtrim((string) ($meta['reason'] ?? ''), '.')]), 'warn'),
             'backup_destination.add' => $set('added the backup destination'),
             'backup_destination.remove' => $set('removed the backup destination', null, 'bad'),

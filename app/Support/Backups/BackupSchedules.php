@@ -12,6 +12,7 @@ use App\Support\DaemonJobQueue;
 use Carbon\CarbonImmutable;
 use Closure;
 use Cron\CronExpression;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -291,6 +292,77 @@ final class BackupSchedules
     public static function cannotChooseKeep(Machine $machine): string
     {
         return "{$machine->name} keeps as many at the destination as on the machine (".BackupRunner::keeps($machine).'). Update its daemon to choose a different number for a schedule.';
+    }
+
+    /**
+     * What the activity says about a schedule.
+     *
+     * @return array<string, mixed>
+     */
+    public static function meta(BackupSchedule $schedule): array
+    {
+        return array_filter([
+            'cron' => $schedule->cron,
+            'destination' => $schedule->destination->name,
+            'keep' => $schedule->keep,
+            'prefix' => $schedule->prefix,
+        ], fn ($v) => $v !== null);
+    }
+
+    /**
+     * The machines' schedules with each one's last run, by machine and
+     * service key.
+     *
+     * @param  array<int, mixed>  $machineIds
+     * @return Collection<string, list<array<string, mixed>>>
+     */
+    public static function byService(array $machineIds): Collection
+    {
+        $schedules = BackupSchedule::query()->whereIn('machine_id', $machineIds)->with(['machine.workspace', 'destination'])->orderBy('id')->get();
+        $last = Backup::query()->whereIn('id', Backup::query()->whereIn('backup_schedule_id', $schedules->modelKeys())->selectRaw('max(id)')->groupBy('backup_schedule_id'))
+            ->get()->keyBy('backup_schedule_id');
+
+        // By the database's key now, so a container recreated since still shows its schedules.
+        $schedules->each(fn (BackupSchedule $s) => $s->service = self::key($s));
+
+        return $schedules->groupBy(fn (BackupSchedule $s) => $s->machine_id.'|'.$s->service)
+            ->map(fn (Collection $list) => array_values($list->map(fn (BackupSchedule $s) => self::view($s, $last->get($s->id)))->all()));
+    }
+
+    public static function next(string $cron): ?CarbonImmutable
+    {
+        try {
+            return CarbonImmutable::instance((new CronExpression(trim($cron)))->getNextRunDate(now()));
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /** @return array<string, mixed> */
+    public static function view(BackupSchedule $schedule, ?Backup $last): array
+    {
+        return [
+            'id' => $schedule->id,
+            'service' => $schedule->service,
+            'serviceName' => $schedule->service_name,
+            'cron' => $schedule->cron,
+            'destinationId' => $schedule->backup_destination_id,
+            'destination' => $schedule->destination->name,
+            'keep' => self::keeps($schedule),
+            // Whether the oldest are removed there at all.
+            'prunes' => self::prunes($schedule),
+            'keepChosen' => $schedule->keep,
+            'prefix' => $schedule->prefix,
+            'path' => trim(($schedule->destination->settings['prefix'] ?? '').'/'.self::folder($schedule), '/'),
+            'nextRunAt' => self::next($schedule->cron)?->toIso8601String(),
+            'lastRun' => $last === null ? null : [
+                'id' => $last->id,
+                'state' => $last->state,
+                'bytes' => $last->bytes,
+                'error' => $last->error,
+                'at' => $last->created_at?->toIso8601String(),
+            ],
+        ];
     }
 
     /** The reason a schedule's runs are sent with, which names their snapshots: its own, so two never share one. */
