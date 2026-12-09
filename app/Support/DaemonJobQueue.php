@@ -580,14 +580,15 @@ class DaemonJobQueue
     }
 
     /**
-     * Who was handed which secret, and when, once the gateway took the job:
+     * Who was handed which secret, and when, once the gateway took the job
+     * (or may have, without an answer: then `unconfirmed` says so):
      * OpenBao's own audit log has the other half, the machine unwrapping it.
      *
      * What started the deploy goes with it, since a push or a deploy hook
      * runs as the person who turned it on (or the workspace's owner).
      *
      * @param  array<string, mixed>  $read
-     * @param  array{retry?: true, held?: true}  $how
+     * @param  array{retry?: true, held?: true, unconfirmed?: true}  $how
      */
     private static function recordSecretRead(Machine $machine, DaemonJob $record, array $read, array $how): void
     {
@@ -877,7 +878,7 @@ class DaemonJobQueue
     /**
      * @param  array<string, mixed>  $command
      * @param  array<string, string>  $secretEnv
-     * @param  array{retry?: true, held?: true}  $how  sent again, or after waiting for the deploy before it: for the activity log
+     * @param  array{retry?: true, held?: true, unconfirmed?: true}  $how  sent again, or after waiting for the deploy before it: for the activity log
      */
     private function send(Machine $machine, DaemonJob $record, array $command, array $secretEnv = [], array $how = []): void
     {
@@ -906,9 +907,9 @@ class DaemonJobQueue
             // withMaps again, so settings that were all references still go as an empty map.
             $this->gateway->dispatch($machine, $record->id, self::withMaps($command));
         } catch (RuntimeException $e) {
-            // No answer to a job that was sent: it may be on the machine, so it stays queued, its read is written,
-            // and the machine's reports settle it (one that never reports goes stale as any other).
-            $unconfirmed = $e->getCode() === DaemonGatewayClient::UNCONFIRMED;
+            // A job that may have been sent: it may be on the machine, so it stays queued, its read is written (saying
+            // so), and the machine's reports settle it; one that never reports is shown as stale and stops blocking deploys.
+            $unconfirmed = $e instanceof DispatchUnconfirmed;
             // Otherwise only a job the machine never reported on is refused: one it reported on at all, even only as
             // accepted, reached it, though the gateway's answer was lost.
             $turnedDown = $unconfirmed ? 0 : DaemonJob::query()->whereKey($record->id)->where('state', 'queued')->whereNull('acknowledged_at')->update([
@@ -921,7 +922,9 @@ class DaemonJobQueue
                 throw $e;
             }
             if ($unconfirmed) {
-                $record->forceFill(['log' => [...($record->log ?? []), $e->getMessage()]])->save();
+                // Only if nothing wrote to the job since: a report saved meanwhile keeps its own log lines.
+                DaemonJob::query()->whereKey($record->id)->where('updated_at', $record->getRawOriginal('updated_at'))->update(['log' => json_encode([...($record->log ?? []), $e->getMessage()])]);
+                $how['unconfirmed'] = true;
             }
         }
         // Only a job the gateway took was handed its tokens.

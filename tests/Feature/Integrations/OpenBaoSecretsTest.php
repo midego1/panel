@@ -20,6 +20,11 @@ use App\Support\Integrations\OpenBao\OpenBaoProvider;
 use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Monitors\HostResolver;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\ConnectTimeoutException;
+use GuzzleHttp\Exception\NetworkException;
+use GuzzleHttp\Exception\NetworkTimeoutException;
+use GuzzleHttp\Promise\Create;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Carbon;
@@ -347,30 +352,42 @@ test('a deploy the machine reported on is kept, with its read and versions, when
     'only accepted, as the daemon says before it starts' => ['accepted', 'queued', null],
 ]);
 
-test('a deploy sent without an answer in time stays queued with its read, and the machine’s later report keeps its versions', function () {
+/** A /commands request that ends with the transfer error $class, as Guzzle reports it. */
+function gatewayFails(string $class, string $message): Closure
+{
+    return fn (HttpRequest $request) => Create::rejectionFor(new $class($message, $request->toPsrRequest()));
+}
+
+test('a deploy that may have reached the gateway stays queued with its read, and the machine’s later report keeps its versions', function (string $class, string $message) {
     $bao = FakeOpenBao::install();
     [$bao->secrets, $bao->versions] = [['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']], ['secret/metadata/shop' => 3]];
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     $account = secretsAccount($workspace);
     $machine = secretsMachine($workspace);
-    // The job goes out, then the gateway's answer never comes and the machine hasn't said anything yet.
-    Http::fake(['127.0.0.1:8090/*/control' => Http::response(['ok' => true]), '127.0.0.1:8090/*/commands' => Http::failedConnection('cURL error 28: Operation timed out after 5001 milliseconds with 0 bytes received')]);
+    // The request could have gone out, then the gateway's answer never comes and the machine hasn't said anything yet.
+    Http::fake(['127.0.0.1:8090/*/control' => Http::response(['ok' => true]), '127.0.0.1:8090/*/commands' => gatewayFails($class, $message)]);
 
     $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $read = Activity::query()->where('action', 'secret.read')->sole();
     expect($job->refresh()->state)->toBe('queued')
-        ->and($job->log)->toContain('The gateway didn’t answer in time, so it isn’t known yet whether the machine got the job.')
-        ->and(Activity::query()->where('action', 'secret.read')->sole()->meta['job'])->toBe($job->id);
+        ->and($job->log)->toContain('The gateway didn’t answer, so it isn’t known yet whether the machine got the job.')
+        ->and($read->meta)->toMatchArray(['job' => $job->id, 'unconfirmed' => true])
+        ->and(ActivityLine::describe($read, true)['after'])->toEndWith('though the gateway didn’t confirm it took the job');
 
     $this->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [['v' => 1, 'kind' => 'job_update', 'payload' => [
         'job_id' => $job->id, 'state' => 'succeeded',
     ]]]], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
     expect($job->refresh()->state)->toBe('succeeded')
         ->and($account->refresh()->setting('apps')[$machine->id.':shop']['versions'])->toBe(['secret/shop' => 3]);
-});
+})->with([
+    'no answer in time' => [NetworkTimeoutException::class, 'cURL error 28: Operation timed out after 5001 milliseconds with 0 bytes received'],
+    'closed after reading the request' => [NetworkException::class, 'cURL error 52: Empty reply from server'],
+    'reset after sending' => [NetworkException::class, 'cURL error 56: Recv failure: Connection reset by peer'],
+]);
 
-test('a deploy the gateway can’t be reached for is still refused, since the machine never got it', function () {
+test('a deploy whose request couldn’t go out is still refused, since the machine never got it', function (string $class, string $message) {
     FakeOpenBao::install()->secrets = ['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']];
-    Http::fake(['127.0.0.1:8090/*/control' => Http::response(['ok' => true]), '127.0.0.1:8090/*/commands' => Http::failedConnection('cURL error 7: Failed to connect to 127.0.0.1 port 8090')]);
+    Http::fake(['127.0.0.1:8090/*/control' => Http::response(['ok' => true]), '127.0.0.1:8090/*/commands' => gatewayFails($class, $message)]);
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     secretsAccount($workspace);
     $machine = secretsMachine($workspace);
@@ -378,7 +395,12 @@ test('a deploy the gateway can’t be reached for is still refused, since the ma
     expect(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))->toThrow(RuntimeException::class, 'The daemon gateway is unreachable.')
         ->and(DaemonJob::query()->sole()->state)->toBe('refused')
         ->and(Activity::query()->where('action', 'secret.read')->exists())->toBeFalse();
-});
+})->with([
+    'no such host' => [ConnectException::class, 'cURL error 6: Could not resolve host: gateway'],
+    'connection refused' => [ConnectException::class, 'cURL error 7: Failed to connect to 127.0.0.1 port 8090'],
+    'TLS handshake' => [ConnectException::class, 'cURL error 35: SSL connect error'],
+    'no connection in time' => [ConnectTimeoutException::class, 'cURL error 28: Connection timed out after 5001 milliseconds'],
+]);
 
 test('a deploy whose versions can’t be kept is still reported as finished, and the rest of the report runs', function () {
     secretsBao()->versions = ['secret/metadata/shop' => 3];
