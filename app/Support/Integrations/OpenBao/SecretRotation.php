@@ -56,6 +56,7 @@ final class SecretRotation
         'not_allowed' => 'a secret it reads is outside the account’s allowed paths',
         'no_one' => 'no one in the workspace can deploy it',
         'unreadable' => 'a secret it reads has no version that can be read',
+        'failed' => 'something went wrong sending it',
     ];
 
     /**
@@ -253,7 +254,15 @@ final class SecretRotation
             try {
                 $meta = ['integration' => $integration->id, 'account' => $integration->label, 'secrets' => $grown];
                 if (self::automatic($machine, $app['service'])) {
-                    $meta['redeploy'] = self::redeploy($integration, $machine, $app);
+                    // One that fails in a way no one expected is still said: as not deployed again, unless
+                    // its deploy was made before what failed (like the activity log), so it's running.
+                    $before = self::sentAgain($machine, $app['service']);
+                    try {
+                        $meta['redeploy'] = self::redeploy($integration, $machine, $app);
+                    } catch (Throwable $e) {
+                        report($e);
+                        $meta['redeploy'] = self::sentAgain($machine, $app['service']) > $before ? 'started' : 'failed';
+                    }
                 }
                 Activity::system($integration->workspace_id, 'secret.changed', $app['service'], $machine, $meta);
             } catch (Throwable $e) {
@@ -388,6 +397,13 @@ final class SecretRotation
         }
 
         return 'started';
+    }
+
+    /** How many deploys of the app a changed secret has sent again, not counting ones the queue refused. */
+    private static function sentAgain(Machine $machine, string $service): int
+    {
+        return DaemonJob::query()->where('machine_id', $machine->id)->where('service', $service)->where('kind', 'deploy')
+            ->where('trigger', self::TRIGGER)->where('state', '!=', 'refused')->count();
     }
 
     /**
