@@ -1018,9 +1018,12 @@ class DaemonJobQueue
             // withMaps again, so settings that were all references still go as an empty map.
             $this->gateway->dispatch($machine, $record->id, self::withMaps($command));
         } catch (RuntimeException $e) {
-            // Only a job the machine never reported on: one it reported on at all, even only as accepted, reached it,
-            // though the gateway's answer was lost.
-            $turnedDown = DaemonJob::query()->whereKey($record->id)->where('state', 'queued')->whereNull('acknowledged_at')->update([
+            // No answer to a job that was sent: it may be on the machine, so it stays queued, its read is written,
+            // and the machine's reports settle it (one that never reports goes stale as any other).
+            $unconfirmed = $e->getCode() === DaemonGatewayClient::UNCONFIRMED;
+            // Otherwise only a job the machine never reported on is refused: one it reported on at all, even only as
+            // accepted, reached it, though the gateway's answer was lost.
+            $turnedDown = $unconfirmed ? 0 : DaemonJob::query()->whereKey($record->id)->where('state', 'queued')->whereNull('acknowledged_at')->update([
                 'state' => 'refused',
                 'error' => json_encode(['phase' => 'queue', 'message' => $e->getMessage()]),
                 'finished_at' => now(),
@@ -1028,6 +1031,9 @@ class DaemonJobQueue
             $record->refresh();
             if ($turnedDown > 0) {
                 throw $e;
+            }
+            if ($unconfirmed) {
+                $record->forceFill(['log' => [...($record->log ?? []), $e->getMessage()]])->save();
             }
         }
         // Only a job the gateway took was handed its tokens.
