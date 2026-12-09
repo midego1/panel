@@ -269,13 +269,15 @@ final class SecretRotation
 
     /**
      * What the app's page says about its secrets: the ones newer in OpenBao
-     * than it was deployed with. Null for an app with no setting that points
-     * at OpenBao.
+     * than it was deployed with, and the ones that can't be read there any
+     * more. Only when what's kept is for $live, the job that's live, since
+     * after a rollback or a newer deploy it's about another release. Null
+     * for an app with no setting that points at OpenBao.
      *
      * @param  array<array-key, mixed>  $env  the live deploy's settings
-     * @return array{newer: list<string>, account: string|null}|null
+     * @return array{newer: list<string>, gone: list<string>, account: string|null}|null
      */
-    public static function forApp(Machine $machine, string $service, array $env): ?array
+    public static function forApp(Machine $machine, string $service, array $env, ?string $live = null): ?array
     {
         try {
             if (SecretReferences::in($env) === []) {
@@ -285,17 +287,20 @@ final class SecretRotation
             return null;
         }
         $newer = [];
+        $gone = [];
         $account = null;
         $accounts = Integration::query()->where('workspace_id', $machine->workspace_id)->where('provider', 'openbao')->orderBy('id')->get();
         foreach ($accounts as $integration) {
             $app = self::apps($integration)[$machine->id.':'.$service] ?? null;
             if ($app !== null) {
-                $newer = array_keys($app['newer']);
                 $account = $integration->label;
+                if ($live === null || $app['job'] === $live) {
+                    [$newer, $gone] = [array_keys($app['newer']), array_keys($app['gone'] ?? [])];
+                }
             }
         }
 
-        return ['newer' => $newer, 'account' => $account];
+        return ['newer' => $newer, 'gone' => $gone, 'account' => $account];
     }
 
     /**

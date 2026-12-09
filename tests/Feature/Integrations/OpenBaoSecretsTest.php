@@ -1475,11 +1475,25 @@ test('the app’s page says which secret changed', function () {
     $page = fn () => $this->actingAs($workspace->owner)->get($workspace->url()."/machines/{$machine->id}/services/app:shop")->assertOk();
 
     $page()->assertInertia(fn (Assert $p) => $p->component('workspace/ServiceShow')
-        ->where('app.secrets', ['newer' => [], 'account' => 'bao.example.com']));
+        ->where('app.secrets', ['newer' => [], 'gone' => [], 'account' => 'bao.example.com']));
 
     $bao->versions['secret/metadata/shop'] = 4;
     $this->artisan('secrets:check')->assertSuccessful();
     $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets.newer', ['secret/shop']));
+
+    // Its newest version deleted: said on the page too.
+    $bao->destroyed = ['secret/metadata/shop'];
+    $this->artisan('secrets:check')->assertSuccessful();
+    $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets', ['newer' => [], 'gone' => ['secret/shop'], 'account' => 'bao.example.com']));
+    $bao->destroyed = [];
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    // Rolled back to a release the versions kept aren't about: nothing to say about it.
+    DaemonJob::query()->create([
+        'id' => (string) Str::uuid(), 'machine_id' => $machine->id, 'user_id' => $workspace->owner_id, 'service' => 'shop', 'log' => [],
+        'kind' => 'rollback', 'state' => 'succeeded', 'command' => ['job' => ['type' => 'rollback', 'service' => 'shop']], 'finished_at' => now()->addSecond(),
+    ]);
+    $page()->assertInertia(fn (Assert $p) => $p->where('app.secrets.newer', []));
 
     // An app without a bao:// setting has nothing to say.
     $plain = secretsDeploy($machine, ['APP_ENV' => 'production']);
