@@ -39,6 +39,7 @@ class BackupController extends Controller
         $latest = $recent->groupBy(fn (Backup $b) => $b->machine_id.'|'.$b->service)->map(fn (Collection $list) => $list->first());
         $cannot = $runner->cannotRestoreAll($latest->values());
         $labels = self::labels($machines);
+        $schedules = BackupSchedules::byService($ids);
         $stored = Backup::query()->whereIn('machine_id', $ids)->where('state', 'succeeded')->whereNotNull('backup_destination_id')
             ->selectRaw('backup_destination_id, sum(bytes) as bytes')->groupBy('backup_destination_id')->pluck('bytes', 'backup_destination_id');
 
@@ -58,9 +59,10 @@ class BackupController extends Controller
                 'keep' => BackupRunner::keeps($machine),
                 'canChooseKeep' => DaemonJobQueue::canChooseBackupKeep($machine),
                 'cannotKeepFewer' => DaemonJobQueue::canChooseBackupKeep($machine) ? BackupRunner::cannotKeepFewer($machine) : null,
+                'canChooseScheduleKeep' => DaemonJobQueue::canChooseBackupDestinationKeep($machine),
                 'lastBackup' => $machine->last_backup_at?->toIso8601String(),
                 'services' => count($machine->backupableServices()),
-                'serviceList' => array_map(function (array $service) use ($machine, $latest, $cannot) {
+                'serviceList' => array_map(function (array $service) use ($machine, $latest, $cannot, $schedules) {
                     $backup = $latest->get($machine->id.'|'.$service['key']);
 
                     return [
@@ -69,6 +71,8 @@ class BackupController extends Controller
                         'kind' => $service['kind'] ?? null,
                         'image' => $service['details']['image'] ?? $service['image'] ?? null,
                         'iconUrl' => ServiceLabels::iconUrl($machine, $service),
+                        // Only a database has schedules of its own.
+                        'schedules' => ($service['kind'] ?? null) === 'database' ? $schedules->get($machine->id.'|'.$service['key'], []) : null,
                         'last' => $backup === null ? null : [
                             ...self::brief($backup),
                             'cannotRestore' => $cannot[$backup->id] ?? null,
@@ -89,6 +93,7 @@ class BackupController extends Controller
             ]),
             'storage' => Gate::allows('manageMachines', $workspace) ? BackupStorage::shortcuts($workspace) : [],
             'keepReleased' => DaemonJobQueue::backupKeepReleased(),
+            'schedulesPerService' => BackupSchedules::MOST_PER_SERVICE,
             'summary' => self::summary($machines, $recent, (int) $stored->sum(), $labels),
             'history' => function () use ($machines, $runner, $labels) {
                 $backups = Backup::query()

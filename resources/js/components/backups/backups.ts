@@ -21,12 +21,37 @@ export type ServiceBackup = {
     cannotRestore: string | null;
 };
 
+export type ServiceSchedule = {
+    id: number;
+    service: string;
+    serviceName: string;
+    cron: string;
+    destinationId: number;
+    destination: string;
+    keep: number;
+    /** Whether the destination removes the oldest; elsewhere every backup is kept. */
+    prunes: boolean;
+    keepChosen: number | null;
+    prefix: string | null;
+    path: string;
+    nextRunAt: string | null;
+    lastRun: {
+        id: number;
+        state: BackupState;
+        bytes: number | null;
+        error: string | null;
+        at: string | null;
+    } | null;
+};
+
 export type BackupService = {
     key: string;
     name: string;
     kind: string | null;
     image: string | null;
     iconUrl: string | null;
+    /** A database's own schedules; null for anything else. */
+    schedules: ServiceSchedule[] | null;
     last: ServiceBackup | null;
 };
 
@@ -50,6 +75,7 @@ export type BackupMachine = {
     canChooseKeep: boolean;
     // Why it can't keep fewer yet, or null.
     cannotKeepFewer: string | null;
+    canChooseScheduleKeep: boolean;
     lastBackup: string | null;
     services: number;
     serviceList: BackupService[];
