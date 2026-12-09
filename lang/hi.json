@@ -652,6 +652,7 @@
     ":unreadable rules depend on a network interface or another chain that ServerOS doesn’t check. Ports those rules could open show as “May be open”.": ":unreadable नियम किसी नेटवर्क इंटरफ़ेस या दूसरी चेन पर निर्भर हैं जिसे ServerOS नहीं जाँचता। जिन पोर्ट को वे नियम खोल सकते हैं, वे “शायद खुला” दिखते हैं।",
     ":unseen new :value": ":unseen नए :value",
     ":updates updates in :packages packages": ":packages पैकेज में :updates अपडेट",
+    ":urls for :app can’t be built, because the database’s password is kept in OpenBao, which ServerOS never reads. Give :app the whole value as a reference to a secret (bao://…), or give the database a plain password.": ":app के लिए :urls नहीं बनाया जा सकता, क्योंकि डेटाबेस का पासवर्ड OpenBao में रखा है, जिसे ServerOS कभी नहीं पढ़ता। :app को पूरा मान किसी सीक्रेट के रेफ़रेंस (bao://…) के रूप में दें, या डेटाबेस को सामान्य पासवर्ड दें।",
     ":used of :limit this hour": "इस घंटे :limit में से :used",
     ":used of :limit used": ":limit में से :used इस्तेमाल",
     ":used of :limit used · back at :time": ":limit में से :used इस्तेमाल · :time पर वापस",

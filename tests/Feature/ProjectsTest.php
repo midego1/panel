@@ -202,6 +202,12 @@ test('linking a database whose password is in OpenBao gives the app the referenc
         // The job keeps the reference; only the machine fetches the value.
         ->and(DaemonJob::query()->where('service', 'shop')->latest()->first()->command['job']['env'])->not->toHaveKey('DATABASE_URL')
         ->toMatchArray(['DB_PASSWORD' => 'bao://secret/shop-db#password']);
+
+    // The project page says why the app has no URL, rather than showing the link as applied and nothing else.
+    $this->actingAs($workspace->owner)->get($base."/projects/{$project->uid}")
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('links.0.state', 'applied')
+            ->where('links.0.note', 'DATABASE_URL for shop can’t be built, because the database’s password is kept in OpenBao, which ServerOS never reads. Give shop the whole value as a reference to a secret (bao://…), or give the database a plain password.'));
 });
 
 test('linking a database whose password is in OpenBao keeps a URL the app holds as a reference of its own', function () {
@@ -235,6 +241,10 @@ test('linking a database whose password is in OpenBao keeps a URL the app holds 
         ->and(collect($redeploy['secrets']['wraps'])->pluck('env')->collapse()->all())->toEqualCanonicalizing(['DB_PASSWORD' => 'password', 'DATABASE_URL' => 'database_url'])
         ->and(DaemonJob::query()->where('service', 'shop')->latest()->first()->command['job']['env'])
         ->toMatchArray(['DATABASE_URL' => 'bao://secret/shop#database_url', 'DB_PASSWORD' => 'bao://secret/shop-db#password']);
+
+    // Nothing to say: the app has its own URL.
+    $this->actingAs($workspace->owner)->get($base."/projects/{$project->uid}")
+        ->assertInertia(fn (Assert $page) => $page->where('links.0.state', 'applied')->where('links.0.note', null));
 });
 
 test('linking a MongoDB whose login is in OpenBao is refused, since its only setting is a URI the panel can’t build', function () {
@@ -286,6 +296,38 @@ test('linking a MongoDB whose login is in OpenBao applies once the app holds the
     expect(ProjectLink::query()->sole())->state->toBe('applied')->error->toBeNull()
         ->and(collect(projectCommands())->slice($before)->where('job.type', 'deploy')->all())->toBe([])
         ->and(DaemonJob::query()->where('service', 'shop')->sole()->command['job']['env']['MONGODB_URI'])->toBe('bao://secret/shop#mongodb_uri');
+});
+
+test('taking a link off leaves a MongoDB URI the app came to hold as a reference of its own, after the link first set a plain one', function () {
+    [$workspace, $web, , $base] = projectSetup(sameMachine: true);
+    $template = app(ServiceTemplateCatalog::class)->find('mongodb');
+    $spec = json_decode(json_encode((new TemplateDeployment($template, $web, ['service' => 'docs-db', 'port' => 27017, 'env' => ['MONGO_PASSWORD' => 's3cret']]))->job()), true);
+    projectDeploy($web, 'docs-db', $spec);
+    $web->forceFill(['inventory' => ['services' => [...$web->inventory['services'], ['key' => 'docker:mongo', 'name' => 'serveros-docs-db-mongodb-1', 'kind' => 'container', 'status' => 'running', 'details' => ['compose_project' => 'serveros-docs-db']]]]])->save();
+    projectOpenBao($workspace);
+    $project = $workspace->projects()->create(['name' => 'Docs']);
+    foreach (['shop', 'docs-db'] as $name) {
+        $this->actingAs($workspace->owner)->post($base."/projects/{$project->uid}/nodes", ['machine' => $web->id, 'name' => $name])->assertRedirect();
+    }
+    $nodes = $project->nodes()->get()->keyBy('name');
+    $this->actingAs($workspace->owner)->post($base."/projects/{$project->uid}/links", ['app' => $nodes['shop']->id, 'resource' => $nodes['docs-db']->id])->assertRedirect();
+    $latest = fn () => Placement::latestDeploy($web->refresh(), 'shop')->command['job']['env'];
+    expect(ProjectLink::query()->sole())->state->toBe('applied')->env->toBe(['MONGODB_URI'])
+        ->and($latest()['MONGODB_URI'])->toStartWith('mongodb://');
+
+    // The database's password moves to OpenBao, and the app swaps the URI for a reference to the whole of it.
+    $db = DaemonJob::query()->where('service', 'docs-db')->sole();
+    $db->forceFill(['command' => ['job' => [...$db->command['job'], 'env' => [...$db->command['job']['env'], 'MONGO_PASSWORD' => 'bao://secret/docs-db#password']]]])->save();
+    $app = Placement::latestDeploy($web->refresh(), 'shop');
+    $app->forceFill(['command' => ['job' => [...$app->command['job'], 'env' => [...$app->command['job']['env'], 'MONGODB_URI' => 'bao://secret/shop#mongodb_uri']]]])->save();
+    app(ProjectLinks::class)->connect(ProjectLink::query()->sole(), $workspace->owner);
+    expect(ProjectLink::query()->sole())->state->toBe('applied')->env->toBe([]);
+
+    $before = count(projectCommands());
+    app(ProjectLinks::class)->disconnect(ProjectLink::query()->sole(), $workspace->owner);
+
+    expect(collect(projectCommands())->slice($before)->where('job.type', 'deploy')->all())->toBe([])
+        ->and($latest()['MONGODB_URI'])->toBe('bao://secret/shop#mongodb_uri');
 });
 
 test('across two machines the app is connected over the project network once both are up', function () {

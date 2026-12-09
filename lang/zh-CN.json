@@ -652,6 +652,7 @@
     ":unreadable rules depend on a network interface or another chain that ServerOS doesn’t check. Ports those rules could open show as “May be open”.": "有 :unreadable 条规则依赖于 ServerOS 不会检查的网络接口或另一条链。这些规则可能打开的端口会显示为“可能开放”。",
     ":unseen new :value": ":unseen 个新的 :value",
     ":updates updates in :packages packages": ":updates 项更新，涉及 :packages 个软件包",
+    ":urls for :app can’t be built, because the database’s password is kept in OpenBao, which ServerOS never reads. Give :app the whole value as a reference to a secret (bao://…), or give the database a plain password.": "无法为 :app 构建 :urls，因为数据库的密码保存在 OpenBao 中，而 ServerOS 从不读取它。请把完整的值作为指向密钥的引用（bao://…）交给 :app，或者给数据库设置一个普通密码。",
     ":used of :limit this hour": "本小时已用 :used / :limit",
     ":used of :limit used": "已用 :used / :limit",
     ":used of :limit used · back at :time": "已用 :used / :limit · :time 恢复",

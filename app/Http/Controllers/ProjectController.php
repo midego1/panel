@@ -102,7 +102,7 @@ class ProjectController extends Controller
         $this->owned($workspace, $project);
 
         $project->production();
-        $project->load(['nodes.machine', 'links', 'members.machine', 'environments', 'tags']);
+        $project->load(['nodes.machine', 'links.app.machine', 'links.resource.machine', 'members.machine', 'environments', 'tags']);
         $machines = $workspace->machines()->orderBy('name')->get();
         $onCanvas = $project->nodes->map(fn (ProjectNode $node) => $node->machine_id.'/'.$node->name)->all();
         $known = $facts->nodes($project->nodes);
@@ -163,6 +163,7 @@ class ProjectController extends Controller
                 'resource' => $link->resource_node_id,
                 'state' => $link->state,
                 'error' => $link->error,
+                'note' => $this->links->note($link),
                 'env' => $link->env ?? [],
             ])->values(),
             'members' => $project->members->map(fn (ProjectMachine $member) => [
