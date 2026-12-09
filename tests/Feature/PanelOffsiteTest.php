@@ -1,15 +1,22 @@
 <?php
 
 use App\Models\Activity;
+use App\Models\BackupDestination;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Activity\ActivityLine;
 use App\Support\Entitlements\Entitlements;
 use App\Support\Entitlements\SelfHostedEntitlements;
+use App\Support\Monitors\HostResolver;
 use App\Support\Updates\PanelBackupCipher;
 use App\Support\Updates\PanelBackups;
+use App\Support\Updates\PanelOffsite;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
 use Inertia\Testing\AssertableInertia as Assert;
+use Tests\Support\FakeS3Bucket;
 use Tests\Support\SealedBackups;
 
 beforeEach(function () {
@@ -19,7 +26,28 @@ beforeEach(function () {
     app()->singleton(Entitlements::class, fn () => new SelfHostedEntitlements);
     DB::table('install_identity')->insertOrIgnore(['id' => 1, 'install_id' => 'install-1', 'created_at' => now()]);
     DB::table('install_identity')->where('id', 1)->update(['set_up_at' => now(), 'install_id' => 'install-1']);
+    app()->instance(HostResolver::class, new class extends HostResolver
+    {
+        protected function addresses(string $host): array
+        {
+            return ['52.95.150.10'];
+        }
+    });
+    Sleep::fake();
 });
+
+function offsiteDestination(Workspace $workspace, string $name = 'Offsite', string $prefix = 'backups'): BackupDestination
+{
+    $destination = new BackupDestination(['name' => $name, 'type' => 's3', 'settings' => [
+        'endpoint' => 'storage.example.com', 'region' => 'auto', 'bucket' => 'panel-test', 'access_key' => 'test-access',
+        'secret_key' => 'test-secret', 'path_style' => false, 'prefix' => $prefix,
+    ]]);
+    $destination->workspace_id = $workspace->id;
+    $destination->status = 'ready';
+    $destination->save();
+
+    return $destination;
+}
 
 function settingsPage(Workspace $workspace): string
 {
@@ -109,4 +137,90 @@ test('a key is only switched to while it’s still the one pending, and only fro
         ->assertNotFound()
         ->assertSessionMissing('_old_input');
     expect(PanelBackups::offsite()['pending_key'])->toBe($first);
+});
+
+test('a backup goes up encrypted, in parts once it’s big, and only this install’s oldest are removed once it’s whole', function () {
+    $bucket = FakeS3Bucket::fake();
+    $made = PanelBackupCipher::makeKey();
+    $settings = offsiteDestination(Workspace::factory()->create(), prefix: 'team')->settings;
+    $bucket->objects = [
+        'team/serveros-panel/install-1/20261101-031700.tar.enc' => 'old',
+        'team/serveros-panel/install-1/20261102-031700.tar.enc' => 'old',
+        'team/serveros-panel/install-1/notes.txt' => 'not a backup',
+        'team/serveros-panel/install-10/20261101-031700.tar.enc' => 'another install',
+        'team/acme/game-box/docker-mc/snapshot.tar.gz' => 'a machine backup',
+    ];
+    $offsite = new PanelOffsite(app(HostResolver::class), 64 * 1024);
+
+    $small = $offsite->send(SealedBackups::stream(SealedBackups::tar('small backup')), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261203-031700');
+    expect($small['key'])->toBe('team/serveros-panel/install-1/20261203-031700.tar.enc')
+        ->and(SealedBackups::open($bucket->objects[$small['key']], $made['key']))->toBe(SealedBackups::tar('small backup'))
+        ->and($bucket->requests)->toBe(['PUT /team/serveros-panel/install-1/20261203-031700.tar.enc'])
+        ->and($bucket->objects)->toHaveCount(6);
+
+    expect($offsite->finish($settings, PanelOffsite::folder('install-1'), '20261203-031700', 2))->toBe(1);
+
+    $data = SealedBackups::tar(random_bytes(200 * 1024));
+    $big = $offsite->send(SealedBackups::stream($data), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261204-031700');
+    expect(SealedBackups::open($bucket->objects[$big['key']], $made['key']))->toBe($data)
+        ->and($bucket->requests)->toContain(
+            'POST /team/serveros-panel/install-1/20261204-031700.tar.enc?uploads=',
+            'PUT /team/serveros-panel/install-1/20261204-031700.tar.enc?partNumber=4&uploadId=upload-0',
+            'POST /team/serveros-panel/install-1/20261204-031700.tar.enc?uploadId=upload-0',
+        )
+        ->and($bucket->requests)->not->toContain('PUT /team/serveros-panel/install-1/20261204-031700.tar.enc?partNumber=5&uploadId=upload-0');
+    expect($offsite->finish($settings, PanelOffsite::folder('install-1'), '20261204-031700', 2))->toBe(1)
+        ->and(array_keys($bucket->objects))->toEqualCanonicalizing([
+            'team/serveros-panel/install-1/20261203-031700.tar.enc',
+            'team/serveros-panel/install-1/20261204-031700.tar.enc',
+            'team/serveros-panel/install-1/notes.txt',
+            'team/serveros-panel/install-10/20261101-031700.tar.enc',
+            'team/acme/game-box/docker-mc/snapshot.tar.gz',
+        ]);
+
+    // Finishing a backup that isn't there removes nothing.
+    expect(fn () => $offsite->finish($settings, PanelOffsite::folder('install-1'), '20261205-031700', 1))
+        ->toThrow(RuntimeException::class, '20261205-031700.tar.enc isn’t at the destination, so no older backups were removed.')
+        ->and($bucket->objects)->toHaveCount(5);
+});
+
+test('a backup that ends early is never sent, so it can’t replace a good one', function () {
+    $bucket = FakeS3Bucket::fake();
+    $made = PanelBackupCipher::makeKey();
+    $settings = offsiteDestination(Workspace::factory()->create())->settings;
+    $offsite = new PanelOffsite(app(HostResolver::class), 64 * 1024);
+    $whole = SealedBackups::tar(random_bytes(200 * 1024));
+
+    foreach (['cut short' => substr($whole, 0, 100 * 1024 + 7), 'no end blocks' => substr($whole, 0, -1024), 'small' => 'small backup'] as $short) {
+        expect(fn () => $offsite->send(SealedBackups::stream($short), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261203-031700'))
+            ->toThrow(RuntimeException::class, 'The backup from the server ended early, so it wasn’t sent.');
+    }
+
+    expect($bucket->objects)->toBe([])
+        ->and($bucket->uploads)->toBe([])
+        ->and($bucket->requests)->toContain('DELETE /backups/serveros-panel/install-1/20261203-031700.tar.enc?uploadId=upload-0')
+        ->and(collect($bucket->requests)->filter(fn ($r) => $r === 'PUT /backups/serveros-panel/install-1/20261203-031700.tar.enc'))->toBeEmpty();
+});
+
+test('a backup that doesn’t get there removes nothing, and a part that fails, however it fails, calls the upload off', function () {
+    $bucket = FakeS3Bucket::fake();
+    $made = PanelBackupCipher::makeKey();
+    $settings = offsiteDestination(Workspace::factory()->create())->settings;
+    $offsite = new PanelOffsite(app(HostResolver::class), 64 * 1024);
+
+    $bucket->fail = fn (Request $request) => $request->method() === 'PUT' ? Http::response('<Error><Code>AccessDenied</Code></Error>', 403) : null;
+    expect(fn () => $offsite->send(SealedBackups::stream(SealedBackups::tar('x')), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261203-031700'))
+        ->toThrow(RuntimeException::class, 'The keys can\'t write to panel-test.');
+    expect($bucket->objects)->toBe([])
+        ->and(collect($bucket->requests)->filter(fn ($r) => str_starts_with($r, 'PUT'))->count())->toBe(3);
+
+    $bucket->requests = [];
+    $bucket->fail = fn (Request $request, array $query) => ($query['partNumber'] ?? null) === '2' ? throw new LogicException('not an HTTP error') : null;
+    expect(fn () => $offsite->send(SealedBackups::stream(SealedBackups::tar(random_bytes(200 * 1024))), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261203-031700'))
+        ->toThrow(LogicException::class, 'not an HTTP error');
+    expect($bucket->requests)->toContain('DELETE /backups/serveros-panel/install-1/20261203-031700.tar.enc?uploadId=upload-0')
+        ->and($bucket->uploads)->toBe([]);
+
+    expect(fn () => $offsite->send(SealedBackups::stream(SealedBackups::tar('x')), $settings, $made['public'], PanelOffsite::folder('install-1'), '../etc'))
+        ->toThrow(RuntimeException::class, '../etc isn’t a backup’s name.');
 });
