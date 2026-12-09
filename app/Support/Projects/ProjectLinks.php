@@ -55,7 +55,13 @@ class ProjectLinks
         }
 
         $spec = (array) $resourceDeploy->command['job'];
-        $set = $this->connections->env($template, $spec, $host, SecretReferences::usedBy($link->project->workspace));
+        try {
+            $set = $this->connections->env($template, $spec, $host, SecretReferences::usedBy($link->project->workspace));
+        } catch (RuntimeException $e) {
+            $link->forceFill(['state' => 'failed', 'error' => mb_substr($e->getMessage(), 0, 500)])->save();
+
+            return;
+        }
         // A URL left out because it would be built from a secret reference goes, so the app never keeps an older one.
         $leftOut = array_values(array_diff(array_keys($this->connections->env($template, $spec, $host)), array_keys($set)));
         $this->write($link, $app, $set, $leftOut, $user, array_keys($set));

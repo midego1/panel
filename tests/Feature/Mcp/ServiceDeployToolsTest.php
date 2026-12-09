@@ -316,6 +316,21 @@ test('get_connection passes a setting that points at a secret in OpenBao on as i
         ->and($result['data']['secretReferences']['note'])->toContain('Give them to the app as they are');
 });
 
+test('get_connection refuses a MongoDB whose login is in OpenBao, saying why, instead of giving no settings', function () {
+    [$workspace, $machine, $key] = serviceToolsSetup();
+    $template = app(ServiceTemplateCatalog::class)->find('mongodb');
+    DaemonJob::query()->create(['id' => (string) Str::uuid(), 'machine_id' => $machine->id, 'kind' => 'deploy', 'service' => 'mongo', 'state' => 'succeeded', 'log' => [],
+        'command' => ['job' => ['type' => 'deploy', 'service' => 'mongo', 'commit' => sha1("mongodb\n".json_encode($template->files)), 'port' => 27017,
+            'env' => ['MONGO_USER' => 'bao://secret/mongo#user', 'MONGO_PASSWORD' => 'bao://secret/mongo#password']]]]);
+    $credentials = ['url' => 'https://bao.example.com:8200', 'secret' => 'hvs.token', 'mount' => 'secret', 'namespace' => ''];
+    Integration::query()->create(['workspace_id' => $workspace->id, 'provider' => 'openbao', 'label' => 'bao.example.com', 'fingerprint' => Integration::fingerprintOf('openbao', $credentials),
+        'credentials' => $credentials, 'meta' => ['address' => $credentials['url'], 'mount' => 'secret', 'kv' => 2, 'auth' => 'token'], 'status' => Integration::CONNECTED]);
+
+    $result = mcpCall($workspace, $key, 'get_connection', ['machine' => 'web-1', 'service' => 'mongo']);
+    expect($result['error'])->toBeTrue()
+        ->and($result['text'])->toContain('The database’s login (MONGO_USER, MONGO_PASSWORD) is kept in OpenBao, which ServerOS never reads, so it can’t build MONGODB_URI for the app.');
+});
+
 test('templates that control Docker on the machine need a connection allowed to run commands', function () {
     [$workspace] = serviceToolsSetup();
     $writeOnly = mcpKey($workspace, scopes: [Scopes::READ, Scopes::WRITE]);

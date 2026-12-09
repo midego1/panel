@@ -5875,6 +5875,7 @@
     "The daemon’s crashes and errors stay on the server": "守护进程的崩溃和错误信息仅保留在服务器上",
     "The database opens here while its machine is online and you can manage machines.": "在机器在线且你有权管理机器时，可在此处打开数据库。",
     "The database settings come from outside the panel, so fix them there (DB_* settings), then check again.": "数据库设置来自面板外部，请在外部修正（DB_* 设置），然后重新检查。",
+    "The database’s login (:names) is kept in OpenBao, which ServerOS never reads, so it can’t build :url for the app. Store the whole :url in OpenBao and give the app a reference to it, or give the database a plain login.": "数据库的登录信息（:names）保存在 OpenBao 中，而 ServerOS 从不读取它，因此无法为应用构建 :url。请将完整的 :url 存入 OpenBao 并给应用一个指向它的引用，或为数据库设置普通登录信息。",
     "The default attribute mappings work. Make sure userName gets the person’s email, usually from userPrincipalName or mail.": "默认属性映射即可使用。请确保 userName 获取到该人员的电子邮件，通常来自 userPrincipalName 或 mail。",
     "The default, :name": "默认策略，:name",
     "The deploy didn’t finish.": "部署未完成。",

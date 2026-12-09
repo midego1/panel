@@ -6,6 +6,7 @@ use App\Models\DaemonJob;
 use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\ServiceTemplates\ServiceTemplateCatalog;
 use Closure;
+use RuntimeException;
 
 final class Connections
 {
@@ -48,10 +49,14 @@ final class Connections
      * points at a secret in OpenBao (with $openBao, the workspace has one
      * connected) is passed on as that reference, which the app's machine
      * fetches when it deploys. A URL built from one is left out: the panel
-     * never has the value to put in it.
+     * never has the value to put in it. When nothing left holds the
+     * reference, as for MongoDB, whose only setting is its URI, it's
+     * refused instead of giving the app nothing to connect with.
      *
      * @param  array<string, mixed>  $spec
      * @return array<string, string>
+     *
+     * @throws RuntimeException in words for the person connecting
      */
     public function env(string $template, array $spec, string $host, bool $openBao = false): array
     {
@@ -62,7 +67,17 @@ final class Connections
             ? null
             : $scheme.'://'.rawurlencode($user).':'.rawurlencode($password)."@{$host}:{$port}{$path}";
 
-        return array_filter($this->settings($template, $get, $url, $host, $port), fn (?string $value) => $value !== null);
+        $settings = $this->settings($template, $get, $url, $host, $port);
+        $given = array_filter($settings, fn (?string $value) => $value !== null);
+        $leftOut = array_keys(array_diff_key($settings, $given));
+        if ($leftOut !== [] && array_filter($given, SecretReferences::isReference(...)) === []) {
+            throw new RuntimeException(__('The database’s login (:names) is kept in OpenBao, which ServerOS never reads, so it can’t build :url for the app. Store the whole :url in OpenBao and give the app a reference to it, or give the database a plain login.', [
+                'names' => implode(', ', array_keys(array_filter($env, SecretReferences::isReference(...)))),
+                'url' => implode(', ', $leftOut),
+            ]));
+        }
+
+        return $given;
     }
 
     /**

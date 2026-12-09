@@ -204,6 +204,29 @@ test('linking a database whose password is in OpenBao gives the app the referenc
         ->toMatchArray(['DB_PASSWORD' => 'bao://secret/shop-db#password']);
 });
 
+test('linking a MongoDB whose login is in OpenBao is refused, since its only setting is a URI the panel can’t build', function () {
+    [$workspace, $web, , $base] = projectSetup(sameMachine: true);
+    $template = app(ServiceTemplateCatalog::class)->find('mongodb');
+    $spec = (new TemplateDeployment($template, $web, ['service' => 'docs-db', 'port' => 27017, 'env' => ['MONGO_PASSWORD' => 's3cret']]))->job();
+    $spec = json_decode(json_encode($spec), true);
+    $spec['env']['MONGO_PASSWORD'] = 'bao://secret/docs-db#password';
+    projectDeploy($web, 'docs-db', $spec);
+    $web->forceFill(['inventory' => ['services' => [...$web->inventory['services'], ['key' => 'docker:mongo', 'name' => 'serveros-docs-db-mongodb-1', 'kind' => 'container', 'status' => 'running', 'details' => ['compose_project' => 'serveros-docs-db']]]]])->save();
+    projectOpenBao($workspace);
+    $project = $workspace->projects()->create(['name' => 'Docs']);
+    foreach (['shop', 'docs-db'] as $name) {
+        $this->actingAs($workspace->owner)->post($base."/projects/{$project->uid}/nodes", ['machine' => $web->id, 'name' => $name])->assertRedirect();
+    }
+    $nodes = $project->nodes()->get()->keyBy('name');
+    $before = count(projectCommands());
+
+    $this->actingAs($workspace->owner)->post($base."/projects/{$project->uid}/links", ['app' => $nodes['shop']->id, 'resource' => $nodes['docs-db']->id])->assertRedirect();
+
+    expect(ProjectLink::query()->sole())->state->toBe('failed')
+        ->error->toBe('The database’s login (MONGO_PASSWORD) is kept in OpenBao, which ServerOS never reads, so it can’t build MONGODB_URI for the app. Store the whole MONGODB_URI in OpenBao and give the app a reference to it, or give the database a plain login.')
+        ->and(collect(projectCommands())->slice($before)->where('job.type', 'deploy')->all())->toBe([]);
+});
+
 test('across two machines the app is connected over the project network once both are up', function () {
     [$workspace, $web, $db, $base] = projectSetup();
     $owner = $workspace->owner;

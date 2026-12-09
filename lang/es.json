@@ -5875,6 +5875,7 @@
     "The daemon’s crashes and errors stay on the server": "Los fallos y errores del daemon se quedan en el servidor",
     "The database opens here while its machine is online and you can manage machines.": "La base de datos se abre aquí mientras su máquina está en línea y puedes gestionar máquinas.",
     "The database settings come from outside the panel, so fix them there (DB_* settings), then check again.": "Los ajustes de la base de datos vienen de fuera del panel, así que corrígelos allí (ajustes DB_*) y vuelve a comprobar.",
+    "The database’s login (:names) is kept in OpenBao, which ServerOS never reads, so it can’t build :url for the app. Store the whole :url in OpenBao and give the app a reference to it, or give the database a plain login.": "El inicio de sesión de la base de datos (:names) está guardado en OpenBao, que ServerOS nunca lee, así que no puede construir :url para la app. Guarda :url completo en OpenBao y da a la app una referencia a él, o da a la base de datos un inicio de sesión normal.",
     "The default attribute mappings work. Make sure userName gets the person’s email, usually from userPrincipalName or mail.": "Los attribute mappings por defecto funcionan. Asegúrate de que userName recibe el email de la persona, normalmente de userPrincipalName o mail.",
     "The default, :name": "La predeterminada, :name",
     "The deploy didn’t finish.": "El despliegue no terminó.",

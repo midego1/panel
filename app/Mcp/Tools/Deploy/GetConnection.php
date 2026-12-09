@@ -12,6 +12,7 @@ use App\Support\Audit\AuditContext;
 use App\Support\DaemonFacts;
 use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Projects\Connections;
+use RuntimeException;
 
 final class GetConnection extends Tool
 {
@@ -78,7 +79,11 @@ final class GetConnection extends Tool
 
         // With no OpenBao connected, bao:// is a plain value, as it is when deployed.
         $openBao = SecretReferences::usedBy($machine->workspace);
-        $env = $this->connections->env($template, (array) $deploy->command['job'], $host, $openBao);
+        try {
+            $env = $this->connections->env($template, (array) $deploy->command['job'], $host, $openBao);
+        } catch (RuntimeException $e) {
+            throw new ToolError($e->getMessage());
+        }
         $references = $openBao ? array_keys(array_filter($env, SecretReferences::isReference(...))) : [];
 
         return array_filter([
