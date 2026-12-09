@@ -237,13 +237,10 @@ for branch in $PANEL_REFS; do
     echo "    $branch $(gitc rev-parse --short "$branch^{commit}")"
 done
 [ ! -f "$STATE/panel.conflicts" ] || sed 's/^/    /' "$STATE/panel.conflicts"
-# Off unless a scenario creates storage/app/e2e-wrap-path: then each wrap carries
-# the path the daemon (serveroshq/daemon#55) checks. The panel doesn't send it yet.
-# Over standard input: the panel's user may not see the kit's folder.
-gitc apply --reverse --check <"$HERE/patches/panel-e2e-wrap-path.patch" 2>/dev/null \
-    || gitc apply <"$HERE/patches/panel-e2e-wrap-path.patch"
 ! grep -rlE '^(<<<<<<<|>>>>>>>) ' "$PANEL_DIR/app" "$PANEL_DIR/tests" || die_setup "the merged panel has conflict markers"
-ok "$TEST_BRANCH is $(gitc rev-parse --short HEAD), wrap path patch applied"
+# Nothing the kit changes: the tree is exactly the merge.
+[ -z "$(gitc status --porcelain --untracked-files=no)" ] || die_setup "the merged panel has changes of its own"
+ok "$TEST_BRANCH is $(gitc rev-parse --short HEAD)"
 
 step "daemon sources: $DAEMON_REFS"
 RUNNER=()
@@ -269,6 +266,19 @@ grep -q deploy_secrets "$DAEMON_DIR/crates/daemon-protocol/src/messages.rs" || d
 if grep -q deploy_secrets "$OLD_DAEMON_DIR/crates/daemon-protocol/src/messages.rs"; then
     die_setup "the old daemon ($old_base) already has deploy_secrets, so the gating scenario would prove nothing"
 fi
+mid_base=$(gitc rev-parse "$MID_DAEMON_REF^{commit}")
+if [ -e "$MID_DAEMON_DIR/.git" ]; then
+    git -C "$MID_DAEMON_DIR" reset -q --hard
+    git -C "$MID_DAEMON_DIR" checkout -q --detach "$mid_base"
+else
+    gitc worktree add -q --detach "$MID_DAEMON_DIR" "$mid_base"
+fi
+grep -q deploy_secrets "$MID_DAEMON_DIR/crates/daemon-protocol/src/messages.rs" || die_setup "the daemon from before #55 ($mid_base) has no deploy_secrets"
+grep -q deploy_secrets_path "$DAEMON_DIR/crates/daemon-protocol/src/messages.rs" || die_setup "the test daemon has no deploy_secrets_path"
+if grep -q deploy_secrets_path "$MID_DAEMON_DIR/crates/daemon-protocol/src/messages.rs"; then
+    die_setup "the daemon from before #55 ($mid_base) already has deploy_secrets_path"
+fi
+git -C "$MID_DAEMON_DIR" apply "$HERE/patches/daemon-e2e-extra-ca.patch"
 git -C "$DAEMON_DIR" apply --reverse --check "$HERE/patches/daemon-e2e-extra-ca.patch" 2>/dev/null \
     || git -C "$DAEMON_DIR" apply "$HERE/patches/daemon-e2e-extra-ca.patch"
 # The gateway docker/self-hosted/Dockerfile builds, at the tag and commit it pins.
@@ -283,7 +293,7 @@ else
     gitc worktree add -q --detach "$PINNED_GATEWAY_DIR" "$pinned_commit"
 fi
 printf '%s %s\n' "$pinned_ref" "$pinned_commit" >"$STATE/gateway-pinned.ref"
-ok "$TEST_BRANCH is $(gitc rev-parse --short HEAD), old daemon is ${old_base:0:7}, pinned gateway is $pinned_ref (${pinned_commit:0:7}), test CA patch applied"
+ok "$TEST_BRANCH is $(gitc rev-parse --short HEAD), old daemon is ${old_base:0:7}, before #55 is ${mid_base:0:7}, pinned gateway is $pinned_ref (${pinned_commit:0:7}), test CA patch applied"
 
 # ---------------------------------------------------------------- build daemons
 step "build daemons and gateway (the first run takes a while)"
@@ -295,6 +305,8 @@ build_daemon() {
 }
 build_daemon "$DAEMON_DIR" "$DAEMON_VERSION" "$E2E_ROOT/target" -p serverosd -p serveros-gateway
 build_daemon "$OLD_DAEMON_DIR" "$OLD_DAEMON_VERSION" "$E2E_ROOT/target-old" -p serverosd
+build_daemon "$MID_DAEMON_DIR" "$MID_DAEMON_VERSION" "$E2E_ROOT/target-mid" -p serverosd
+install -m 0755 "$E2E_ROOT/target-mid/release/serverosd" "$E2E_ROOT/bin/serverosd-mid"
 (cd "$PINNED_GATEWAY_DIR" && CARGO_TARGET_DIR=$E2E_ROOT/target-pinned cargo build --release --locked -p serveros-gateway)
 install -m 0755 "$E2E_ROOT/target-pinned/release/serveros-gateway" "$E2E_ROOT/bin/serveros-gateway-pinned"
 install -m 0755 "$E2E_ROOT/target/release/serverosd" "$E2E_ROOT/bin/serverosd"
@@ -530,6 +542,7 @@ publish_release() {
 }
 publish_release "$DAEMON_VERSION" "$E2E_ROOT/bin/serverosd"
 publish_release "$OLD_DAEMON_VERSION" "$E2E_ROOT/bin/serverosd-old"
+publish_release "$MID_DAEMON_VERSION" "$E2E_ROOT/bin/serverosd-mid"
 install -d -m 0755 "$PANEL_DIR/public/releases/daemon/stable"
 echo "$DAEMON_VERSION" >"$PANEL_DIR/public/releases/daemon/stable/VERSION"
 ok
@@ -684,7 +697,8 @@ ensure_machine() {
         && [ "$(jq -r '.daemonVersion // empty' <<<"$json" | sed 's/^v//')" = "${version#v}" ]; then
         # The binary may have been rebuilt since it was installed.
         local want=$E2E_ROOT/bin/serverosd
-        [ "$version" = "$DAEMON_VERSION" ] || want=$E2E_ROOT/bin/serverosd-old
+        [ "$version" != "$OLD_DAEMON_VERSION" ] || want=$E2E_ROOT/bin/serverosd-old
+        [ "$version" != "$MID_DAEMON_VERSION" ] || want=$E2E_ROOT/bin/serverosd-mid
         if [ "$(sha256sum <"$want")" != "$(on_node "$name" sha256sum /usr/local/bin/serverosd | sed 's| .*|  -|')" ]; then
             docker cp "$want" "$name:/usr/local/bin/serverosd.new"
             on_node "$name" mv /usr/local/bin/serverosd.new /usr/local/bin/serverosd
@@ -717,8 +731,8 @@ ok
 step "machine $OLD_NODE (daemon without deploy_secrets, $OLD_DAEMON_VERSION)"
 ensure_machine "$OLD_NODE" "$OLD_DAEMON_VERSION"
 ok
-step "machine $NODE2 (test daemon $DAEMON_VERSION, a second one)"
-ensure_machine "$NODE2" "$DAEMON_VERSION"
+step "machine $NODE2 (daemon from before #55, $MID_DAEMON_VERSION)"
+ensure_machine "$NODE2" "$MID_DAEMON_VERSION"
 ok
 
 # ---------------------------------------------------------------- final checks
@@ -727,7 +741,9 @@ step "the test daemon says it takes deploy secrets, the old one doesn't"
 new_takes_secrets() { [ "$(machine_json "$NODE" | jq -r .deploySecrets)" = true ] && [ "$(machine_json "$NODE2" | jq -r .deploySecrets)" = true ]; }
 wait_until 60 "$NODE's and $NODE2's hello" new_takes_secrets
 [ "$(machine_json "$OLD_NODE" | jq -r .deploySecrets)" = false ] || die_setup "$OLD_NODE says deploy_secrets"
-ok
+[ "$(machine_json "$NODE" | jq -r .deploySecretsPath)" = true ] || die_setup "$NODE doesn't say deploy_secrets_path"
+[ "$(machine_json "$NODE2" | jq -r .deploySecretsPath)" = false ] || die_setup "$NODE2 says deploy_secrets_path"
+ok "$NODE: deploy_secrets and deploy_secrets_path; $NODE2: deploy_secrets only; $OLD_NODE: neither"
 
 step "backup keep is on (DAEMON_BACKUP_KEEP_SINCE=$BACKUP_KEEP_SINCE)"
 api_ok list_backups '{}'

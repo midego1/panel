@@ -76,6 +76,7 @@ switch ($command) {
             'status' => Present::connection($machine),
             'daemonVersion' => $machine->daemon_version,
             'deploySecrets' => (bool) $machine->deploy_secrets,
+            'deploySecretsPath' => (bool) $machine->deploy_secrets_path,
             'backupKeep' => $machine->backup_keep,
             'backupable' => array_map(fn (array $s) => ['key' => $s['key'], 'name' => $s['name'] ?? null], $machine->backupableServices()),
         ]);

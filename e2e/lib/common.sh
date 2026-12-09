@@ -14,21 +14,27 @@ DAEMON_UPSTREAM=${DAEMON_UPSTREAM:-https://github.com/serveroshq/daemon.git}
 # remote branch (origin/x, upstream/main) or a commit, so a run is pinned. A
 # range A..B is applied instead as one change (what B changed since A), for a
 # branch whose first part was squash-merged into main already.
-# Panel: main, which has #198 (audit) and #199 squash-merged, + the rotation
-# commits on openbao-secret-rotation-app (b8a86c6..2a5b274, after #198's).
-PANEL_REFS=${PANEL_REFS:-"40b567bb70effb80e4b3f0954415274488b8be44 b8a86c6..2a5b2749969184da4589c36d343f3a98af9f199d"}
+# Panel: main at 40b567b, which has #198 (audit) and #199 squash-merged,
+# + openbao-secret-rotation-app-v5 (rotation, rebuilt on that main)
+# + openbao-wrap-path (sends each wrap's path to a daemon whose hello says deploy_secrets_path).
+PANEL_REFS=${PANEL_REFS:-"40b567bb70effb80e4b3f0954415274488b8be44 5aebe740c6638e3f3aa720d00f438ae0b6522756 e16af5afa133317f9a0cd18f0192066f4c2eca35"}
 # Already inside those; setup checks that they are (#198 and #199 as merged into main).
 PANEL_STACK=${PANEL_STACK:-"cca0289 40b567b"}
 # Daemon: main at c05fd8c, with #49, #51, #54, #55 and #56 merged (#55 squashed from 3ddbf61).
 DAEMON_REFS=${DAEMON_REFS:-"c05fd8c6b3a6bd5542a31d00bf6183b067ec8d7d"}
 # The daemon without deploy_secrets: main just before #51 was merged.
 OLD_DAEMON_REF=${OLD_DAEMON_REF:-5ff19b5^}
+# A daemon with deploy_secrets but from before #55, so no deploy_secrets_path:
+# main just before #55 was merged. It runs on the second machine.
+MID_DAEMON_REF=${MID_DAEMON_REF:-c05fd8c6b3a6bd5542a31d00bf6183b067ec8d7d^}
 TEST_BRANCH=e2e-test
 
 # Versions stamped on the two daemons built here. The panel turns the keep
 # feature on from DAEMON_VERSION, so the old one is below it.
 DAEMON_VERSION=v0.1.1-pre.900
 OLD_DAEMON_VERSION=v0.1.1-pre.899
+# Only a different stamp, so the panel offers its own build; its code is older (MID_DAEMON_REF).
+MID_DAEMON_VERSION=v0.1.1-pre.901
 BACKUP_KEEP_SINCE=0.1.1-pre.900
 
 # A private network for the machines. The panel, gateway, OpenBao and MinIO
@@ -66,7 +72,8 @@ TEST_REPO_COMMIT=${TEST_REPO_COMMIT:-bbed28cb775515c10d98d8e807aae4ac06e0fa8c}
 
 NODE=e2e-node
 OLD_NODE=e2e-old
-# A second machine with the test daemon: same-named apps on two machines.
+# A second machine, with the daemon from before #55: same-named apps on two
+# machines, and a daemon that is sent no wrap path.
 NODE2=e2e-two
 PANEL_USER=serveros-e2e
 OWNER_EMAIL=owner@e2e.test
@@ -77,6 +84,7 @@ DESTINATION=e2e-minio
 PANEL_DIR=$E2E_ROOT/panel
 DAEMON_DIR=$E2E_ROOT/daemon
 OLD_DAEMON_DIR=$E2E_ROOT/daemon-old
+MID_DAEMON_DIR=$E2E_ROOT/daemon-mid
 # The gateway the self-hosted image pins (docker/self-hosted/Dockerfile), built beside ours.
 PINNED_GATEWAY_DIR=$E2E_ROOT/gateway-pinned
 STATE=$E2E_ROOT/state

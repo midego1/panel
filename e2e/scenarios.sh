@@ -186,6 +186,7 @@ use_gateway() {
 }
 gateway_is() { cmp -s "$E2E_ROOT/bin/serveros-gateway" "$E2E_ROOT/bin/serveros-gateway-$1"; }
 says_secrets() { [ "$(machine_json "$1" | jq -r .deploySecrets)" = "$2" ]; } # NODE true|false
+says_path() { [ "$(machine_json "$1" | jq -r .deploySecretsPath)" = "$2" ]; } # NODE true|false
 all_online() { machine_online "$NODE" && machine_online "$OLD_NODE" && machine_online "$NODE2"; }
 
 # Whether a wrapping token is still unused, asked as root of the dev OpenBao (token over stdin).
@@ -193,13 +194,6 @@ token_unused() { jq -n --arg token "$1" '{token: $token}' | bao write -format=js
 
 # The scheduler (schedule:run every minute), as a real install has it.
 scheduler() { systemctl "$1" serveros-e2e-scheduler.timer; }
-wrap_path() { # on|off: whether the panel puts the path in each wrap (patches/panel-e2e-wrap-path.patch)
-    if [ "$1" = on ]; then
-        runuser -u "$PANEL_USER" -- touch "$PANEL_DIR/storage/app/e2e-wrap-path"
-    else
-        rm -f "$PANEL_DIR/storage/app/e2e-wrap-path"
-    fi
-}
 
 # The first container of an app: by the daemon's label, or as a compose project.
 any_container() { # NODE NAME
@@ -588,17 +582,17 @@ scn_clock_skew() {
 }
 
 scn_creation_path() {
-    local good=path-ok-$RUN wrapped=path-wrap-$RUN other=path-other-$RUN off=path-off-$RUN mark requests token
-    trap 'wrap_path off; tap_mode pass' EXIT
-    wrap_path on
-    note "the panel now puts the API path it read in each wrap (kit patch, as #199 plans), so the daemon looks each token up before unwrapping it"
+    local good=path-ok-$RUN wrapped=path-wrap-$RUN other=path-other-$RUN older=path-older-$RUN mark requests token
+    trap 'tap_mode pass' EXIT
+    check "$NODE ($(machine_json "$NODE" | jq -r .daemonVersion)) says deploy_secrets_path in its hello" says_path "$NODE" true
+    check "$NODE2, whose daemon is from before #55, does not" says_path "$NODE2" false
 
     mark=$(tap_mark)
     deploy_image "$NODE_ID" "$good" "$SHOP_REF"
-    expect_deploy "control: a token made by reading secret/data/shop deploys"
+    expect_deploy "control: a token made by reading secret/data/shop deploys on $NODE"
     requests=$(secret_requests_since "$mark")
     show <<<"$requests"
-    check "the machine looked the token up, then unwrapped it" jq -se --arg node "$(node_ip "$NODE")" \
+    check "the machine looked the token up (the panel sent its path), then unwrapped it" jq -se --arg node "$(node_ip "$NODE")" \
         '[.[] | select(.from == $node) | .path] | (index("/v1/sys/wrapping/lookup") // 99) < (index("/v1/sys/wrapping/unwrap") // -1)' <<<"$requests"
 
     tap_mode swap-wrap
@@ -625,12 +619,15 @@ scn_creation_path() {
     check "OpenBao still has that token, unused" token_unused "$token"
     check "no container was started for either" equals "$(container_id "$NODE" "$wrapped") $(container_id "$NODE" "$other")" " "
 
-    wrap_path off
     tap_mode pass
     mark=$(tap_mark)
-    deploy_image "$NODE_ID" "$off" "$SHOP_REF"
-    expect_deploy "control: with no path in the wrap (today's panel), it deploys"
-    refute "and nothing is looked up" from_node "$NODE" /v1/sys/wrapping/lookup <<<"$(secret_requests_since "$mark")"
+    deploy_image "$NODE2_ID" "$older" "$SHOP_REF"
+    expect_deploy "control: on $NODE2, sent no path, it deploys as before"
+    requests=$(secret_requests_since "$mark")
+    show <<<"$requests"
+    check "$NODE2 unwrapped the token" from_node "$NODE2" /v1/sys/wrapping/unwrap <<<"$requests"
+    refute "and looked nothing up" from_node "$NODE2" /v1/sys/wrapping/lookup <<<"$requests"
+    check "its container has DB_PASSWORD" env_has_name "$NODE2" "$older" DB_PASSWORD
 }
 
 # --- #198: what the activity log and the account page say ---
@@ -1089,7 +1086,6 @@ machine_online "$NODE2" || die_setup "$NODE2 is offline"
 reset_faults() {
     tap_mode pass || true
     repair_s3_key || true
-    wrap_path off || true
     scheduler stop || true
 }
 

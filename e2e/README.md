@@ -18,18 +18,18 @@ change them.
 
 | Repository | Merged                                                                                                                   |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------ |
-| panel      | `upstream/main` at 40b567b (#198 audit and #199 squash-merged) + the rotation commits `b8a86c6..2a5b274` of `openbao-secret-rotation-app`, as one change |
+| panel      | `upstream/main` at 40b567b (#198 and #199 merged) + `openbao-secret-rotation-app-v5` at 5aebe74 (rotation) + `openbao-wrap-path` at e16af5a (sends each wrap's path to a daemon whose hello says `deploy_secrets_path`) |
 | daemon     | `upstream/main` at c05fd8c: #49, #51, #54, #55 (clock messages, creation path) and #56 merged                    |
 | old daemon | `5ff19b5^`: upstream just before #51, so no `deploy_secrets`                                                             |
+| mid daemon | `c05fd8c^`: upstream just before #55, so `deploy_secrets` but no `deploy_secrets_path`; on `e2e-two`                      |
 | gateway    | built from the merged daemon; also the one `docker/self-hosted/Dockerfile` pins (`DAEMON_REF`), for `gateway-pin`         |
 
 Setup settles translation files (`scripts/lang.php merge`) and Markdown under
 `docs/` (both sides kept). For other files it uses a resolution kept in
 `merges/<repo>/<file>`, only when the two sides are exactly the ones it was
 made for (`<file>.sides`), and prints `CONFLICT RESOLVED FOR THE TEST ONLY`.
-Any other conflict stops it and lists the files. The rotation commits conflict
-with main (after #199) in `SecretReferences.php`: both add functions in the
-same place, and the kit keeps both.
+Any other conflict stops it and lists the files. The refs above merge without
+conflicts, and setup checks the tree is exactly the merge.
 
 ## The VM
 
@@ -65,7 +65,7 @@ Ubuntu 24.04 VM
 │                       https://s3.e2e.test:9443      → MinIO (Docker)
 ├── serveros-gateway    gateway.e2e.test:8443         built from the merged daemon (or the pinned one)
 ├── e2e-node            systemd container + own Docker, merged daemon  (v0.1.1-pre.900)
-├── e2e-two             the same, a second machine                     (v0.1.1-pre.900)
+├── e2e-two             the same, daemon from before #55 (no path check) (v0.1.1-pre.901)
 └── e2e-old             the same, daemon without deploy_secrets        (v0.1.1-pre.899)
 ```
 
@@ -89,10 +89,8 @@ Dev tokens and passwords are generated on the VM and kept in
 - **MinIO is on port 9443**, so the destination's endpoint carries a port.
   Before serveroshq/daemon#54 every backup to such an endpoint failed with
   `SignatureDoesNotMatch`. `E2E_S3_PORT=443` puts it back on 443.
-- **The wrap's `path`.** #55 lets the daemon check where a token was made,
-  but the panel doesn't send the path yet. `patches/panel-e2e-wrap-path.patch`
-  adds it, only while `storage/app/e2e-wrap-path` exists, which only the
-  `creation-path` scenario creates.
+- **Made-up version for e2e-two**: its daemon is older code than e2e-node's
+  (`c05fd8c^`) stamped v0.1.1-pre.901, only so the panel offers its own build.
 - **MinIO** is the community build `pgsty/minio`, since MinIO stopped
   publishing images. Override with `MINIO_IMAGE`.
 - **Made-up daemon versions**, with `DAEMON_BACKUP_KEEP_SINCE=0.1.1-pre.900`,
@@ -117,7 +115,7 @@ calls (with a signed-in session), an artisan command, or `lib/panel.php`.
 | `token-expired`      | A token that ran out says "ran out", with no `secret.token_used`                                                                                                                                                                                                                          | API, relay                                                                   |
 | `token-stale`        | A token whose `expires_at` has passed when the machine gets it: refused before OpenBao is asked, "the deploy waited too long to start, or this machine's clock is ahead", `timedatectl` in the next step; the token stays unused                                                         | API, relay                                                                   |
 | `clock-skew`         | OpenBao's `Date` 400 s ahead: a turned-down token counts as ran out, the message gives the difference, no event. No readable `Date`: "or this machine's clock is behind", and the event is raised                                                                                       | API, relay                                                                   |
-| `creation-path`      | With a `path` in the wrap, the machine looks the token up before unwrapping: a `sys/wrapping/wrap` token or one for another secret is refused and left unused; without a `path` nothing is looked up                                                                                       | API, relay, wrap path patch                                                  |
+| `creation-path`      | e2e-node says `deploy_secrets_path`, so the panel sends each wrap's path and the machine looks the token up before unwrapping: a `sys/wrapping/wrap` token or one for another secret is refused and left unused. e2e-two (before #55) is sent no path, looks nothing up, and deploys | API, relay                                                                   |
 | `allowlist`          | Inside the list deploys; outside is refused on save and at deploy; `secret/app` doesn't cover `secret/apps`; an empty list allows all                                                                                                                                                     | API; the allowed paths dialog's route                                        |
 | `preview-no-secrets` | A pull request preview has no `bao://` setting and asks OpenBao for nothing                                                                                                                                                                                                               | API; `Previews::opened()` from `lib/panel.php`                               |
 | `build-only-refused` | A build-only reference is refused; for build and runtime it deploys and isn't baked into the image                                                                                                                                                                                        | API                                                                          |
