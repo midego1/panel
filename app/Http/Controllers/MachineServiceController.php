@@ -157,7 +157,7 @@ class MachineServiceController extends Controller
                 'site' => SiteSwitches::props($machine, (string) $deploy->service, (array) ($deploy->command['job']['domains'] ?? [])),
                 'traffic' => SiteTraffic::state($machine, (string) $deploy->service, (array) ($deploy->command['job']['domains'] ?? [])),
                 'limits' => AppVersionController::limitsProps($machine, $deploy),
-                'secrets' => SecretRotation::forApp($machine, (string) $deploy->service, (array) ($deploy->command['job']['env'] ?? [])),
+                'secrets' => SecretRotation::forApp($machine, (string) $deploy->service, (array) ($deploy->command['job']['env'] ?? []), AppNodes::liveJob($machine, (string) $deploy->service)?->id),
                 'versions' => array_map(fn (array $v) => [
                     'id' => $v['job']->id,
                     'commit' => $v['commit'],

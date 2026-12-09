@@ -37,9 +37,19 @@ const row =
                     variant="primary"
                     :label="$t('Deploy again')"
                     :loading="redeploying"
-                    :disabled="!canRedeploy || redeploying"
+                    :disabled="
+                        !canRedeploy || redeploying || secrets.gone.length > 0
+                    "
                     @click="$emit('redeploy')"
                 />
+            </li>
+            <li v-if="secrets.gone.length" :class="row">
+                <span class="min-w-0 flex-1 text-[13px]/5 text-fg-secondary">{{
+                    $t(
+                        'A secret this app uses can’t be read in OpenBao (:secrets): its newest version was deleted. Deploying it again fails until there is one to read.',
+                        { secrets: secrets.gone.join(', ') },
+                    )
+                }}</span>
             </li>
         </ul>
     </DashTray>
