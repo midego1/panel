@@ -360,14 +360,7 @@ final class OpenBaoClient extends ProviderClient
         return parent::retryable($e, $method);
     }
 
-    /**
-     * Every call is https, even on a self-hosted panel that takes http for
-     * other services: most carry a token or a secret ID. An account saved
-     * with an http address is refused here, before anything is sent, as
-     * INSECURE: its sign-in isn't in doubt, so it isn't marked failing. There's
-     * no exception for loopback, since machines fetch secrets at the same
-     * address and only over https.
-     */
+    /** Https only, before anything is sent, even self-hosted and on loopback: most calls carry a token or secret ID, and machines fetch over https too. */
     protected function send(string $method, string $path, array $options): array
     {
         if (strtolower((string) parse_url($this->address, PHP_URL_SCHEME)) !== 'https') {

@@ -13,6 +13,7 @@ use App\Support\Integrations\PinnedAddress;
 use App\Support\Integrations\WorkspaceIntegrations;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
@@ -47,7 +48,11 @@ class OpenBaoAddressController extends Controller
         try {
             $account = $integration->provider()->verify($credentials);
         } catch (IntegrationFailed $e) {
-            throw ValidationException::withMessages([$e->field === 'url' ? 'url' : 'secret' => $e->getMessage()]);
+            // Never the message itself: it can carry OpenBao's own words, and an error body could echo the secret just sent.
+            throw ValidationException::withMessages(match (true) {
+                $e->refusedCredentials() || $e->field === 'secret' => ['secret' => __('OpenBao at that address didn’t take this secret ID or token for the account. Check it’s copied in full, hasn’t expired and isn’t a root token.')],
+                default => ['url' => __('That address didn’t answer as the same OpenBao, unsealed, with a certificate from a public authority and this account’s mount, namespace and AppRole path. Check it, then try again.')],
+            });
         }
         $meta = $integration->meta ?? [];
         // References and allowed paths are read the way the mount's version reads them, so it can't change under them.
@@ -67,11 +72,8 @@ class OpenBaoAddressController extends Controller
             if ($workspace->integrations()->where('provider', 'openbao')->where('fingerprint', $fingerprint)->whereKeyNot($fresh->id)->exists()) {
                 throw ValidationException::withMessages(['url' => __('That OpenBao is connected already as another account. Disconnect one of them.')]);
             }
-            // The versions apps run with are kept only for the same cluster: another one numbers its versions its own way.
-            $settings = $fresh->settings ?? [];
-            if (! is_string($meta['cluster'] ?? null) || $meta['cluster'] !== $account->meta['cluster']) {
-                unset($settings['apps']);
-            }
+            // The secret versions apps last deployed with are dropped: nothing proves the new address has the same history. The next deploy records them again.
+            $settings = Arr::except($fresh->settings ?? [], 'apps');
             // Named after its old host when it was given no other name: then it takes the new one.
             $renamed = $fresh->label === PinnedAddress::host($from) && ! $workspace->integrations()->where('provider', 'openbao')->where('label', $account->label)->exists();
             $fresh->forceFill([

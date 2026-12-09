@@ -47,10 +47,7 @@ abstract class Provider
         return $integration->label;
     }
 
-    /**
-     * Why a connected account can't be used though its sign-in wasn't
-     * refused, for the Connected list, or null when nothing is wrong.
-     */
+    /** Why a connected account can't be used though its sign-in wasn't refused, for the Connected list. */
     public function attention(Integration $integration): ?string
     {
         return null;

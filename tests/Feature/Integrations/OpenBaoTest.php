@@ -231,7 +231,6 @@ test('an account saved with an http address fails Check again as an http address
         ->and(fn () => SecretReferences::signIn($integration)[0]->mount('secret'))->toThrow(IntegrationFailed::class, OPENBAO_HTTPS_ONLY);
     Http::assertNothingSent();
 
-    // The page shows the http banner, with how to move to https, instead of the failing one.
     $this->actingAs($workspace->owner)->get($workspace->url('/integrations/'.$integration->id))->assertOk()
         ->assertInertia(fn (Assert $p) => $p->where('integration.status', Integration::CONNECTED)->where('openBaoPaths.http', true));
 })->with([
@@ -261,7 +260,6 @@ test('an http account moves to an https address in place, keeping its allowed pa
 
     // The saved secret is never reused for a new address: it has to be typed.
     $this->actingAs($workspace->owner)->put($url, ['url' => 'https://bao.example.com:8200'])->assertSessionHasErrors('secret');
-    // Still http: refused before anything is sent.
     $this->actingAs($workspace->owner)->put($url, ['url' => 'http://bao.example.com:8200', 'secret' => $secret])->assertSessionHasErrors(['url' => OPENBAO_HTTPS_ONLY]);
     // Machines fetch at the address itself, so one with a path would fail every deploy.
     $this->actingAs($workspace->owner)->put($url, ['url' => 'https://bao.example.com:8200/bao', 'secret' => $secret])->assertSessionHasErrors(['url' => 'Use OpenBao’s own https address, with no path after the host, like https://bao.example.com:8200.']);
@@ -275,7 +273,6 @@ test('an http account moves to an https address in place, keeping its allowed pa
         ->and($integration->label)->toBe('bao.example.com')
         ->and($integration->credential('role_id'))->toBe($credentials['role_id'] ?? '')
         ->and($integration->meta['address'])->toBe('https://bao.example.com:8200')
-        // Allowed paths kept; the versions apps ran with dropped, since nothing says it's the same cluster.
         ->and($integration->settings)->toBe(['paths' => ['secret/apps']])
         ->and($integration->status)->toBe(Integration::CONNECTED)
         ->and($integration->last_error)->toBeNull()
@@ -289,7 +286,6 @@ test('an http account moves to an https address in place, keeping its allowed pa
 
     $this->actingAs($workspace->owner)->get($workspace->url('/integrations/'.$integration->id))->assertOk()
         ->assertInertia(fn (Assert $p) => $p->where('openBaoPaths.http', false)->where('openBaoPaths.paths', ['secret/apps']));
-    // Only an http account moves this way.
     $this->actingAs($workspace->owner)->put($url, ['url' => 'https://bao.example.com:8200', 'secret' => $secret])->assertNotFound();
 })->with([
     'a token' => [[], FakeOpenBao::TOKEN, ['GET sys/health', 'GET auth/token/lookup-self', 'GET sys/internal/ui/mounts/secret']],
@@ -298,18 +294,22 @@ test('an http account moves to an https address in place, keeping its allowed pa
 
 test('a move OpenBao turns down, or someone without settings access tries, leaves the http account as it was, and no typed secret stays in the session', function () {
     config()->set('serveros.edition', 'self-hosted');
-    FakeOpenBao::install();
+    $bao = FakeOpenBao::install();
     $workspace = Workspace::factory()->create();
     $integration = openBaoHttpAccount($workspace);
     // Only people who manage settings move it, and nothing is sent for anyone else.
     $this->actingAs(openBaoMember($workspace, 'member'))->put($workspace->url('/integrations/'.$integration->id.'/openbao-address'), ['url' => 'https://bao.example.com:8200', 'secret' => FakeOpenBao::TOKEN])->assertForbidden();
     Http::assertNothingSent();
 
-    // A secret typed into a refused form is never kept in the session: one refused by OpenBao, one refused before, and connect's.
-    $kept = fn (string $secret) => expect(json_encode(session()->all()))->not->toContain($secret);
+    // A typed secret never stays in the session, as old input or in an error OpenBao echoed it in.
+    $kept = fn (string $secret) => expect(json_encode([session()->all(), session('errors')?->getBag('default')->all()]))->not->toContain($secret);
     $this->actingAs($workspace->owner)->put($workspace->url('/integrations/'.$integration->id.'/openbao-address'), ['url' => 'https://bao.example.com:8200', 'secret' => 's.not-the-right-token'])
-        ->assertSessionHasErrors(['secret' => 'OpenBao turned the token down. Check it’s copied in full, hasn’t expired and has the default policy.']);
+        ->assertSessionHasErrors(['secret' => 'OpenBao at that address didn’t take this secret ID or token for the account. Check it’s copied in full, hasn’t expired and isn’t a root token.']);
     $kept('s.not-the-right-token');
+    $bao->loginRefused = 'secret_id s.echoed-secret-id-0000 is bound to another CIDR';
+    $integration->forceFill(['credentials' => [...$integration->credentials, 'role_id' => FakeOpenBao::ROLE_ID]])->save();
+    $this->actingAs($workspace->owner)->put($workspace->url('/integrations/'.$integration->id.'/openbao-address'), ['url' => 'https://bao.example.com:8200', 'secret' => 's.echoed-secret-id-0000'])->assertSessionHasErrors('secret');
+    $kept('s.echoed-secret-id-0000');
     $this->actingAs($workspace->owner)->put($workspace->url('/integrations/'.$integration->id.'/openbao-address'), ['url' => '', 'secret' => 's.typed-with-no-address'])->assertSessionHasErrors('url');
     $kept('s.typed-with-no-address');
     openBaoConnect($workspace, ['secret' => 's.typed-into-connect'])->assertSessionHasErrors();
@@ -319,7 +319,7 @@ test('a move OpenBao turns down, or someone without settings access tries, leave
         ->and($integration->credential('secret'))->toBe(FakeOpenBao::TOKEN);
 });
 
-test('a move to the same cluster keeps the versions apps run with, and one that changes the mount’s version is refused', function () {
+test('a move drops the versions apps ran with even when the cluster name matches, and one that changes the mount’s version is refused', function () {
     config()->set('serveros.edition', 'self-hosted');
     $bao = FakeOpenBao::install();
     $workspace = Workspace::factory()->create();
@@ -333,7 +333,8 @@ test('a move to the same cluster keeps the versions apps run with, and one that 
 
     $bao->mounts = ['secret' => ['type' => 'kv', 'options' => ['version' => '2']]];
     $this->actingAs($workspace->owner)->put($url, ['url' => 'https://bao.example.com:8200', 'secret' => FakeOpenBao::TOKEN])->assertSessionHasNoErrors();
-    expect($integration->refresh()->settings['apps'])->toBe(['7|shop' => ['deploy' => 1, 'versions' => ['secret/shop' => 3]]]);
+    // A cluster name can be set to anything, so it proves no history: the next deploy records the versions again.
+    expect($integration->refresh()->settings)->toBe(['paths' => ['secret/apps']]);
 });
 
 test('a move that another one beat to the account is refused, and leaves what that one saved', function () {
