@@ -79,12 +79,12 @@ class ProjectLinks
      * by hand included) and says applied all the same. Nothing when the app
      * holds each one as a reference of its own, or when nothing was left out.
      */
-    public function note(ProjectLink $link): ?string
+    public function note(ProjectLink $link, bool $openBao): ?string
     {
-        $link->loadMissing(['app.machine', 'resource.machine', 'project.workspace']);
-        if ($link->state !== 'applied' || ! SecretReferences::usedBy($link->project->workspace)) {
+        if ($link->state !== 'applied' || ! $openBao) {
             return null;
         }
+        $link->loadMissing(['app.machine', 'resource.machine']);
         $resourceDeploy = $this->lastDeploy($link->resource);
         $template = $link->resource->template ?? ($resourceDeploy !== null ? $this->connections->templateOf($resourceDeploy) : null);
         if ($resourceDeploy === null || $template === null) {
@@ -103,7 +103,7 @@ class ProjectLinks
         if ($left === []) {
             return null;
         }
-        $text = ':urls for :app can’t be built, because the database’s password is kept in OpenBao, which ServerOS never reads. Give :app the whole value as a reference to a secret (bao://…), or give the database a plain password.';
+        $text = ':urls for :app can’t be built, because the database’s login is kept in OpenBao, which ServerOS never reads. Give :app the whole value as a reference to a secret (bao://…), or give the database a plain login.';
 
         return is_string($line = __($text, ['urls' => implode(', ', $left), 'app' => $link->app->name])) ? $line : $text;
     }
@@ -171,6 +171,13 @@ class ProjectLinks
         return is_numeric($port) && ProjectNetwork::offers((int) $port) ? (int) $port : null;
     }
 
+    private function resourceDeploy(ProjectLink $link): ?DaemonJob
+    {
+        $link->loadMissing('resource.machine');
+
+        return $this->lastDeploy($link->resource);
+    }
+
     private function lastDeploy(ProjectNode $node): ?DaemonJob
     {
         return Deploys::lastDeploy($node->machine, $node->name);
@@ -220,9 +227,11 @@ class ProjectLinks
         }
 
         $env = (array) ($spec['env'] ?? []);
-        // A setting the app holds as an OpenBao reference of its own is never the link's: an older link
-        // may have set a plain URL there before the app swapped it, so it's neither removed nor remembered as the link's.
-        $own = fn (string $name) => SecretReferences::isReference($env[$name] ?? null);
+        // A setting the app holds as an OpenBao reference of its own is never the link's: an older link may have
+        // set a plain URL there before the app swapped it, so it's neither removed nor remembered as the link's.
+        // The references the link does set are the database's own (its password as DB_PASSWORD), so those go.
+        $theirs = array_values(array_filter((array) ($this->resourceDeploy($link)?->command['job']['env'] ?? []), SecretReferences::isReference(...)));
+        $own = fn (string $name) => SecretReferences::isReference($env[$name] ?? null) && ! in_array($env[$name], $theirs, true);
         $remove = array_values(array_filter($remove, fn (string $name) => ! $own($name)));
         $next = array_diff_key([...$env, ...$set], array_flip($remove));
         if ($next == $env) {

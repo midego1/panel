@@ -207,7 +207,14 @@ test('linking a database whose password is in OpenBao gives the app the referenc
     $this->actingAs($workspace->owner)->get($base."/projects/{$project->uid}")
         ->assertInertia(fn (Assert $page) => $page
             ->where('links.0.state', 'applied')
-            ->where('links.0.note', 'DATABASE_URL for shop can’t be built, because the database’s password is kept in OpenBao, which ServerOS never reads. Give shop the whole value as a reference to a secret (bao://…), or give the database a plain password.'));
+            ->where('links.0.note', 'DATABASE_URL for shop can’t be built, because the database’s login is kept in OpenBao, which ServerOS never reads. Give shop the whole value as a reference to a secret (bao://…), or give the database a plain login.'));
+
+    // Taking the link off takes away what it set, the reference to the database's password included: the app no longer fetches it.
+    $before = count(projectCommands());
+    $this->actingAs($workspace->owner)->delete($base."/projects/{$project->uid}/links/".ProjectLink::query()->sole()->id)->assertRedirect();
+
+    $unlink = collect(projectCommands())->slice($before)->last(fn ($c) => $c['job']['type'] === 'deploy')['job'];
+    expect($unlink['env'])->toBe(['APP_ENV' => 'production'])->and($unlink)->not->toHaveKey('secrets');
 });
 
 test('linking a database whose password is in OpenBao keeps a URL the app holds as a reference of its own', function () {
