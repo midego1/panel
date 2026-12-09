@@ -17,7 +17,7 @@ DAEMON_UPSTREAM=${DAEMON_UPSTREAM:-https://github.com/serveroshq/daemon.git}
 # Panel: main at 40b567b, which has #198 (audit) and #199 squash-merged,
 # + openbao-secret-rotation-app-v5 (rotation, rebuilt on that main)
 # + openbao-wrap-path (sends each wrap's path to a daemon whose hello says deploy_secrets_path).
-PANEL_REFS=${PANEL_REFS:-"40b567bb70effb80e4b3f0954415274488b8be44 5aebe740c6638e3f3aa720d00f438ae0b6522756 e16af5afa133317f9a0cd18f0192066f4c2eca35"}
+PANEL_REFS=${PANEL_REFS:-"40b567bb70effb80e4b3f0954415274488b8be44 1f2b01cea52b8e8d3ce96e0cb76abbe22984401c 166302c2ce44360d17bc7c0d70dbe3dce456fd5b"}
 # Already inside those; setup checks that they are (#198 and #199 as merged into main).
 PANEL_STACK=${PANEL_STACK:-"cca0289 40b567b"}
 # Daemon: main at c05fd8c, with #49, #51, #54, #55 and #56 merged (#55 squashed from 3ddbf61).

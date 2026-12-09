@@ -18,7 +18,7 @@ change them.
 
 | Repository | Merged                                                                                                                   |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------ |
-| panel      | `upstream/main` at 40b567b (#198 and #199 merged) + `openbao-secret-rotation-app-v5` at 5aebe74 (rotation) + `openbao-wrap-path` at e16af5a (sends each wrap's path to a daemon whose hello says `deploy_secrets_path`) |
+| panel      | `upstream/main` at 40b567b (#198 and #199 merged) + `openbao-secret-rotation-app-v5` at 1f2b01c (rotation) + `openbao-wrap-path` at 166302c (sends each wrap's path to a daemon whose hello says `deploy_secrets_path`) |
 | daemon     | `upstream/main` at c05fd8c: #49, #51, #54, #55 (clock messages, creation path) and #56 merged                    |
 | old daemon | `5ff19b5^`: upstream just before #51, so no `deploy_secrets`                                                             |
 | mid daemon | `c05fd8c^`: upstream just before #55, so `deploy_secrets` but no `deploy_secrets_path`; on `e2e-two`                      |
@@ -28,8 +28,9 @@ Setup settles translation files (`scripts/lang.php merge`) and Markdown under
 `docs/` (both sides kept). For other files it uses a resolution kept in
 `merges/<repo>/<file>`, only when the two sides are exactly the ones it was
 made for (`<file>.sides`), and prints `CONFLICT RESOLVED FOR THE TEST ONLY`.
-Any other conflict stops it and lists the files. The refs above merge without
-conflicts, and setup checks the tree is exactly the merge.
+Any other conflict stops it and lists the files. The two panel branches
+conflict only in `tests/Feature/Integrations/OpenBaoPathsTest.php` (both
+append a test; the kit keeps both). Setup checks the tree is exactly the merge.
 
 ## The VM
 
