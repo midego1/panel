@@ -7,6 +7,7 @@ use App\Models\DaemonJob;
 use App\Models\Integration;
 use App\Models\Machine;
 use App\Support\Integrations\IntegrationFailed;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Throwable;
 
@@ -84,6 +85,27 @@ final class SecretRotation
         }
     }
 
+    /**
+     * Whether $metadata is older than what's kept for $path: a secret made
+     * before the one kept, or a lower version of the same one. No secret
+     * at all (version 0) is never older.
+     *
+     * @param  array{version: int, created: string|null, readable: bool}  $metadata
+     * @param  App  $app
+     */
+    private static function stale(array $metadata, array $app, string $path): bool
+    {
+        $kept = $app['created'][$path] ?? null;
+        if ($metadata['version'] === 0) {
+            return false;
+        }
+        if ($kept !== null && $metadata['created'] !== null && $metadata['created'] !== $kept) {
+            return CarbonImmutable::parse($metadata['created'])->lessThan(CarbonImmutable::parse($kept));
+        }
+
+        return $metadata['version'] < max($app['versions'][$path] ?? 0, $app['newer'][$path] ?? 0, $app['gone'][$path] ?? 0);
+    }
+
     /** Whether a deploy or rollback of the same app finished after $job, so what's live isn't $job any more. */
     private static function superseded(DaemonJob $job): bool
     {
@@ -155,6 +177,10 @@ final class SecretRotation
                     if ($metadata === null) {
                         $unknown[$path] = true;
 
+                        continue;
+                    }
+                    // Two checks at once: an older look applied after a newer one changes nothing.
+                    if (self::stale($metadata, $app, $path)) {
                         continue;
                     }
                     // Deleted and made again: none of its versions is the one deployed, so any is newer.
