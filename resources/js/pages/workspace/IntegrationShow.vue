@@ -87,6 +87,7 @@ const props = defineProps<{
         logo: string;
         label: string;
         status: string;
+        attention: boolean;
         summary: string;
         facts: { label: string; value: string }[];
         lastCheckedAt: string | null;
@@ -119,7 +120,6 @@ const props = defineProps<{
         stale: string[];
         mount: string;
         kv: number;
-        http: boolean;
     } | null;
 }>();
 
@@ -131,7 +131,9 @@ const integrationsUrl = computed(
     () => onWorkspace(workspaceRoutes.integrations(props.workspace.slug)).url,
 );
 const failing = computed(() => props.integration.status === 'failing');
-const plainHttp = computed(() => props.openBaoPaths?.http === true);
+const plainHttp = computed(
+    () => !!props.openBaoPaths && props.integration.attention,
+);
 const hasHooks = computed(
     () =>
         props.projects?.some((project) => project.hook.state !== 'none') ??
@@ -339,6 +341,12 @@ const fieldClass =
                 {{ integration.label }}
             </h1>
             <StatusBadge
+                v-if="integration.attention"
+                status="down"
+                :label="$t('Needs attention')"
+            />
+            <StatusBadge
+                v-else
                 :status="failing ? 'down' : 'live'"
                 :label="failing ? $t('Needs a new token') : $t('Connected')"
             />

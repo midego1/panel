@@ -65,6 +65,7 @@ class IntegrationAccountController extends Controller
                 'logo' => $entry['logo'] ?? $provider->key(),
                 'label' => $integration->label,
                 'status' => $integration->status,
+                'attention' => $provider->attention($integration) !== null,
                 'summary' => $provider->summary($integration),
                 'facts' => $provider->facts($integration),
                 'lastCheckedAt' => $integration->last_checked_at?->toIso8601String(),
@@ -91,7 +92,6 @@ class IntegrationAccountController extends Controller
                 'stale' => SecretReferences::stalePaths($integration),
                 'mount' => (string) ($integration->meta['mount'] ?? ''),
                 'kv' => (int) ($integration->meta['kv'] ?? 2) === 1 ? 1 : 2,
-                'http' => OpenBaoProvider::plainHttp($integration),
             ] : null,
             'account' => $provider instanceof HasAccountPage ? Inertia::defer(fn () => $provider->accountPage($integration)) : null,
             'operations' => $integration->operations()->latest('id')->limit(8)->get()

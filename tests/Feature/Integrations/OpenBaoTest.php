@@ -94,7 +94,7 @@ test('connecting OpenBao with a token checks the mount, keeps the token encrypte
     $page = $this->actingAs($workspace->owner)->get($workspace->url('/integrations/'.$integration->id))->assertOk();
     $page->assertInertia(fn (Assert $p) => $p
         ->where('integration.summary', 'secret on bao.example.com')
-        ->where('openBaoPaths.http', false)
+        ->where('integration.attention', false)
         ->where('provider.capabilities.0.key', 'secrets_mount'));
     expect(json_encode($page->viewData('page')['props']))->not->toContain(FakeOpenBao::TOKEN);
 });
@@ -232,7 +232,7 @@ test('an account saved with an http address fails Check again as an http address
     Http::assertNothingSent();
 
     $this->actingAs($workspace->owner)->get($workspace->url('/integrations/'.$integration->id))->assertOk()
-        ->assertInertia(fn (Assert $p) => $p->where('integration.status', Integration::CONNECTED)->where('openBaoPaths.http', true));
+        ->assertInertia(fn (Assert $p) => $p->where('integration.status', Integration::CONNECTED)->where('integration.attention', true));
 })->with([
     'a token' => [[]],
     'an AppRole' => [['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID]],
@@ -285,7 +285,7 @@ test('an http account moves to an https address in place, keeping its allowed pa
         ->toMatchArray(['verb' => 'changed the address of', 'after' => 'from http://10.0.0.7:8200 to https://bao.example.com:8200']);
 
     $this->actingAs($workspace->owner)->get($workspace->url('/integrations/'.$integration->id))->assertOk()
-        ->assertInertia(fn (Assert $p) => $p->where('openBaoPaths.http', false)->where('openBaoPaths.paths', ['secret/apps']));
+        ->assertInertia(fn (Assert $p) => $p->where('integration.attention', false)->where('openBaoPaths.paths', ['secret/apps']));
     $this->actingAs($workspace->owner)->put($url, ['url' => 'https://bao.example.com:8200', 'secret' => $secret])->assertNotFound();
 })->with([
     'a token' => [[], FakeOpenBao::TOKEN, ['GET sys/health', 'GET auth/token/lookup-self', 'GET sys/internal/ui/mounts/secret']],
