@@ -204,12 +204,20 @@ final class CloudServers
         ];
     }
 
-    /** @return list<Capability> */
+    /**
+     * What can be asked of this server now. An account the provider refused
+     * can't resize it until it's reconnected.
+     *
+     * @return list<Capability>
+     */
     public static function capabilities(Integration $integration, Server $server): array
     {
         $provider = $integration->provider();
+        $capabilities = $provider instanceof LimitsServers ? $provider->capabilitiesOf($server) : $provider->capabilities();
 
-        return $provider instanceof LimitsServers ? $provider->capabilitiesOf($server) : $provider->capabilities();
+        return $integration->status === Integration::FAILING
+            ? array_values(array_filter($capabilities, fn (Capability $c) => $c !== Capability::Resize))
+            : $capabilities;
     }
 
     /** @return array{0: IntegrationServer, 1: ManagesServers}|null */
