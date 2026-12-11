@@ -690,7 +690,7 @@ test('a machine that isn’t sent secrets is told which side to update, once the
     'no release known to say it yet' => [null, '0.1.1-pre.61', 'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.'],
 ]);
 
-test('unless told otherwise, the panel takes v0.1.1-pre.60 as the first daemon release that says deploy_secrets', function (string $version, string $message) {
+test('unless told otherwise, the panel takes v0.1.1-pre.59 as the first daemon release that says deploy_secrets', function (string $version, string $message) {
     secretsBao();
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     secretsAccount($workspace);
@@ -699,8 +699,8 @@ test('unless told otherwise, the panel takes v0.1.1-pre.60 as the first daemon r
 
     expect(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))->toThrow(RuntimeException::class, $message);
 })->with([
-    'the release before' => ['v0.1.1-pre.59', 'This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.'],
-    'that release' => ['v0.1.1-pre.60', 'This machine’s daemon can fetch secrets from OpenBao, but the gateway between it and ServerOS is older and leaves that out. Update the gateway, then deploy again.'],
+    'the release before' => ['v0.1.1-pre.58', 'This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.'],
+    'that release' => ['v0.1.1-pre.59', 'This machine’s daemon can fetch secrets from OpenBao, but the gateway between it and ServerOS is older and leaves that out. Update the gateway, then deploy again.'],
 ]);
 
 test('a token something else unwrapped first is in the activity log by app, machine and setting, and other events are left alone', function () {

@@ -90,19 +90,19 @@ return [
     // only backups the panel can restore) and #59 (the number taken only
     // once allowed), not v0.1.1-pre.55: an older daemon ignores keep without
     // an error. That is v0.1.1-pre.59. Checked with this default on a real
-    // machine running v0.1.1-pre.60: with keep 2, two uploads that failed
-    // after two good backups left both good ones on the machine. Set empty,
-    // machines keep 7 and the number can't be changed.
+    // machine running v0.1.1-pre.60, whose daemon-backup crate is the same
+    // as pre.59's: with keep 2, two uploads that failed after two good
+    // backups left both good ones on the machine. Set empty, machines keep
+    // 7 and the number can't be changed.
     'backup_keep_since' => env('DAEMON_BACKUP_KEEP_SINCE', '0.1.1-pre.59'),
-    // The daemon release the panel takes as the first that says
-    // deploy_secrets in its hello (serveroshq/daemon#51). v0.1.1-pre.59 was
-    // the first to say it; v0.1.1-pre.60 also requires a path on every wrap
-    // (#61) and scrubs more of what it logs (#60). A machine at or
-    // past it whose hello still lacks deploy_secrets went through a gateway
-    // that drops it, so a bao:// deploy is refused naming the gateway; an
-    // older one is told to update its daemon. Set empty, the refusal names
+    // The first daemon release that says deploy_secrets in its hello
+    // (serveroshq/daemon#51): v0.1.1-pre.59. A machine at or past it whose
+    // hello still lacks deploy_secrets went through a gateway that drops it,
+    // so a bao:// deploy is refused naming the gateway; an older one is told
+    // to update its daemon. It only picks those words: secrets go to any
+    // machine whose hello says deploy_secrets. Set empty, the refusal names
     // both.
-    'deploy_secrets_since' => env('DAEMON_DEPLOY_SECRETS_SINCE', '0.1.1-pre.60'),
+    'deploy_secrets_since' => env('DAEMON_DEPLOY_SECRETS_SINCE', '0.1.1-pre.59'),
     'install_url' => env('DAEMON_INSTALL_URL', rtrim((string) env('APP_URL', ''), '/').'/install.sh'),
     'install_script' => null,
     'releases_url' => env('DAEMON_RELEASES_URL', 'https://releases.serveros.com'),
