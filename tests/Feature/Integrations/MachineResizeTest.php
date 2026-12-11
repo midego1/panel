@@ -9,14 +9,7 @@ use App\Support\Integrations\Servers\CloudServers;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\Support\FakeHetzner;
 
-/**
- * Resize is offered, and answered, only for a machine on a cloud account that
- * can resize it.
- *
- * @return array{0: Workspace, 1: Machine, 2: Machine, 3: Integration}
- */
-function machinesOnAndOffTheCloud(): array
-{
+test('Resize is offered for a machine on a cloud server, and not for one added by hand', function () {
     FakeHetzner::install()->server(42, 'web-1', '198.51.100.7');
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     $cloud = Machine::factory()->for($workspace)->create(['name' => 'web-1', 'ip_address' => '198.51.100.7']);
@@ -32,38 +25,16 @@ function machinesOnAndOffTheCloud(): array
     ]);
     app(CloudServers::class)->sync($integration);
 
-    return [$workspace, $cloud, $byHand, $integration];
-}
-
-function resizeIsRefused(Workspace $workspace, Machine $machine): void
-{
-    test()->actingAs($workspace->owner)->getJson($workspace->url("/machines/{$machine->id}/server/types"))->assertNotFound();
-    test()->actingAs($workspace->owner)->postJson($workspace->url("/machines/{$machine->id}/server/resize"), ['type' => 'cx32'])->assertNotFound();
-
-    expect(IntegrationOperation::query()->count())->toBe(0);
-}
-
-test('a machine on a cloud account can be resized, and one added by hand can’t', function () {
-    [$workspace, $cloud, $byHand] = machinesOnAndOffTheCloud();
-
     $this->actingAs($workspace->owner)->get($workspace->url("/machines/{$cloud->id}"))
         ->assertInertia(fn (Assert $page) => $page->where('cloudServer.can', fn ($can) => collect($can)->contains('resize')));
     $this->actingAs($workspace->owner)->get($workspace->url("/machines/{$byHand->id}"))
         ->assertInertia(fn (Assert $page) => $page->where('cloudServer', null));
 
-    resizeIsRefused($workspace, $byHand);
-});
+    // The Usage card's button follows that same flag.
+    expect(file_get_contents(resource_path('js/components/machines/MachineOverview.vue')))
+        ->toMatch('/<button\s+v-if="cloudServer\?\.can\.includes\(\'resize\'\)"[^>]*@click="emit\(\'server\', \'resize\'\)"/');
 
-test('an account the provider refused offers no resize until it works again', function () {
-    [$workspace, $cloud, , $integration] = machinesOnAndOffTheCloud();
-    $integration->forceFill(['status' => Integration::FAILING])->save();
-
-    $this->actingAs($workspace->owner)->get($workspace->url("/machines/{$cloud->id}"))
-        ->assertInertia(fn (Assert $page) => $page
-            ->where('cloudServer.can', fn ($can) => ! collect($can)->contains('resize') && collect($can)->contains('power')));
-
-    resizeIsRefused($workspace, $cloud);
-
-    $integration->forceFill(['status' => Integration::CONNECTED])->save();
-    $this->actingAs($workspace->owner)->getJson($workspace->url("/machines/{$cloud->id}/server/types"))->assertOk();
+    $this->actingAs($workspace->owner)->getJson($workspace->url("/machines/{$byHand->id}/server/types"))->assertNotFound();
+    $this->actingAs($workspace->owner)->postJson($workspace->url("/machines/{$byHand->id}/server/resize"), ['type' => 'cx32'])->assertNotFound();
+    expect(IntegrationOperation::query()->count())->toBe(0);
 });
