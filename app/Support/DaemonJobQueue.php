@@ -441,6 +441,9 @@ class DaemonJobQueue
         if ($job->kind === 'deploy' && is_array($command['job'] ?? null)) {
             $command['job'] = AppScaling::forJob($job->machine, $command['job']);
         }
+        // What started the deploy before it still did: a push, a hook, a copy kept in step. Not a move's mark
+        // (Imports::trigger()): tidying takes a deploy with it for the move's own, and takes a failed one off with its data.
+        $trigger = str_starts_with((string) $job->trigger, 'import:') ? null : $job->trigger;
 
         $record = DaemonJob::query()->create([
             'id' => (string) Str::uuid(),
@@ -453,12 +456,11 @@ class DaemonJobQueue
             'state' => 'queued',
             'log' => [],
             'mcp_call_id' => self::callId(),
-            // What started the deploy before it still did: a push, a hook, a copy kept in step.
-            'trigger' => $job->trigger,
+            'trigger' => $trigger,
         ]);
 
         $read = $this->send($job->machine, $record, $command, how: ['retry' => true]);
-        $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, array_filter(['retry' => true, 'trigger' => $job->trigger]));
+        $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, array_filter(['retry' => true, 'trigger' => $trigger]));
         self::recordSecretRead($job->machine, $record, $read, ['retry' => true]);
 
         return $record;
