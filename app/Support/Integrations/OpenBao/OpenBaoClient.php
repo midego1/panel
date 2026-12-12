@@ -392,7 +392,7 @@ final class OpenBaoClient extends ProviderClient
     protected function send(string $method, string $path, array $options): array
     {
         if (strtolower((string) parse_url($this->address, PHP_URL_SCHEME)) !== 'https') {
-            throw new IntegrationFailed($this->t(self::HTTPS_ONLY), IntegrationFailed::INSECURE, null, 'url');
+            throw IntegrationFailed::hint($this->t(self::HTTPS_ONLY), IntegrationFailed::INSECURE, field: 'url');
         }
         try {
             return parent::send($method, $path, $options);
