@@ -14,7 +14,6 @@ use App\Support\DaemonJobQueue;
 use App\Support\Health\WorkspaceHealth;
 use Closure;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\RateLimiter;
 
 final class BackupView
 {
@@ -151,13 +150,12 @@ final class BackupView
             : ' There are none yet: add one with add_backup_destination or on the Backups page ('.$context->url('/backups').').'));
     }
 
-    public static function throttle(McpContext $context, string $action, string $message, int $perMinute = 20): void
+    /** Shares the Backups page's limit, so the API, MCP and the page together stay under it. */
+    public static function throttle(McpContext $context, string $message): void
     {
-        $key = "mcp-backup-destinations:{$action}:{$context->workspace->id}:{$context->user->id}";
-        if (RateLimiter::tooManyAttempts($key, $perMinute)) {
-            throw new ToolError($message.' Try again in '.RateLimiter::availableIn($key).' s.');
+        if (($wait = BackupDestinations::throttle($context->workspace, $context->user)) !== null) {
+            throw new ToolError("{$message} Try again in {$wait} s.");
         }
-        RateLimiter::hit($key, 60);
     }
 
     /** @return Closure(string, mixed, Closure): void */

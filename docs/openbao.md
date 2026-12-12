@@ -2,7 +2,11 @@
 
 OpenBao is in the app catalog (Infrastructure). Deploying it gives you one node with its data on disk, behind the machine's proxy. This page is the rest: getting from that fresh install to an account under Integrations that ServerOS can sign in to. It is step 1 of [#158](https://github.com/serveroshq/panel/issues/158) written down; [integrations.md](integrations.md#secrets-openbao) has how the account works.
 
-Give the app a domain when you deploy it. The proxy then serves it over HTTPS with its own certificate, which is the address you connect. Inside the machine OpenBao listens without TLS on `127.0.0.1` only.
+Give the app a domain when you deploy it. The proxy then serves it over HTTPS with its own certificate, which is the address you connect. ServerOS only connects OpenBao over HTTPS, and the certificate has to be from a public authority, like Let's Encrypt: the panel and the machines that fetch secrets both check it, and neither takes a private CA yet.
+
+The panel's connection to OpenBao is HTTPS up to the proxy. Behind the proxy, OpenBao itself has no TLS: the proxy passes requests on, sign-ins included, over plain HTTP on the machine. OpenBao listens on port 8200 on every interface inside its container, and the machine publishes that port on `127.0.0.1` only; the proxy's HTTPS address is the one meant for other computers. On the machine itself it isn't private: a process on the machine, or a container that can reach the app's container, can talk to it over plain HTTP.
+
+An account connected at an `http://` address before ServerOS required HTTPS shows Needs an https address under Integrations. On its page, give the HTTPS address (OpenBao's own, with no path after the host) and the secret ID or token again. ServerOS checks them and changes the account in place: it keeps its allowed paths, mount and sign-in. The secret versions apps last deployed with are dropped, since nothing proves the new address has the same history, and the next deploy records them again. Don't disconnect it to start over, since that deletes its allowed paths.
 
 ## 1. Initialise and unseal
 
@@ -12,7 +16,7 @@ OpenBao starts sealed after every restart of the app or the machine. Unseal it a
 
 ## 2. A mount, a policy and an AppRole
 
-Run these once with the `bao` command, signed in with the root token (`bao login` asks for it): on any computer with `bao` installed and `BAO_ADDR` set to the address above, or inside the app's container after `export BAO_ADDR=http://127.0.0.1:8200`. Inside the container OpenBao has no TLS, and without `BAO_ADDR` the command tries `https://127.0.0.1:8200` and fails.
+Run these once with the `bao` command, signed in with the root token (`bao login` asks for it): on any computer with `bao` installed and `BAO_ADDR` set to the address above, or inside the app's container after `export BAO_ADDR=http://127.0.0.1:8200`. That plain HTTP address stays inside the container. OpenBao has no TLS there, and without `BAO_ADDR` the command tries `https://127.0.0.1:8200` and fails.
 
 ```sh
 # A key-value mount for your secrets, version 2 (it keeps versions).

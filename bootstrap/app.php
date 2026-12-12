@@ -86,8 +86,8 @@ return Application::configure(basePath: dirname(__DIR__))
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         Integration::handles($exceptions);
-        // Import and storage credentials stay out of the session when a form is turned down.
-        $exceptions->dontFlash(['api_key', 'passphrase', 'access_key', 'secret_key']);
+        // Import, storage and integration credentials stay out of the session when a form is turned down.
+        $exceptions->dontFlash(['api_key', 'passphrase', 'access_key', 'secret_key', 'secret', 'credentials']);
 
         $exceptions->report(fn (TransportExceptionInterface $e) => MailHealth::record($e));
 

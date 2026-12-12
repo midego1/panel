@@ -71,7 +71,8 @@ final class ActivityLine
                 isset($meta['packages']) => $t($meta['packages'] === 1 ? 'installed :count update on' : 'installed :count updates on', ['count' => $meta['packages']]),
                 (bool) ($meta['security_only'] ?? false) => 'installed security updates on',
                 default => 'installed updates on',
-            }),
+            }, isset($meta['protected']) ? $t('including updates that may restart :services', ['services' => implode(', ', array_slice(array_map('strval', (array) $meta['protected']), 0, 6))]) : null, isset($meta['protected']) ? 'warn' : 'neutral'),
+            'machine.protect_services' => $set('changed the protected services on', ($meta['services'] ?? []) === [] ? $t('none now') : implode(', ', array_slice(array_map('strval', (array) $meta['services']), 0, 6))),
             'machine.packages_add' => $set($t('installed :packages on', ['packages' => implode(', ', array_slice(array_map('strval', (array) ($meta['packages'] ?? [])), 0, 6))]), null, 'warn'),
             'machine.reboot' => $set('restarted', null, 'warn'),
             'machine.docker_install' => $set('installed Docker on'),
@@ -384,6 +385,11 @@ final class ActivityLine
                 'auto' => $set('turned on auto-scaling for', $t('(:min to :max copies, :target% CPU)', ['min' => (int) ($meta['min'] ?? 1), 'max' => (int) ($meta['max'] ?? 1), 'target' => (int) ($meta['cpu_target'] ?? 0)]).$elsewhere($meta)),
                 default => $set('turned off scaling for', null, 'warn'),
             },
+            'app.load_balancer' => $set('updated load balancing for', isset($meta['driver']) ? $t('(:driver)', ['driver' => (string) $meta['driver']]) : null),
+            'app.elastic_scaling' => $set(($meta['enabled'] ?? false) ? 'turned on cloud workers for' : 'turned off cloud workers for', ($meta['enabled'] ?? false) && isset($meta['max_nodes']) ? $t('(up to :max servers)', ['max' => (string) $meta['max_nodes']]) : null),
+            'app.elastic_node_provisioned' => $set('started a cloud worker for', isset($meta['name'], $meta['provider']) ? $t('(:name at :provider)', ['name' => (string) $meta['name'], 'provider' => (string) $meta['provider']]) : null),
+            'app.elastic_node_draining' => $set('started draining a cloud worker for', isset($meta['name'], $meta['provider']) ? $t('(:name at :provider)', ['name' => (string) $meta['name'], 'provider' => (string) $meta['provider']]) : null, 'warn'),
+            'app.elastic_node_terminated' => $set('removed a cloud worker for', isset($meta['name'], $meta['provider']) ? $t('(:name at :provider)', ['name' => (string) $meta['name'], 'provider' => (string) $meta['provider']]) : null, 'warn'),
             'app.schedule_skipped' => $set('didn’t run a scheduled command in', $t(':schedule: :reason', ['schedule' => (string) ($meta['schedule'] ?? ''), 'reason' => rtrim((string) ($meta['reason'] ?? ''), '.')]), 'warn'),
             'app.dns_point' => $set($t('pointed :domain at', ['domain' => (string) ($meta['domain'] ?? '')]), ($meta['change'] ?? null) === 'took_over' ? 'through Cloudflare, in place of the record that was there' : 'through Cloudflare'),
             'app.dns_remove' => ($meta['deleted'] ?? false)
@@ -420,11 +426,13 @@ final class ActivityLine
                 ($meta['retry'] ?? false) ? $t('for a deploy sent again') : null,
                 self::deployCause($meta['trigger'] ?? null, $t),
                 ($meta['held'] ?? false) ? $t('once the deploy before it finished') : null,
+                ($meta['unconfirmed'] ?? false) ? $t('though the gateway didn’t confirm it took the job') : null,
             ]))),
             'integration.connect' => $set('connected', isset($meta['provider']) ? $t('(:provider)', ['provider' => (string) $meta['provider']]) : null, 'good'),
             'integration.reconnect' => $set('connected', isset($meta['provider']) ? $t('again (:provider)', ['provider' => (string) $meta['provider']]) : 'again', 'good'),
             'integration.rename' => $set('renamed an account to', isset($meta['from']) ? $t('(was :name)', ['name' => (string) $meta['from']]) : null),
             'integration.openbao_paths' => $set('changed the paths settings can point at in', ($meta['paths'] ?? '') !== '' ? $t('to :paths', ['paths' => (string) $meta['paths']]) : $t('to any path'), ($meta['paths'] ?? '') !== '' ? 'neutral' : 'warn'),
+            'integration.openbao_address' => $set('changed the address of', $t('from :from to :to', ['from' => (string) ($meta['from'] ?? ''), 'to' => (string) ($meta['to'] ?? '')]), 'good'),
             'integration.tailscale_tags' => $set('changed the tags for new machines on', ($meta['tags'] ?? '') !== '' ? $t('to :tags', ['tags' => (string) $meta['tags']]) : $t('to none')),
             'integration.check' => ($meta['ok'] ?? false) ? $set('checked', 'and it works again', 'good') : $set('checked', 'and it was turned down', 'bad'),
             'integration.disconnect' => $set('disconnected', isset($meta['provider']) ? $t('(:provider)', ['provider' => (string) $meta['provider']]) : null, 'warn'),
@@ -522,9 +530,13 @@ final class ActivityLine
                 isset($meta['scheduled_for']) ? $t('for :when', ['when' => Carbon::parse($meta['scheduled_for'])->format('j M, H:i').' UTC']) : null,
             ]))) ?: null, 'warn'),
             'updates.rollout_cancel' => $set('cancelled the rollout', null, 'warn'),
-            'updates.rollout_done' => $set('finished the rollout', $t(':done done, :failed failed, :skipped skipped', [
-                'done' => (int) ($meta['done'] ?? 0), 'failed' => (int) ($meta['failed'] ?? 0), 'skipped' => (int) ($meta['skipped'] ?? 0),
-            ]), ($meta['state'] ?? null) === 'failed' ? 'bad' : 'good'),
+            'updates.rollout_done' => $set('finished the rollout', implode('. ', array_filter([
+                $t(':done done, :failed failed, :skipped skipped', [
+                    'done' => (int) ($meta['done'] ?? 0), 'failed' => (int) ($meta['failed'] ?? 0), 'skipped' => (int) ($meta['skipped'] ?? 0),
+                ]),
+                is_array($meta['restarted'] ?? null) && $meta['restarted'] !== [] ? $t('May have restarted :units', ['units' => implode(', ', $meta['restarted'])]) : null,
+                is_array($meta['held'] ?? null) && $meta['held'] !== [] ? $t('Held back :packages', ['packages' => implode(', ', $meta['held'])]) : null,
+            ])), ($meta['state'] ?? null) === 'failed' ? 'bad' : 'good'),
             'updates.hold' => $set('held', $t((int) ($meta['machines'] ?? 0) === 1 ? 'at their version on :count machine' : 'at their version on :count machines', ['count' => (int) ($meta['machines'] ?? 0)]), 'warn'),
             'updates.unhold' => $set('let go of', $t((int) ($meta['machines'] ?? 0) === 1 ? 'on :count machine' : 'on :count machines', ['count' => (int) ($meta['machines'] ?? 0)])),
             'monitor.mute' => $set('muted the monitor', isset($meta['minutes']) ? $t('for :duration', ['duration' => MonitorAlerts::duration((int) $meta['minutes'] * 60)]) : null, 'warn'),
@@ -541,11 +553,26 @@ final class ActivityLine
             'workflow.remove' => $set('deleted the workflow', null, 'bad'),
             'workflow.webhook' => $set('made a new webhook URL for'),
             'workflow.cancel' => $set('stopped a run of', null, 'warn'),
+            'workflow.agent_access' => match ($meta['access'] ?? null) {
+                'auto' => $set('let agents run the workflow', null, 'warn'),
+                'ask' => $set('let agents ask to run the workflow'),
+                default => $set('stopped agents running the workflow'),
+            },
             'workflow.run' => ! $a->byPerson()
                 ? $set('ran', match ($meta['trigger'] ?? null) {
                     'schedule' => 'on schedule', 'webhook' => 'from its webhook', null, 'manual' => null, default => $t('after :trigger', ['trigger' => str_replace(['.', '_'], ' ', $meta['trigger'])])
                 })
-                : $set('ran the workflow'),
+                : $set('ran the workflow', isset($meta['agent_name']) ? $t('through :agent', ['agent' => (string) $meta['agent_name']]) : null),
+            'workflow.ask' => $set('asked to run the workflow', isset($meta['agent_name']) ? $t('through :agent, waiting for approval', ['agent' => (string) $meta['agent_name']]) : null, 'warn'),
+            'workflow.approve' => $set('approved an agent’s run of', isset($meta['agent_name']) ? $t('asked through :agent', ['agent' => (string) $meta['agent_name']]) : null, 'warn'),
+            'workflow.decline' => $set('turned down an agent’s run of', isset($meta['why']) ? (string) $meta['why'] : null),
+            'workflow.undo' => $set(match ($meta['undo'] ?? null) {
+                'start' => 'started again what an agent’s run stopped in',
+                'stop' => 'stopped again what an agent’s run started in',
+                'restore' => 'restored the snapshot taken before an agent’s step in',
+                default => 'rolled back what an agent’s run deployed in',
+            }, isset($meta['agent_name']) ? $t('asked through :agent', ['agent' => (string) $meta['agent_name']]) : null, 'warn'),
+            'workflow.expire' => $set('wasn’t approved in time, so the agent’s run didn’t start', null, 'warn'),
             'workflow.failed' => $set('failed', null, 'bad'),
             'workflow.skipped' => ($meta['reason'] ?? null) === 'late'
                 ? $set('skipped a late push', $t(':commit to :branch, a newer push already ran', ['commit' => (string) ($meta['commit'] ?? ''), 'branch' => (string) ($meta['branch'] ?? '')]), 'warn')
@@ -578,7 +605,7 @@ final class ActivityLine
             $out['detail'] = $t(($meta['reason'] ?? null) === 'left' ? 'They left the workspace.' : 'Their access expired.');
         }
 
-        if (! $a->byPerson() && in_array($a->action, ['machine.offline', 'machine.online', 'machine.disk_full', 'monitor.down', 'monitor.up', 'backup.failed', 'backup.restore_failed', 'machine.connect', 'service.down', 'service.up', 'service.crash_loop', 'workflow.run', 'workflow.failed', 'workflow.skipped', 'app.push_skipped', 'app.push_replaced', 'app.schedule_skipped', 'fix.done', 'fix.failed', 'mcp.revoke', 'domain.active', 'machine.daemon_updated', 'daemon.update_waiting', 'panel.updated', 'panel.update_failed', 'panel.certificate_expiring', 'email_domain.unverified', 'cloud.suspend', 'cloud.resume', 'cloud.end', 'cloud.throttle', 'machine.ssh_access.failed', 'machine.ssh_access.end'], true)) {
+        if (! $a->byPerson() && in_array($a->action, ['machine.offline', 'machine.online', 'machine.disk_full', 'monitor.down', 'monitor.up', 'backup.failed', 'backup.restore_failed', 'machine.connect', 'service.down', 'service.up', 'service.crash_loop', 'workflow.run', 'workflow.failed', 'workflow.skipped', 'workflow.expire', 'app.push_skipped', 'app.push_replaced', 'app.schedule_skipped', 'fix.done', 'fix.failed', 'mcp.revoke', 'domain.active', 'machine.daemon_updated', 'daemon.update_waiting', 'panel.updated', 'panel.update_failed', 'panel.certificate_expiring', 'email_domain.unverified', 'cloud.suspend', 'cloud.resume', 'cloud.end', 'cloud.throttle', 'machine.ssh_access.failed', 'machine.ssh_access.end'], true)) {
             $out['leads'] = true;
         }
 

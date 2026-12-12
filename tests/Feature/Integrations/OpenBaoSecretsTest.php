@@ -18,10 +18,17 @@ use App\Support\Integrations\IntegrationFailed;
 use App\Support\Integrations\OpenBao\OpenBaoClient;
 use App\Support\Integrations\OpenBao\OpenBaoProvider;
 use App\Support\Integrations\OpenBao\SecretReferences;
+use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Monitors\HostResolver;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\ConnectTimeoutException;
+use GuzzleHttp\Exception\NetworkException;
+use GuzzleHttp\Exception\NetworkTimeoutException;
+use GuzzleHttp\Promise\Create;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
@@ -118,7 +125,7 @@ test('on a version 2 mount a reference with data/ in front is the secret as writ
     secretsDeploy($machine, ['A' => 'bao://secret/x#KEY', 'B' => 'bao://secret/data/x#KEY', 'C' => 'bao://secret/data/data/x#KEY']);
 
     [$sent] = secretsSent();
-    expect($bao->called())->toBe(['GET secret/data/x', 'GET secret/data/data/x'])
+    expect($bao->called())->toBe(['GET secret/metadata/x', 'GET secret/data/x', 'GET secret/metadata/data/x', 'GET secret/data/data/x'])
         ->and(array_column($sent['secrets']['wraps'], 'env'))->toBe([['A' => 'KEY', 'B' => 'KEY'], ['C' => 'KEY']]);
 });
 
@@ -141,9 +148,9 @@ test('a setting that points at a secret is sent as a one-time token, and neither
             'kv' => 2,
             'wraps' => [['token' => 's.wrap-1', 'expires_at' => SECRETS_EXPIRE, 'env' => ['DB_PASSWORD' => 'DB_PASSWORD', 'STRIPE_KEY' => 'stripe']]],
         ])
-        // One wrapped read for the one secret, with the account's token.
-        ->and($bao->called())->toBe(['GET secret/data/shop'])
-        ->and($bao->calls[0])->toMatchArray(['token' => FakeOpenBao::TOKEN, 'wrap' => (string) SecretReferences::WRAP_TTL])
+        // The secret's version, then one wrapped read for it, with the account's token.
+        ->and($bao->called())->toBe(['GET secret/metadata/shop', 'GET secret/data/shop'])
+        ->and($bao->calls[1])->toMatchArray(['token' => FakeOpenBao::TOKEN, 'wrap' => (string) SecretReferences::WRAP_TTL, 'query' => ''])
         ->and($bao->wrapped)->toHaveCount(1);
 
     // The job keeps the references, as written. Nothing kept holds a token or a value.
@@ -152,7 +159,7 @@ test('a setting that points at a secret is sent as a one-time token, and neither
         ->and($job->fresh()->command['job'])->not->toHaveKey('secrets')
         ->and($kept)->not->toContain('s.wrap-1')->not->toContain('value-the-panel-never-sees');
     // And no answer from OpenBao carried a value: every read was asked for wrapped.
-    expect(collect($bao->calls)->where('method', 'GET')->pluck('wrap')->contains(null))->toBeFalse();
+    expect(collect($bao->calls)->where('path', 'secret/data/shop')->pluck('wrap')->all())->toBe([(string) SecretReferences::WRAP_TTL]);
 });
 
 test('every hand-off is in the activity log by app, machine and secret, and on the account’s page', function () {
@@ -314,6 +321,308 @@ test('a read for a copy on another machine, an import or another trigger says so
     'anything else' => ['something_new', 'after something new'],
 ]);
 
+test('a deploy notes each secret’s version, and the app keeps the ones its live deploy read', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $deploy = function () use ($machine): DaemonJob {
+        $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+        $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+        SecretRotation::deployed($job);
+
+        return $job;
+    };
+
+    $first = $deploy();
+    expect(Activity::query()->where('action', 'secret.read')->sole()->meta['versions'])->toBe(['secret/shop' => 3])
+        ->and($account->refresh()->setting('apps'))->toBe([$machine->id.':shop' => ['machine' => $machine->id, 'service' => 'shop', 'job' => $first->id, 'versions' => ['secret/shop' => 3], 'newer' => []]])
+        // Only version numbers were asked for: no read of the secret without a wrap.
+        ->and(collect($bao->calls)->where('path', 'secret/data/shop')->pluck('wrap')->unique()->all())->toBe([(string) SecretReferences::WRAP_TTL])
+        // The read is pinned to the version noted, and the token was made at the path without the query.
+        ->and(collect($bao->calls)->where('path', 'secret/data/shop')->pluck('query')->all())->toBe(['version=3'])
+        ->and($bao->wrapped[0]['path'])->toBe('secret/data/shop');
+
+    // A new version in OpenBao, deployed: the app runs with that one now.
+    $bao->versions['secret/metadata/shop'] = 4;
+    $second = $deploy();
+    expect($account->refresh()->setting('apps')[$machine->id.':shop'])->toMatchArray(['job' => $second->id, 'versions' => ['secret/shop' => 4]]);
+});
+
+test('a deploy that reports finished before the gateway has answered still keeps its versions', function () {
+    $bao = FakeOpenBao::install();
+    $bao->secrets = ['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']];
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $reported = false;
+    // The daemon's report that the job is done lands while the gateway's answer to the dispatch is still on its way.
+    Http::fake(['127.0.0.1:8090/*' => function (HttpRequest $request) use ($machine, &$reported) {
+        if (str_ends_with($request->url(), '/commands')) {
+            $reported = true;
+            test()->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [['v' => 1, 'kind' => 'job_update', 'payload' => [
+                'job_id' => $request->data()['id'], 'state' => 'succeeded',
+            ]]]], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+        }
+
+        return Http::response(['queued' => true], 202);
+    }]);
+
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+
+    expect($reported)->toBeTrue()
+        ->and($job->refresh()->state)->toBe('succeeded')
+        ->and($account->refresh()->setting('apps'))->toBe([$machine->id.':shop' => ['machine' => $machine->id, 'service' => 'shop', 'job' => $job->id, 'versions' => ['secret/shop' => 3], 'newer' => []]]);
+});
+
+test('a deploy the machine reported on is kept, with its read and versions, when the gateway’s answer is lost', function (string $reported, string $state, ?array $kept) {
+    $bao = FakeOpenBao::install();
+    $bao->secrets = ['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']];
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    // The machine took the job and reported on it, then the gateway's answer to the dispatch never arrives.
+    Http::fake(['127.0.0.1:8090/*' => function (HttpRequest $request) use ($machine, $reported) {
+        if (! str_ends_with($request->url(), '/commands')) {
+            return Http::response(['ok' => true]);
+        }
+        test()->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [['v' => 1, 'kind' => 'job_update', 'payload' => [
+            'job_id' => $request->data()['id'], 'state' => $reported,
+        ]]]], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+
+        return Http::failedConnection('cURL error 28: Operation timed out after 5001 milliseconds');
+    }]);
+
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+
+    expect($job->refresh()->state)->toBe($state)
+        ->and(Activity::query()->where('action', 'secret.read')->sole()->meta['job'])->toBe($job->id)
+        ->and($account->refresh()->setting('apps')[$machine->id.':shop']['versions'] ?? null)->toBe($kept);
+})->with([
+    'done' => ['succeeded', 'succeeded', ['secret/shop' => 3]],
+    'only accepted, as the daemon says before it starts' => ['accepted', 'queued', null],
+]);
+
+/** A /commands request that ends with the transfer error $class, as Guzzle reports it. */
+function gatewayFails(string $class, string $message): Closure
+{
+    return fn (HttpRequest $request) => Create::rejectionFor(new $class($message, $request->toPsrRequest()));
+}
+
+test('a deploy that may have reached the gateway stays queued with its read, and the machine’s later report keeps its versions', function (string $class, string $message) {
+    $bao = FakeOpenBao::install();
+    [$bao->secrets, $bao->versions] = [['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']], ['secret/metadata/shop' => 3]];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    // The request could have gone out, then the gateway's answer never comes and the machine hasn't said anything yet.
+    Http::fake(['127.0.0.1:8090/*/control' => Http::response(['ok' => true]), '127.0.0.1:8090/*/commands' => gatewayFails($class, $message)]);
+
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $read = Activity::query()->where('action', 'secret.read')->sole();
+    expect($job->refresh()->state)->toBe('queued')
+        ->and($job->log)->toContain('The gateway didn’t answer, so it isn’t known yet whether the machine got the job.')
+        ->and($read->meta)->toMatchArray(['job' => $job->id, 'unconfirmed' => true])
+        ->and(ActivityLine::describe($read, true)['after'])->toEndWith('though the gateway didn’t confirm it took the job');
+
+    $this->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [['v' => 1, 'kind' => 'job_update', 'payload' => [
+        'job_id' => $job->id, 'state' => 'succeeded',
+    ]]]], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+    expect($job->refresh()->state)->toBe('succeeded')
+        ->and($account->refresh()->setting('apps')[$machine->id.':shop']['versions'])->toBe(['secret/shop' => 3]);
+})->with([
+    'no answer in time' => [NetworkTimeoutException::class, 'cURL error 28: Operation timed out after 5001 milliseconds with 0 bytes received'],
+    'closed after reading the request' => [NetworkException::class, 'cURL error 52: Empty reply from server'],
+    'reset after sending' => [NetworkException::class, 'cURL error 56: Recv failure: Connection reset by peer'],
+]);
+
+test('a deploy whose request couldn’t go out is still refused, since the machine never got it', function (string $class, string $message) {
+    FakeOpenBao::install()->secrets = ['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']];
+    Http::fake(['127.0.0.1:8090/*/control' => Http::response(['ok' => true]), '127.0.0.1:8090/*/commands' => gatewayFails($class, $message)]);
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+
+    expect(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))->toThrow(RuntimeException::class, 'The daemon gateway is unreachable.')
+        ->and(DaemonJob::query()->sole()->state)->toBe('refused')
+        ->and(Activity::query()->where('action', 'secret.read')->exists())->toBeFalse();
+})->with([
+    'no such host' => [ConnectException::class, 'cURL error 6: Could not resolve host: gateway'],
+    'connection refused' => [ConnectException::class, 'cURL error 7: Failed to connect to 127.0.0.1 port 8090'],
+    'TLS handshake' => [ConnectException::class, 'cURL error 35: SSL connect error'],
+    'no connection in time' => [ConnectTimeoutException::class, 'cURL error 28: Connection timed out after 5001 milliseconds'],
+]);
+
+test('a gateway that redirects the job is never followed, and the job is refused for the answer it gave', function () {
+    FakeOpenBao::install()->secrets = ['secret/data/shop' => ['DB_PASSWORD' => 'fake-db-password']];
+    // The gateway read the job and answered 307; the place it points to can't be reached.
+    Http::fake([
+        '127.0.0.1:8090/*/control' => Http::response(['ok' => true]),
+        '127.0.0.1:8090/*/commands' => Http::response('', 307, ['Location' => 'http://127.0.0.1:8090/moved']),
+        '127.0.0.1:8090/moved' => Http::failedConnection('cURL error 7: Failed to connect to 127.0.0.1 port 8090'),
+    ]);
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+
+    expect(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))->toThrow(RuntimeException::class, 'The gateway could not queue the deploy job.')
+        ->and(collect(Http::recorded())->filter(fn (array $pair) => str_ends_with($pair[0]->url(), '/moved')))->toBeEmpty()
+        ->and(DaemonJob::query()->sole()->state)->toBe('refused');
+});
+
+test('a deploy whose versions can’t be kept is still reported as finished, and the rest of the report runs', function () {
+    secretsBao()->versions = ['secret/metadata/shop' => 3];
+    Exceptions::fake();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+
+    // Keeping the versions fails, like a lock that timed out.
+    Integration::retrieved(fn () => throw new RuntimeException('Lock wait timeout exceeded.'));
+    $this->postJson('/api/gateway/machines/'.$machine->uid.'/ingest', ['envelopes' => [['v' => 1, 'kind' => 'job_update', 'payload' => [
+        'job_id' => $job->id, 'state' => 'succeeded', 'result' => ['pre_deploy_snapshots' => [['service' => 'shop', 'snapshot' => 'snap-1']]],
+    ]]]], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+    Integration::flushEventListeners();
+
+    Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'Lock wait timeout exceeded.');
+    expect($job->refresh()->state)->toBe('succeeded')
+        ->and($machine->backups()->where('daemon_job_id', $job->id)->sole()->snapshot)->toBe('snap-1')
+        ->and($account->refresh()->setting('apps'))->toBeEmpty();
+});
+
+test('a secret named data/x is watched at its own metadata, not the one of the secret x', function () {
+    $bao = secretsBao();
+    $bao->secrets = ['secret/data/x' => ['KEY' => 'the-secret-x'], 'secret/data/data/x' => ['KEY' => 'the-secret-data-x']];
+    $bao->versions = ['secret/metadata/x' => 1, 'secret/metadata/data/x' => 7];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['A' => 'bao://secret/data/data/x#KEY']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+
+    // Kept as it's written, so it reads back as the secret data/x and not x.
+    expect($account->refresh()->setting('apps')[$machine->id.':shop']['versions'])->toBe(['secret/data/data/x' => 7]);
+});
+
+test('a deploy that failed changes nothing, and a newer one without secrets takes the app off the list', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $live = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $live->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($live);
+
+    $failed = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $failed->forceFill(['state' => 'failed', 'finished_at' => now()])->save();
+    SecretRotation::deployed($failed);
+    expect($account->refresh()->setting('apps')[$machine->id.':shop']['job'])->toBe($live->id);
+
+    $plain = secretsDeploy($machine, ['DB_PASSWORD' => 'a-plain-value']);
+    $plain->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($plain);
+
+    expect($account->refresh()->setting('apps'))->toBe([]);
+});
+
+test('a newer deploy that reads from another OpenBao takes the app off the first one’s list', function () {
+    $bao = secretsBao();
+    $bao->secrets['kv/data/shop'] = ['DB_PASSWORD' => 'value-the-panel-never-sees'];
+    $bao->versions = ['secret/metadata/shop' => 3, 'kv/metadata/shop' => 7];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $first = secretsAccount($workspace);
+    $second = secretsAccount($workspace, mount: 'kv');
+    $machine = secretsMachine($workspace);
+    foreach (['bao://secret/shop#DB_PASSWORD', 'bao://kv/shop#DB_PASSWORD'] as $reference) {
+        $job = secretsDeploy($machine, ['DB_PASSWORD' => $reference]);
+        $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+        SecretRotation::deployed($job);
+    }
+
+    expect($first->refresh()->setting('apps'))->toBe([])
+        ->and($second->refresh()->setting('apps')[$machine->id.':shop'])->toMatchArray(['job' => $job->id, 'versions' => ['kv/shop' => 7], 'newer' => []]);
+});
+
+test('a newer deploy clears an entry an older one writes just after the newer one read the accounts', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $older = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $older->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    $newer = secretsDeploy($machine, ['APP_ENV' => 'production']);
+    $newer->forceFill(['state' => 'succeeded', 'finished_at' => now()->addSecond()])->save();
+    $entry = [$machine->id.':shop' => ['machine' => $machine->id, 'service' => 'shop', 'job' => $older->id, 'versions' => ['secret/shop' => 3], 'newer' => []]];
+
+    // The older deploy decided before the newer one finished, and its write commits right after the newer one read the accounts.
+    $committed = false;
+    Integration::retrieved(function (Integration $loaded) use ($account, $entry, &$committed) {
+        if (! $committed && $loaded->id === $account->id) {
+            $committed = true;
+            DB::table('integrations')->where('id', $account->id)->update(['settings' => json_encode(['apps' => $entry])]);
+        }
+    });
+    SecretRotation::deployed($newer);
+
+    expect($committed)->toBeTrue()
+        ->and($account->refresh()->setting('apps'))->toBe([]);
+});
+
+test('an older deploy that reports after a newer one, even while that one is deciding, never changes what the newer one kept', function (array $env, ?array $kept) {
+    $bao = secretsBao();
+    $bao->secrets['secret/data/web'] = ['DB_PASSWORD' => 'fake-web-password'];
+    $bao->versions = ['secret/metadata/shop' => 3, 'secret/metadata/web' => 5];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $older = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $older->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    $newer = secretsDeploy($machine, $env);
+    $newer->forceFill(['state' => 'succeeded', 'finished_at' => now()->addSecond()])->save();
+
+    // The older deploy's report lands right after the newer one read the accounts, and again once it's done.
+    $pending = $older;
+    Integration::retrieved(function () use (&$pending) {
+        if ($pending !== null) {
+            $job = $pending;
+            $pending = null;
+            SecretRotation::deployed($job);
+        }
+    });
+    SecretRotation::deployed($newer);
+    Integration::flushEventListeners();
+    SecretRotation::deployed($older);
+
+    expect($account->refresh()->setting('apps')[$machine->id.':shop']['versions'] ?? null)->toBe($kept);
+})->with([
+    'a newer deploy without secrets' => [['DB_PASSWORD' => 'a-plain-value'], null],
+    'a newer deploy with another secret' => [['DB_PASSWORD' => 'bao://secret/web#DB_PASSWORD'], ['secret/web' => 5]],
+]);
+
+test('the same deploy reported twice keeps what was noted since the first time', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+    $noted = [...$account->refresh()->setting('apps'), $machine->id.':shop' => [...$account->setting('apps')[$machine->id.':shop'], 'newer' => ['secret/shop' => 4]]];
+    $account->forceFill(['settings' => [...$account->settings, 'apps' => $noted]])->save();
+
+    SecretRotation::deployed($job);
+
+    expect($account->refresh()->setting('apps'))->toBe($noted);
+});
+
 test('a deploy that is refused leaves no read in the activity log', function () {
     secretsBao();
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
@@ -385,7 +694,11 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
         ->and(secretsSent())->toBe([]);
 })->with([
     'a daemon that can’t fetch secrets yet' => [
-        fn (Workspace $w) => tap(secretsMachine($w, deploySecrets: false), fn () => secretsAccount($w)),
+        fn (Workspace $w) => tap(secretsMachine($w, deploySecrets: false), function () use ($w) {
+            // No first release named, so the refusal can’t tell the daemon from the gateway.
+            config()->set('daemon.deploy_secrets_since', null);
+            secretsAccount($w);
+        }),
         ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
         'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.',
     ],
@@ -424,6 +737,11 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
         ['DB_PASSWORD' => 'bao://secret/shop#'.str_repeat('k', 129)],
         'DB_PASSWORD isn’t a secret reference ServerOS can read. Write it like bao://secret/shop#DB_PASSWORD: the mount, the secret, then the key.',
     ],
+    'a path longer than machines take' => [
+        fn (Workspace $w) => secretsAccount($w),
+        ['DB_PASSWORD' => 'bao://secret/'.str_repeat('p', 501).'#DB_PASSWORD'],
+        'DB_PASSWORD points at a secret path longer than 507 characters, which machines can’t take. Use a shorter path.',
+    ],
     'a reference only the build would get' => [
         fn (Workspace $w) => secretsAccount($w),
         ['APP_ENV' => 'production'],
@@ -433,6 +751,30 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
         fn (Workspace $w) => secretsAccount($w),
         ['API_KEY' => 'bao://secret/missing#key'],
         'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). It has no secret at secret/data/missing, which API_KEY points at.',
+    ],
+    'a newest version that was deleted' => [
+        function (Workspace $w, FakeOpenBao $bao) {
+            secretsAccount($w);
+            [$bao->versions, $bao->deleted] = [['secret/metadata/shop' => 3], ['secret/metadata/shop' => '2026-12-01T10:00:00Z']];
+        },
+        ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
+        'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). The newest version of secret/data/shop (version 3) was deleted or destroyed, so DB_PASSWORD can’t be read. Undelete it or write a new version, then deploy again.',
+    ],
+    'a newest version with a deletion time that isn’t one' => [
+        function (Workspace $w, FakeOpenBao $bao) {
+            secretsAccount($w);
+            [$bao->versions, $bao->deleted] = [['secret/metadata/shop' => 3], ['secret/metadata/shop' => 'not a time']];
+        },
+        ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
+        'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). The newest version of secret/data/shop (version 3) was deleted or destroyed, so DB_PASSWORD can’t be read. Undelete it or write a new version, then deploy again.',
+    ],
+    'a newest version that was destroyed' => [
+        function (Workspace $w, FakeOpenBao $bao) {
+            secretsAccount($w);
+            [$bao->versions, $bao->destroyed] = [['secret/metadata/shop' => 3], ['secret/metadata/shop']];
+        },
+        ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
+        'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). The newest version of secret/data/shop (version 3) was deleted or destroyed, so DB_PASSWORD can’t be read. Undelete it or write a new version, then deploy again.',
     ],
     'a secret the sign-in can’t read' => [
         function (Workspace $w, FakeOpenBao $bao) {
@@ -485,6 +827,7 @@ test('each token says when it runs out, from OpenBao’s creation time and ttl, 
 ]);
 
 test('a daemon says in its hello whether deploys can carry secrets, and one that leaves it out is never sent them', function () {
+    config()->set('daemon.deploy_secrets_since', null);
     secretsBao();
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     secretsAccount($workspace);
@@ -508,6 +851,45 @@ test('a daemon says in its hello whether deploys can carry secrets, and one that
         ->and(secretsSent())->toHaveCount(1);
 });
 
+test('a daemon that says in its hello it checks where a token was made is sent each token’s path, and one that leaves it out isn’t', function () {
+    $bao = secretsBao();
+    $bao->secrets['secret/data/apps/web'] = ['KEY' => 'the-web-key'];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $machine->forceFill(['certificate_serial' => 'abc123'])->save();
+    $hello = fn (array $extra) => $this->postJson('/api/gateway/hello', [
+        'serial' => 'abc123',
+        'hello' => ['machine_id' => $machine->uid, 'daemon_version' => '0.2.0', 'supported_majors' => [1], 'facts' => ['hostname' => 'web-1'], 'deploy_secrets' => true, ...$extra],
+    ], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+    $env = ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD', 'WEB_KEY' => 'bao://secret/apps/web#KEY'];
+
+    // A daemon from before the check: no path, as before.
+    $hello([]);
+    expect($machine->refresh()->deploy_secrets_path)->toBeFalse();
+    secretsDeploy($machine, $env);
+    expect(array_map(fn (array $wrap) => array_key_exists('path', $wrap), secretsSent()[0]['secrets']['wraps']))->toBe([false, false]);
+
+    // One that checks it: each token with the API path it was made by reading, the same as OpenBao's creation_path.
+    $hello(['deploy_secrets_path' => true]);
+    expect($machine->refresh()->deploy_secrets_path)->toBeTrue();
+    secretsDeploy($machine, $env);
+    expect(array_column(secretsSent()[1]['secrets']['wraps'], 'path'))->toBe(['secret/data/shop', 'secret/data/apps/web'])
+        ->and(array_column(secretsSent()[1]['secrets']['wraps'], 'env'))->toBe([['DB_PASSWORD' => 'DB_PASSWORD'], ['WEB_KEY' => 'KEY']]);
+
+    // The longest path a reference can have fits what the daemon takes, data/ and all.
+    $longest = str_repeat('p', SecretReferences::MAX_PATH - strlen('secret/'));
+    $bao->secrets['secret/data/'.$longest] = ['KEY' => 'the-long-key'];
+    secretsDeploy($machine, ['LONG_KEY' => 'bao://secret/'.$longest.'#KEY']);
+    expect(strlen(secretsSent()[2]['secrets']['wraps'][0]['path']))->toBe(512);
+
+    // The same machine on an older daemon again, whose hello leaves it out, stops getting it.
+    $hello([]);
+    expect($machine->refresh()->deploy_secrets_path)->toBeFalse();
+    secretsDeploy($machine, $env);
+    expect(array_map(fn (array $wrap) => array_key_exists('path', $wrap), secretsSent()[3]['secrets']['wraps']))->toBe([false, false]);
+});
+
 test('a machine that isn’t sent secrets is told which side to update, once the first daemon release that says so is known', function (?string $since, string $version, string $message) {
     secretsBao();
     config()->set('daemon.deploy_secrets_since', $since);
@@ -524,7 +906,22 @@ test('a machine that isn’t sent secrets is told which side to update, once the
     'a daemon that says it, through a gateway that drops it' => ['0.1.1-pre.60', '0.1.1-pre.61', 'This machine’s daemon can fetch secrets from OpenBao, but the gateway between it and ServerOS is older and leaves that out. Update the gateway, then deploy again.'],
     'a daemon older than that' => ['0.1.1-pre.60', '0.1.1-pre.59', 'This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.'],
     'a daemon version the panel can’t read' => ['0.1.1-pre.60', 'nightly', 'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.'],
+    // Built from source, it may be from before the capability or after it: only a release number says.
+    'a build made on the machine' => ['0.1.1-pre.60', '0.1.1-pre.61-local', 'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.'],
     'no release known to say it yet' => [null, '0.1.1-pre.61', 'This machine’s daemon, or the gateway between it and ServerOS, is too old to fetch secrets from OpenBao. Update whichever is older, then deploy again.'],
+]);
+
+test('unless told otherwise, the panel takes v0.1.1-pre.59 as the first daemon release that says deploy_secrets', function (string $version, string $message) {
+    secretsBao();
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace, deploySecrets: false);
+    $machine->forceFill(['daemon_version' => $version])->save();
+
+    expect(fn () => secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']))->toThrow(RuntimeException::class, $message);
+})->with([
+    'the release before' => ['v0.1.1-pre.58', 'This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.'],
+    'that release' => ['v0.1.1-pre.59', 'This machine’s daemon can fetch secrets from OpenBao, but the gateway between it and ServerOS is older and leaves that out. Update the gateway, then deploy again.'],
 ]);
 
 test('a token something else unwrapped first is in the activity log by app, machine and setting, and other events are left alone', function () {
@@ -549,7 +946,7 @@ test('a token something else unwrapped first is in the activity log by app, mach
         ]);
 });
 
-test('a machine can’t fill the activity log by changing the app it names: names the panel never deployed there share one limit', function () {
+test('a machine can’t fill the activity log by changing the app it names: only a few names the panel never deployed there get an entry', function () {
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     $machine = secretsMachine($workspace);
     $other = secretsMachine($workspace);
@@ -558,24 +955,36 @@ test('a machine can’t fill the activity log by changing the app it names: name
     }
     $used = fn (Machine $on, string $service) => SecretReferences::tokenUsed($on, ['kind' => 'secret_token_used', 'service' => $service, 'data' => ['host' => 'bao.example.com:8200', 'settings' => 'DB_PASSWORD']]);
 
-    // Twenty names it was never sent a deploy for, one of them deployed on another machine: one entry.
-    foreach (range(0, 19) as $i) {
+    // Twenty names it was never sent a deploy for, one of them deployed on another machine: the first few get an entry, each once.
+    foreach ([...range(0, 19), 0, 1] as $i) {
         $used($machine, "made-up-{$i}");
     }
-    expect(Activity::query()->pluck('subject')->all())->toBe(['made-up-0']);
+    expect(Activity::query()->pluck('subject')->all())->toBe(['made-up-0', 'made-up-1', 'made-up-2', 'made-up-3', 'made-up-4'])
+        ->and(SecretReferences::TOKEN_USED_UNNAMED)->toBe(5);
 
     // Each app it was sent a deploy for gets its own entry, once.
     $used($machine, 'shop');
     $used($machine, 'shop');
     $used($machine, 'blog');
-    expect(Activity::query()->orderBy('id')->pluck('subject')->all())->toBe(['made-up-0', 'shop', 'blog']);
+    expect(Activity::query()->orderBy('id')->pluck('subject')->all())->toBe(['made-up-0', 'made-up-1', 'made-up-2', 'made-up-3', 'made-up-4', 'shop', 'blog']);
 
-    // An app's deploy from long ago doesn't count.
+    // An app's deploy from long ago doesn't count, and a new window starts after 5 minutes.
     DaemonJob::query()->where('service', 'blog')->update(['updated_at' => now()->subDays(2)]);
     $this->travel(10)->minutes();
     $used($machine, 'blog');
     $used($machine, 'made-up-5');
-    expect(Activity::query()->orderBy('id')->pluck('subject')->all())->toBe(['made-up-0', 'shop', 'blog', 'blog']);
+    expect(Activity::query()->orderBy('id')->pluck('subject')->all())->toBe(['made-up-0', 'made-up-1', 'made-up-2', 'made-up-3', 'made-up-4', 'shop', 'blog', 'blog', 'made-up-5']);
+});
+
+test('two apps the panel can’t name each get an entry from the same machine within 5 minutes', function () {
+    $machine = secretsMachine(Workspace::factory()->onPlan(Plan::Pro)->create());
+    $used = fn (string $service) => SecretReferences::tokenUsed($machine, ['kind' => 'secret_token_used', 'service' => $service, 'data' => ['host' => 'bao.example.com:8200', 'settings' => 'DB_PASSWORD']]);
+
+    $used('shop');
+    $used('blog');
+    $used('shop');
+
+    expect(Activity::query()->orderBy('id')->pluck('subject')->all())->toBe(['shop', 'blog']);
 });
 
 test('an app’s database is never found from a setting that points at a secret', function () {
@@ -772,15 +1181,15 @@ test('a deploy reading many secrets inside the 20 seconds is sent, and an AppRol
         $bao->secrets["secret/data/app{$n}"] = ['KEY' => 'value-the-panel-never-sees'];
         $env["SETTING_{$n}"] = "bao://secret/app{$n}#KEY";
     }
-    $bao->takes = 2;
+    $bao->takes = 1;
     $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
     secretsAccount($workspace, ['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID, 'auth_mount' => 'approle']);
     $this->freezeTime();
 
     secretsDeploy(secretsMachine($workspace), $env);
 
-    // The sign-in, six reads and the revoke: 16 seconds.
-    expect($bao->called())->toHaveCount(8)
+    // The sign-in, each secret's version and wrapped read, and the revoke: 14 seconds.
+    expect($bao->called())->toHaveCount(14)
         ->and(end($bao->calls)['path'])->toBe('auth/token/revoke-self')
         ->and(secretsSent()[0]['secrets']['wraps'])->toHaveCount(6);
 });
@@ -846,8 +1255,8 @@ test('a deploy looks OpenBao’s host up once, however many calls it makes', fun
 
     secretsDeploy(secretsMachine($workspace), ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD', 'WEB' => 'bao://secret/web#KEY', 'API' => 'bao://secret/api#KEY']);
 
-    // The sign-in, three wrapped reads and the revoke, all pinned to one lookup.
-    expect($bao->called())->toHaveCount(5)
+    // The sign-in, each secret's version and wrapped read, and the revoke, all pinned to one lookup.
+    expect($bao->called())->toHaveCount(8)
         ->and($resolver->lookups)->toBe(1)
         ->and(secretsSent())->toHaveCount(1);
 });

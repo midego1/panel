@@ -36,6 +36,8 @@ final class OpenBaoClient extends ProviderClient
         private readonly ?ArrayObject $pinned = null,
     ) {}
 
+    public const string HTTPS_ONLY = 'ServerOS connects to OpenBao only over https, and this address uses http. Use the https:// address OpenBao answers at, like https://bao.example.com:8200.';
+
     /** How long a deploy waits for OpenBao, in seconds, once, before it's refused: see quick(). */
     public const int QUICK_TIMEOUT = 5;
 
@@ -189,13 +191,14 @@ final class OpenBaoClient extends ProviderClient
      * plus its ttl), or null when OpenBao didn't say.
      *
      * @param  string  $path  the API path, like secret/data/shop
+     * @param  array<string, int>  $query  like ['version' => 3]: it isn't part of wrap_info's creation_path
      * @return array{token: string, expires_at: int|null}
      *
      * @throws IntegrationFailed
      */
-    public function wrapped(string $path, int $ttl): array
+    public function wrapped(string $path, int $ttl, array $query = []): array
     {
-        $answer = (new self($this->address, $this->token, $this->namespace, max(1, $ttl), $this->quick, $this->deadline, $this->pinned))->get($path);
+        $answer = (new self($this->address, $this->token, $this->namespace, max(1, $ttl), $this->quick, $this->deadline, $this->pinned))->get($path, $query);
         $info = $answer['wrap_info'] ?? null;
         $token = is_array($info) ? ($info['token'] ?? null) : null;
         // A proxy that drops X-Vault-Wrap-TTL gets the plain secret here instead: it's refused, never kept, logged or put in the message.
@@ -215,6 +218,56 @@ final class OpenBaoClient extends ProviderClient
         }
 
         return ['token' => $token, 'expires_at' => $expires];
+    }
+
+    /**
+     * A secret's metadata on a version 2 mount, which holds no values: its
+     * newest version, when the secret was made (created_time, new when it's
+     * deleted and made again, though its versions start at 1 again), and
+     * whether that version can be read (not deleted or destroyed). Version
+     * 0 when there is no such secret. Null when the sign-in can't read the
+     * metadata, so none of it is known.
+     *
+     * @param  string  $path  the metadata's API path, like secret/metadata/shop
+     * @return array{version: int, created: string|null, readable: bool}|null
+     *
+     * @throws IntegrationFailed when OpenBao can't be asked at all
+     */
+    public function metadata(string $path): ?array
+    {
+        try {
+            $data = $this->get($path)['data'] ?? null;
+        } catch (IntegrationFailed $e) {
+            if (in_array($e->status, [403, 404], true) && $e->field === null) {
+                return $e->status === 404 ? ['version' => 0, 'created' => null, 'readable' => false] : null;
+            }
+            throw $e;
+        }
+        $version = is_array($data) ? ($data['current_version'] ?? null) : null;
+        if (! is_int($version)) {
+            return null;
+        }
+        $created = is_string($data['created_time'] ?? null) && $data['created_time'] !== '' ? $data['created_time'] : null;
+        // Metadata with no version written yet: there's nothing to read.
+        if ($version < 1) {
+            return ['version' => 0, 'created' => $created, 'readable' => false];
+        }
+        $newest = is_array($data['versions'][(string) $version] ?? null) ? $data['versions'][(string) $version] : [];
+        $deleted = false;
+        if (is_string($newest['deletion_time'] ?? null) && $newest['deletion_time'] !== '') {
+            try {
+                $deleted = CarbonImmutable::parse($newest['deletion_time'])->isPast();
+            } catch (Throwable) {
+                // A deletion time that isn't one: taken as deleted, so the deploy is refused before anything is sent.
+                $deleted = true;
+            }
+        }
+
+        return [
+            'version' => $version,
+            'created' => $created,
+            'readable' => ! $deleted && ($newest['destroyed'] ?? false) !== true,
+        ];
     }
 
     protected function baseUrl(): string
@@ -335,8 +388,12 @@ final class OpenBaoClient extends ProviderClient
         return parent::retryable($e, $method);
     }
 
+    /** Https only, before anything is sent, even self-hosted and on loopback: most calls carry a token or secret ID, and machines fetch over https too. */
     protected function send(string $method, string $path, array $options): array
     {
+        if (strtolower((string) parse_url($this->address, PHP_URL_SCHEME)) !== 'https') {
+            throw new IntegrationFailed($this->t(self::HTTPS_ONLY), IntegrationFailed::INSECURE, null, 'url');
+        }
         try {
             return parent::send($method, $path, $options);
         } catch (IntegrationFailed $e) {

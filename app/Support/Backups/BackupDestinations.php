@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Models\Workspace;
 use App\Support\DaemonJobQueue;
 use App\Support\Integrations\Storage\BackupStorage;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
@@ -17,6 +18,9 @@ use Illuminate\Validation\ValidationException;
  */
 class BackupDestinations
 {
+    /** Adds, edits and checks one person can make in a minute, all together. */
+    public const PER_MINUTE = 20;
+
     public function __construct(
         private readonly S3Probe $probe,
         private readonly BackupReceivers $receivers,
@@ -51,6 +55,8 @@ class BackupDestinations
         if (! preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?$/', $endpoint)) {
             throw ValidationException::withMessages(['endpoint' => 'Use the storage endpoint\'s host, like s3.eu-west-2.amazonaws.com.']);
         }
+        // The Host header never carries the default port, so the signature mustn't either.
+        $endpoint = (string) preg_replace('/:443$/', '', $endpoint);
 
         $settings = [
             'endpoint' => $endpoint,
@@ -106,14 +112,15 @@ class BackupDestinations
     /**
      * Why backups can't go there right now, or null when they can. A bucket
      * gets a test upload; a machine is checked for being set up and online.
+     * A bucket's endpoint is never named.
      */
     public function check(BackupDestination $destination): ?string
     {
         if ($destination->type === 's3') {
             $s = $destination->settings ?? [];
-
-            return $this->probe->check([
-                'endpoint' => (string) ($s['endpoint'] ?? ''),
+            $endpoint = (string) ($s['endpoint'] ?? '');
+            $problem = $this->probe->check([
+                'endpoint' => $endpoint,
                 'region' => (string) ($s['region'] ?? ''),
                 'bucket' => (string) ($s['bucket'] ?? ''),
                 'access_key' => (string) ($s['access_key'] ?? ''),
@@ -121,6 +128,9 @@ class BackupDestinations
                 'path_style' => (bool) ($s['path_style'] ?? false),
                 'prefix' => (string) ($s['prefix'] ?? ''),
             ]);
+
+            // The answer never shows the endpoint, as destination lists don't.
+            return $problem === null || $endpoint === '' ? $problem : str_ireplace($endpoint, 'the storage endpoint', $problem);
         }
 
         $machine = $destination->machine;
@@ -147,6 +157,20 @@ class BackupDestinations
         if ($receiver !== null) {
             $this->receivers->sync($receiver, $by);
         }
+    }
+
+    /**
+     * Counts one add, edit or check by this person in this workspace, from the
+     * Backups page, the API and MCP alike, since each can mean a test upload.
+     * Returns the seconds to wait once they've had 20 in a minute, or null.
+     * The count goes up before it's compared, so requests sent at the same
+     * moment can't all get in under the limit.
+     */
+    public static function throttle(Workspace $workspace, User $user): ?int
+    {
+        $key = "backup-destinations:{$workspace->id}:{$user->id}";
+
+        return RateLimiter::hit($key, 60) > self::PER_MINUTE ? max(1, RateLimiter::availableIn($key)) : null;
     }
 
     /** Shows the end of an access key so people can tell keys apart, never the whole of it. */

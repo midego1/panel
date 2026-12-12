@@ -4,16 +4,23 @@ use App\Models\Activity;
 use App\Models\Integration;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\Activity\ActivityLine;
+use App\Support\Integrations\IntegrationFailed;
 use App\Support\Integrations\OpenBao\OpenBaoProvider;
+use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Monitors\HostResolver;
+use Illuminate\Http\Client\Events\ResponseReceived;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
 use Illuminate\Testing\TestResponse;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\Support\FakeOpenBao;
+
+const OPENBAO_HTTPS_ONLY = 'ServerOS connects to OpenBao only over https, and this address uses http. Use the https:// address OpenBao answers at, like https://bao.example.com:8200.';
 
 beforeEach(function () {
     Sleep::fake();
@@ -38,6 +45,19 @@ function openBaoConnect(Workspace $workspace, array $credentials = [], ?User $as
             'secret' => FakeOpenBao::TOKEN,
             ...$credentials,
         ]]);
+}
+
+/** An account saved at http://10.0.0.7:8200 before OpenBao was https only, with an allowed path. */
+function openBaoHttpAccount(Workspace $workspace, array $credentials = [], array $meta = []): Integration
+{
+    $credentials = ['url' => 'http://10.0.0.7:8200', 'secret' => FakeOpenBao::TOKEN, 'mount' => 'secret', 'namespace' => '', 'auth_mount' => 'approle', ...$credentials];
+
+    return Integration::query()->create([
+        'workspace_id' => $workspace->id, 'provider' => 'openbao', 'label' => '10.0.0.7',
+        'fingerprint' => Integration::fingerprintOf('openbao', $credentials), 'credentials' => $credentials,
+        'meta' => ['address' => 'http://10.0.0.7:8200', 'mount' => 'secret', 'kv' => 2, 'namespace' => null, ...$meta],
+        'settings' => ['paths' => ['secret/apps'], 'apps' => ['7|shop' => ['deploy' => 1, 'versions' => ['secret/shop' => 3]]]], 'status' => Integration::CONNECTED,
+    ]);
 }
 
 function openBaoMember(Workspace $workspace, string $role): User
@@ -74,6 +94,7 @@ test('connecting OpenBao with a token checks the mount, keeps the token encrypte
     $page = $this->actingAs($workspace->owner)->get($workspace->url('/integrations/'.$integration->id))->assertOk();
     $page->assertInertia(fn (Assert $p) => $p
         ->where('integration.summary', 'secret on bao.example.com')
+        ->where('integration.attention', false)
         ->where('provider.capabilities.0.key', 'secrets_mount'));
     expect(json_encode($page->viewData('page')['props']))->not->toContain(FakeOpenBao::TOKEN);
 });
@@ -170,10 +191,166 @@ test('a self-hosted panel can reach its own OpenBao on a private address when it
     $bao = FakeOpenBao::install();
     $workspace = Workspace::factory()->create();
 
-    openBaoConnect($workspace, ['url' => 'http://10.0.0.7:8200'])->assertSessionHasNoErrors();
+    openBaoConnect($workspace, ['url' => 'https://10.0.0.7:8200'])->assertSessionHasNoErrors();
 
-    expect(Integration::query()->sole()->credential('url'))->toBe('http://10.0.0.7:8200')
+    expect(Integration::query()->sole()->credential('url'))->toBe('https://10.0.0.7:8200')
         ->and($bao->calls[0]['host'])->toBe('10.0.0.7');
+});
+
+test('a self-hosted panel refuses an OpenBao address that isn’t https, before the token or secret ID is sent', function (string $url, array $credentials) {
+    config()->set('serveros.edition', 'self-hosted');
+    config()->set('monitors.allow_private', true);
+    FakeOpenBao::install();
+    $workspace = Workspace::factory()->create();
+
+    openBaoConnect($workspace, ['url' => $url, ...$credentials])->assertSessionHasErrors(['credentials.url' => OPENBAO_HTTPS_ONLY]);
+
+    expect(Integration::query()->count())->toBe(0);
+    Http::assertNothingSent();
+})->with([
+    'a public name' => ['http://bao.example.com:8200'],
+    'a private address' => ['http://10.0.0.7:8200'],
+    'loopback' => ['http://127.0.0.1:8200'],
+])->with([
+    'a token' => [[]],
+    'an AppRole' => [['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID]],
+]);
+
+test('an account saved with an http address fails Check again as an http address, not a refused sign-in, and nothing sends its token or secret ID', function (array $credentials) {
+    config()->set('serveros.edition', 'self-hosted');
+    config()->set('monitors.allow_private', true);
+    FakeOpenBao::install();
+    $workspace = Workspace::factory()->create();
+    $integration = openBaoHttpAccount($workspace, $credentials);
+
+    $this->actingAs($workspace->owner)->post($workspace->url('/integrations/'.$integration->id.'/check'))->assertRedirect()
+        ->assertInertiaFlash('toast.message', OPENBAO_HTTPS_ONLY);
+    // Not failing: that says OpenBao stopped taking the token, and OpenBao was never asked.
+    expect($integration->refresh()->status)->toBe(Integration::CONNECTED)
+        ->and($integration->last_error)->toBe(OPENBAO_HTTPS_ONLY)
+        ->and(fn () => SecretReferences::signIn($integration)[0]->mount('secret'))->toThrow(IntegrationFailed::class, OPENBAO_HTTPS_ONLY);
+    Http::assertNothingSent();
+
+    $this->actingAs($workspace->owner)->get($workspace->url('/integrations/'.$integration->id))->assertOk()
+        ->assertInertia(fn (Assert $p) => $p->where('integration.status', Integration::CONNECTED)->where('integration.attention', true));
+})->with([
+    'a token' => [[]],
+    'an AppRole' => [['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID]],
+]);
+
+test('the integrations list shows an http account as needing an https address, even one marked failing before', function (string $status) {
+    config()->set('serveros.edition', 'self-hosted');
+    $workspace = Workspace::factory()->create();
+    openBaoHttpAccount($workspace)->forceFill(['status' => $status])->save();
+
+    $this->actingAs($workspace->owner)->get($workspace->url('/integrations'))->assertOk()
+        ->assertInertia(fn (Assert $p) => $p
+            ->where('connections.0.detail', 'Needs an https address')
+            ->where('connections.0.failing', true)
+            ->where('integrations', fn ($all) => collect($all)->firstWhere('key', 'openbao')['attention'] === true));
+})->with([Integration::CONNECTED, Integration::FAILING]);
+
+test('an http account moves to an https address in place, keeping its allowed paths, with the secret typed again', function (array $credentials, string $secret, array $calls) {
+    config()->set('serveros.edition', 'self-hosted');
+    config()->set('monitors.allow_private', true);
+    $bao = FakeOpenBao::install();
+    $workspace = Workspace::factory()->create();
+    $integration = openBaoHttpAccount($workspace, $credentials);
+    $url = $workspace->url('/integrations/'.$integration->id.'/openbao-address');
+
+    // The saved secret is never reused for a new address: it has to be typed.
+    $this->actingAs($workspace->owner)->put($url, ['url' => 'https://bao.example.com:8200'])->assertSessionHasErrors('secret');
+    $this->actingAs($workspace->owner)->put($url, ['url' => 'http://bao.example.com:8200', 'secret' => $secret])->assertSessionHasErrors(['url' => OPENBAO_HTTPS_ONLY]);
+    // Machines fetch at the address itself, so one with a path would fail every deploy.
+    $this->actingAs($workspace->owner)->put($url, ['url' => 'https://bao.example.com:8200/bao', 'secret' => $secret])->assertSessionHasErrors(['url' => 'Use OpenBao’s own https address, with no path after the host, like https://bao.example.com:8200.']);
+    Http::assertNothingSent();
+
+    $this->actingAs($workspace->owner)->put($url, ['url' => 'https://bao.example.com:8200/v1', 'secret' => $secret])->assertSessionHasNoErrors();
+
+    $integration->refresh();
+    expect(Integration::query()->count())->toBe(1)
+        ->and($integration->credential('url'))->toBe('https://bao.example.com:8200')
+        ->and($integration->label)->toBe('bao.example.com')
+        ->and($integration->credential('role_id'))->toBe($credentials['role_id'] ?? '')
+        ->and($integration->meta['address'])->toBe('https://bao.example.com:8200')
+        ->and($integration->settings)->toBe(['paths' => ['secret/apps']])
+        ->and($integration->status)->toBe(Integration::CONNECTED)
+        ->and($integration->last_error)->toBeNull()
+        ->and($integration->fingerprint)->toBe(Integration::fingerprintOf('openbao', $integration->credentials))
+        ->and($bao->called())->toBe($calls)
+        ->and(collect($bao->calls)->pluck('host')->unique()->all())->toBe(['bao.example.com']);
+    Http::assertSent(fn (HttpRequest $r) => str_starts_with($r->url(), 'https://bao.example.com:8200/v1/'));
+    Http::assertNotSent(fn (HttpRequest $r) => str_starts_with($r->url(), 'http://'));
+    expect(ActivityLine::describe(Activity::query()->where('action', 'integration.openbao_address')->sole(), false))
+        ->toMatchArray(['verb' => 'changed the address of', 'after' => 'from http://10.0.0.7:8200 to https://bao.example.com:8200']);
+
+    $this->actingAs($workspace->owner)->get($workspace->url('/integrations/'.$integration->id))->assertOk()
+        ->assertInertia(fn (Assert $p) => $p->where('integration.attention', false)->where('openBaoPaths.paths', ['secret/apps']));
+    $this->actingAs($workspace->owner)->put($url, ['url' => 'https://bao.example.com:8200', 'secret' => $secret])->assertNotFound();
+})->with([
+    'a token' => [[], FakeOpenBao::TOKEN, ['GET sys/health', 'GET auth/token/lookup-self', 'GET sys/internal/ui/mounts/secret']],
+    'an AppRole' => [['role_id' => FakeOpenBao::ROLE_ID, 'secret' => 'old-secret-id-never-sent'], FakeOpenBao::SECRET_ID, ['GET sys/health', 'POST auth/approle/login', 'GET sys/internal/ui/mounts/secret', 'POST auth/token/revoke-self']],
+]);
+
+test('a move OpenBao turns down, or someone without settings access tries, leaves the http account as it was, and no typed secret stays in the session', function () {
+    config()->set('serveros.edition', 'self-hosted');
+    $bao = FakeOpenBao::install();
+    $workspace = Workspace::factory()->create();
+    $integration = openBaoHttpAccount($workspace);
+    // Only people who manage settings move it, and nothing is sent for anyone else.
+    $this->actingAs(openBaoMember($workspace, 'member'))->put($workspace->url('/integrations/'.$integration->id.'/openbao-address'), ['url' => 'https://bao.example.com:8200', 'secret' => FakeOpenBao::TOKEN])->assertForbidden();
+    Http::assertNothingSent();
+
+    // A typed secret never stays in the session, as old input or in an error OpenBao echoed it in.
+    $kept = fn (string $secret) => expect(json_encode([session()->all(), session('errors')?->getBag('default')->all()]))->not->toContain($secret);
+    $this->actingAs($workspace->owner)->put($workspace->url('/integrations/'.$integration->id.'/openbao-address'), ['url' => 'https://bao.example.com:8200', 'secret' => 's.not-the-right-token'])
+        ->assertSessionHasErrors(['secret' => 'OpenBao at that address didn’t take this secret ID or token for the account. Check it’s copied in full, hasn’t expired and isn’t a root token.']);
+    $kept('s.not-the-right-token');
+    $bao->loginRefused = 'secret_id s.echoed-secret-id-0000 is bound to another CIDR';
+    $integration->forceFill(['credentials' => [...$integration->credentials, 'role_id' => FakeOpenBao::ROLE_ID]])->save();
+    $this->actingAs($workspace->owner)->put($workspace->url('/integrations/'.$integration->id.'/openbao-address'), ['url' => 'https://bao.example.com:8200', 'secret' => 's.echoed-secret-id-0000'])->assertSessionHasErrors('secret');
+    $kept('s.echoed-secret-id-0000');
+    $this->actingAs($workspace->owner)->put($workspace->url('/integrations/'.$integration->id.'/openbao-address'), ['url' => '', 'secret' => 's.typed-with-no-address'])->assertSessionHasErrors('url');
+    $kept('s.typed-with-no-address');
+    openBaoConnect($workspace, ['secret' => 's.typed-into-connect'])->assertSessionHasErrors();
+    $kept('s.typed-into-connect');
+
+    expect($integration->refresh()->credential('url'))->toBe('http://10.0.0.7:8200')
+        ->and($integration->credential('secret'))->toBe(FakeOpenBao::TOKEN);
+});
+
+test('a move drops the versions apps ran with even when the cluster name matches, and one that changes the mount’s version is refused', function () {
+    config()->set('serveros.edition', 'self-hosted');
+    $bao = FakeOpenBao::install();
+    $workspace = Workspace::factory()->create();
+    $integration = openBaoHttpAccount($workspace, meta: ['cluster' => 'bao-prod']);
+    $url = $workspace->url('/integrations/'.$integration->id.'/openbao-address');
+
+    $bao->mounts = ['secret' => ['type' => 'kv', 'options' => null]];
+    $this->actingAs($workspace->owner)->put($url, ['url' => 'https://bao.example.com:8200', 'secret' => FakeOpenBao::TOKEN])
+        ->assertSessionHasErrors(['url' => 'secret there is key-value version 1, and this account’s settings are written for the other version. Connect it as a new account instead.']);
+    expect($integration->refresh()->credential('url'))->toBe('http://10.0.0.7:8200');
+
+    $bao->mounts = ['secret' => ['type' => 'kv', 'options' => ['version' => '2']]];
+    $this->actingAs($workspace->owner)->put($url, ['url' => 'https://bao.example.com:8200', 'secret' => FakeOpenBao::TOKEN])->assertSessionHasNoErrors();
+    // A cluster name can be set to anything, so it proves no history: the next deploy records the versions again.
+    expect($integration->refresh()->settings)->toBe(['paths' => ['secret/apps']]);
+});
+
+test('a move that another one beat to the account is refused, and leaves what that one saved', function () {
+    config()->set('serveros.edition', 'self-hosted');
+    FakeOpenBao::install();
+    $workspace = Workspace::factory()->create();
+    $integration = openBaoHttpAccount($workspace);
+    // The other move saves while this one is still asking OpenBao.
+    Event::listen(ResponseReceived::class, fn () => Integration::query()->whereKey($integration->id)->update(['meta' => json_encode(['address' => 'https://other.example.com', 'mount' => 'secret', 'kv' => 2])]));
+
+    $this->actingAs($workspace->owner)->put($workspace->url('/integrations/'.$integration->id.'/openbao-address'), ['url' => 'https://bao.example.com:8200', 'secret' => FakeOpenBao::TOKEN])
+        ->assertSessionHasErrors(['url' => 'That isn’t there any more. Reload the page and try again.']);
+
+    expect($integration->refresh()->meta['address'])->toBe('https://other.example.com')
+        ->and($integration->credential('url'))->toBe('http://10.0.0.7:8200')
+        ->and(Activity::query()->where('action', 'integration.openbao_address')->exists())->toBeFalse();
 });
 
 test('only people who manage settings connect OpenBao, and Check again marks an account that lost its mount as failing', function () {

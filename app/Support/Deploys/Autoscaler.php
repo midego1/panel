@@ -2,13 +2,17 @@
 
 namespace App\Support\Deploys;
 
+use App\Models\AppLoadBalancer;
 use App\Models\AppRemote;
 use App\Models\AppScalingEvent;
 use App\Models\DaemonJob;
 use App\Models\Machine;
 use App\Models\ServiceSample;
+use App\Models\TrafficRollup;
 use App\Models\User;
 use App\Support\DaemonJobQueue;
+use App\Support\Deploys\LoadBalancing\AppLoadBalancing;
+use App\Support\Deploys\LoadBalancing\LoadBalancerProviders;
 use Carbon\CarbonImmutable;
 use RuntimeException;
 use Throwable;
@@ -164,6 +168,168 @@ final class Autoscaler
     }
 
     /**
+     * Each copy's memory usage as a percentage of its memory limit (or the
+     * machine's total memory when no per-copy limit is set), averaged across
+     * copies in each bucket.
+     *
+     * @param  list<array{0: Machine, 1: list<string>}>  $groups
+     * @return array<int, float>
+     */
+    private static function memorySeries(Machine $entry, string $app, array $groups, int $since, bool $perMinute): array
+    {
+        $limitMb = AppLimits::setting($entry, $app)['memoryMb'] ?? null;
+        /** @var array<string, array<int, list<float>>> $byCopy */
+        $byCopy = [];
+        $times = [];
+        foreach ($groups as [$machine, $keys]) {
+            if ($keys === []) {
+                continue;
+            }
+            $machineMb = max(1, intdiv((int) ($machine->facts['memory_bytes'] ?? 0), 1048576));
+            $allowedMb = $limitMb !== null && $limitMb > 0 ? min($limitMb, $machineMb) : $machineMb;
+            $rows = ServiceSample::query()
+                ->where('machine_id', $machine->id)
+                ->whereIn('service', $keys)
+                ->where('ts', '>=', $since)
+                ->whereNotNull('mem_used')
+                ->get(['service', 'ts', 'mem_used']);
+            foreach ($rows as $row) {
+                $at = $perMinute ? intdiv($row->ts, 60) * 60 : intdiv($row->ts, ServiceSample::EVERY_SECONDS) * ServiceSample::EVERY_SECONDS;
+                $usedMb = ((float) $row->mem_used) / 1048576;
+                $byCopy[$machine->id.'|'.$row->service][$at][] = $usedMb / $allowedMb * 100;
+                $times[$at] = true;
+            }
+        }
+        if ($byCopy === []) {
+            return [];
+        }
+        $times = array_keys($times);
+        sort($times);
+
+        $sums = array_fill_keys($times, 0.0);
+        foreach ($byCopy as $buckets) {
+            ksort($buckets);
+            $means = array_map(fn (array $v) => array_sum($v) / count($v), $buckets);
+            $last = reset($means);
+            foreach ($times as $at) {
+                $last = $means[$at] ?? $last;
+                $sums[$at] += $last;
+            }
+        }
+
+        return array_map(fn (float $sum) => $sum / count($byCopy), $sums);
+    }
+
+    /**
+     * Average memory % a copy used since `$since`. Null without memory samples.
+     *
+     * @param  list<array{0: Machine, 1: list<string>}>  $groups
+     */
+    public static function memoryUtilization(Machine $entry, string $app, array $groups, int $since): ?float
+    {
+        $series = self::memorySeries($entry, $app, $groups, $since, false);
+
+        return $series === [] ? null : round(array_sum($series) / count($series), 1);
+    }
+
+    /**
+     * Peak per-minute memory % a copy used since `$since`.
+     *
+     * @param  list<array{0: Machine, 1: list<string>}>  $groups
+     */
+    public static function memoryPeak(Machine $entry, string $app, array $groups, int $since): ?float
+    {
+        $series = self::memorySeries($entry, $app, $groups, $since, true);
+
+        return $series === [] ? null : round(max($series), 1);
+    }
+
+    /**
+     * Traffic metrics for an app across its entry machine and any synced edge
+     * proxies, from per-minute TrafficRollup buckets: requests/sec per copy
+     * and request-weighted p95 latency (ms) over the up and down windows.
+     *
+     * @return array{rps: float|null, rpsPeak: float|null, p95: float|null, p95Peak: float|null, minutes: int}
+     */
+    public static function traffic(Machine $entry, string $app, int $copies, int $now, int $downWindow = self::DOWN_WINDOW, ?int $changedAt = null): array
+    {
+        $copies = max(1, $copies);
+        // Every proxy the app's requests come in through: its own machine's,
+        // edge proxies', and, when a load balancer sends to each machine with
+        // copies (Cloudflare, cloud provider, external), those machines'.
+        // Each request passes one of them only, so none counts twice.
+        $machineIds = [$entry->id];
+        $lb = AppLoadBalancer::query()->where('machine_id', $entry->id)->where('service', $app)->first();
+        foreach ((array) ($lb?->config['synced_edge_nodes'] ?? []) as $edgeId) {
+            if (is_int($edgeId)) {
+                $machineIds[] = $edgeId;
+            }
+        }
+        $driver = app(LoadBalancerProviders::class)->get(AppLoadBalancing::setting($entry, $app)['driver']);
+        if ($driver?->needsMultiEntry() ?? false) {
+            foreach (AppNodes::rows($entry, $app) as $row) {
+                $machineIds[] = (int) $row->node_machine_id;
+            }
+        }
+        $machineIds = array_values(array_unique($machineIds));
+        $downSince = max($now - $downWindow, $changedAt ?? 0);
+        $upSince = max($now - self::UP_WINDOW, $changedAt ?? 0);
+
+        $rows = TrafficRollup::query()
+            ->whereIn('machine_id', $machineIds)
+            ->where('site', TrafficRollup::siteOf($app))
+            ->where('seconds', TrafficRollup::MINUTE)
+            ->where('bucket', '>=', intdiv($downSince, 60) * 60)
+            ->get(['bucket', 'requests', 'p95_ms']);
+
+        if ($rows->isEmpty()) {
+            return ['rps' => null, 'rpsPeak' => null, 'p95' => null, 'p95Peak' => null, 'minutes' => 0];
+        }
+
+        /** @var array<int, array{requests: int, p95Sum: float, p95Weight: int}> $byMinute */
+        $byMinute = [];
+        foreach ($rows as $row) {
+            $bucket = (int) $row->bucket;
+            $byMinute[$bucket] ??= ['requests' => 0, 'p95Sum' => 0.0, 'p95Weight' => 0];
+            $byMinute[$bucket]['requests'] += (int) $row->requests;
+            if ($row->p95_ms !== null) {
+                $w = max(1, (int) $row->requests);
+                $byMinute[$bucket]['p95Sum'] += (float) $row->p95_ms * $w;
+                $byMinute[$bucket]['p95Weight'] += $w;
+            }
+        }
+
+        $upCutoff = intdiv($upSince, 60) * 60;
+        $upRps = [];
+        $upP95Sum = 0.0;
+        $upP95Weight = 0;
+        $allRps = [];
+        $allP95 = [];
+
+        foreach ($byMinute as $bucket => $m) {
+            $rps = $m['requests'] / 60 / $copies;
+            $allRps[] = $rps;
+            $p95 = $m['p95Weight'] > 0 ? $m['p95Sum'] / $m['p95Weight'] : null;
+            if ($p95 !== null) {
+                $allP95[] = $p95;
+            }
+            if ($bucket >= $upCutoff) {
+                $upRps[] = $rps;
+                $upP95Sum += $m['p95Sum'];
+                $upP95Weight += $m['p95Weight'];
+            }
+        }
+
+        return [
+            'rps' => $upRps === [] ? null : round(array_sum($upRps) / count($upRps), 1),
+            'rpsPeak' => $allRps === [] ? null : round(max($allRps), 1),
+            'p95' => $upP95Weight > 0 ? round($upP95Sum / $upP95Weight, 1) : null,
+            'p95Peak' => $allP95 === [] ? null : round(max($allP95), 1),
+            'minutes' => count($byMinute),
+        ];
+    }
+
+    /**
      * What to do with one app now.
      *
      * @return array{action: string, from: int, to: int, reason: ScalingReason, metrics: array<string, mixed>|null}|null null when auto-scaling is off
@@ -253,45 +419,126 @@ final class Autoscaler
         }
 
         $target = $setting['cpuTarget'];
+        $upCooldown = $setting['upCooldownSecs'];
+        $downWindow = $setting['downCooldownSecs'];
+        $maxStep = $setting['maxStep'];
+
         $cpu = self::utilization($machine, $app, $groups, max($now - self::UP_WINDOW, $changedAt ?? 0));
-        $peak = self::peak($machine, $app, $groups, max($now - self::DOWN_WINDOW, $changedAt ?? 0));
+        $peak = self::peak($machine, $app, $groups, max($now - $downWindow, $changedAt ?? 0));
         if ($cpu === null || $peak === null) {
             return $hold(ScalingReason::of('Holding steady: no usage reported yet.'));
         }
-        $metrics = ['cpu' => $cpu, 'peak' => $peak, 'target' => $target, 'copies' => $from];
 
-        if ($cpu > $target * (1 + self::TOLERANCE) && $from < $setting['max']) {
-            if ($since < self::UP_COOLDOWN) {
-                return $hold(ScalingReason::of('CPU is :cpu% a copy, over the :target% target, but the last change was under a minute ago.', ['cpu' => $cpu, 'target' => $target]), $metrics);
+        $memTarget = $setting['memoryTarget'];
+        $mem = $memTarget !== null ? self::memoryUtilization($machine, $app, $groups, max($now - self::UP_WINDOW, $changedAt ?? 0)) : null;
+        $memPeak = $memTarget !== null ? self::memoryPeak($machine, $app, $groups, max($now - $downWindow, $changedAt ?? 0)) : null;
+
+        $rpsTarget = $setting['rpsTarget'];
+        $p95Target = $setting['p95TargetMs'];
+        $traffic = ($rpsTarget !== null || $p95Target !== null)
+            ? self::traffic($machine, $app, $from, $now, $downWindow, $changedAt)
+            : ['rps' => null, 'rpsPeak' => null, 'p95' => null, 'p95Peak' => null, 'minutes' => 0];
+
+        $metrics = array_filter([
+            'cpu' => $cpu,
+            'peak' => $peak,
+            'target' => $target,
+            'copies' => $from,
+            'memory' => $mem,
+            'memoryPeak' => $memPeak,
+            'memoryTarget' => $memTarget,
+            'rps' => $traffic['rps'],
+            'rpsPeak' => $traffic['rpsPeak'],
+            'rpsTarget' => $rpsTarget,
+            'p95' => $traffic['p95'],
+            'p95Peak' => $traffic['p95Peak'],
+            'p95Target' => $p95Target,
+        ], fn ($v) => $v !== null);
+
+        // Evaluate all enabled scale-up triggers (OR: scale up on whichever is hottest).
+        $hotWanted = null;
+        $hotReason = null;
+        $hotCooldownReason = null;
+        $hotMaxReason = null;
+
+        if ($cpu > $target * (1 + self::TOLERANCE)) {
+            $hotWanted = (int) ceil($from * $cpu / $target);
+            $hotReason = ScalingReason::of('CPU averaged :cpu% a copy over 2 minutes, over the :target% target.', ['cpu' => $cpu, 'target' => $target]);
+            $hotCooldownReason = ScalingReason::of('CPU is :cpu% a copy, over the :target% target, but the last change was under :secs seconds ago.', ['cpu' => $cpu, 'target' => $target, 'secs' => $upCooldown]);
+            if ($upCooldown === self::UP_COOLDOWN) {
+                $hotCooldownReason = ScalingReason::of('CPU is :cpu% a copy, over the :target% target, but the last change was under a minute ago.', ['cpu' => $cpu, 'target' => $target]);
             }
-            $wanted = (int) ceil($from * $cpu / $target);
-            $to = min($setting['max'], max($from + 1, min($wanted, $from * 2, $from + 4)));
-
-            return $this->up($machine, $app, $from, $to, $keys, ScalingReason::of('CPU averaged :cpu% a copy over 2 minutes, over the :target% target.', ['cpu' => $cpu, 'target' => $target]), $metrics);
+            $hotMaxReason = ScalingReason::of('CPU is :cpu% a copy, over the :target% target, but it’s at its maximum of :max.', ['cpu' => $cpu, 'target' => $target, 'max' => $setting['max']]);
+        }
+        if ($memTarget !== null && $mem !== null && $mem > $memTarget * (1 + self::TOLERANCE)) {
+            // Memory per copy is largely baseline, so step up by one copy rather than ratcheting proportionally.
+            $memWanted = $from + 1;
+            if ($hotWanted === null || $memWanted > $hotWanted) {
+                $hotWanted = $memWanted;
+                $hotReason = ScalingReason::of('Memory averaged :mem% a copy over 2 minutes, over the :target% target.', ['mem' => $mem, 'target' => $memTarget]);
+                $hotCooldownReason = ScalingReason::of('Memory is :mem% a copy, over the :target% target, but the last change was too recent.', ['mem' => $mem, 'target' => $memTarget]);
+                $hotMaxReason = ScalingReason::of('Memory is :mem% a copy, over the :target% target, but it’s at its maximum of :max.', ['mem' => $mem, 'target' => $memTarget, 'max' => $setting['max']]);
+            }
+        }
+        if ($rpsTarget !== null && $traffic['rps'] !== null && $traffic['rps'] > $rpsTarget * (1 + self::TOLERANCE)) {
+            $rpsWanted = (int) ceil($from * $traffic['rps'] / $rpsTarget);
+            if ($hotWanted === null || $rpsWanted > $hotWanted) {
+                $hotWanted = $rpsWanted;
+                $hotReason = ScalingReason::of('Traffic averaged :rps req/s a copy over 2 minutes, over the :target req/s target.', ['rps' => $traffic['rps'], 'target' => $rpsTarget]);
+                $hotCooldownReason = ScalingReason::of('Traffic is :rps req/s a copy, over the :target req/s target, but the last change was too recent.', ['rps' => $traffic['rps'], 'target' => $rpsTarget]);
+                $hotMaxReason = ScalingReason::of('Traffic is :rps req/s a copy, over the :target req/s target, but it’s at its maximum of :max.', ['rps' => $traffic['rps'], 'target' => $rpsTarget, 'max' => $setting['max']]);
+            }
+        }
+        if ($p95Target !== null && $traffic['p95'] !== null && $traffic['p95'] > $p95Target * (1 + self::TOLERANCE)) {
+            $p95Wanted = (int) ceil($from * $traffic['p95'] / $p95Target);
+            if ($hotWanted === null || $p95Wanted > $hotWanted) {
+                $hotWanted = $p95Wanted;
+                $hotReason = ScalingReason::of('p95 response time averaged :p95 ms over 2 minutes, over the :target ms target.', ['p95' => $traffic['p95'], 'target' => $p95Target]);
+                $hotCooldownReason = ScalingReason::of('p95 response time is :p95 ms, over the :target ms target, but the last change was too recent.', ['p95' => $traffic['p95'], 'target' => $p95Target]);
+                $hotMaxReason = ScalingReason::of('p95 response time is :p95 ms, over the :target ms target, but it’s at its maximum of :max.', ['p95' => $traffic['p95'], 'target' => $p95Target, 'max' => $setting['max']]);
+            }
         }
 
-        if ($from > $setting['min'] && $peak * $from / ($from - 1) < $target * (1 - self::TOLERANCE)) {
-            if ($since < self::DOWN_COOLDOWN) {
-                return $hold(ScalingReason::of('CPU peaked at :peak% a copy, so one fewer would do, but the last change was under :minutes minutes ago.', ['peak' => $peak, 'minutes' => intdiv(self::DOWN_COOLDOWN, 60)]), $metrics);
+        if ($hotWanted !== null && $hotReason !== null && $from < $setting['max']) {
+            if ($since < $upCooldown) {
+                return $hold($hotCooldownReason ?? $hotReason, $metrics);
             }
-            // Every copy has to have reported in nearly every one of the ten
+            $to = min($setting['max'], max($from + 1, min($hotWanted, $from * 2, $from + $maxStep)));
+
+            return $this->up($machine, $app, $from, $to, $keys, $hotReason, $metrics);
+        }
+
+        // Scale down by one only when above the floor and EVERY enabled trigger stays safely below target
+        // with one fewer copy across the entire down window.
+        $canScaleDown = $from > $setting['min'] && $from > 1;
+        $cpuCool = $canScaleDown && $peak * $from / ($from - 1) < $target * (1 - self::TOLERANCE);
+        // Memory per copy is baseline-dominated, so compare peak directly to target without multiplying by from/(from-1).
+        $memCool = $canScaleDown && ($memTarget === null || ($memPeak !== null && $memPeak < $memTarget * (1 - self::TOLERANCE)));
+        $rpsCool = $canScaleDown && ($rpsTarget === null || ($traffic['rpsPeak'] !== null && $rpsTarget * (1 - self::TOLERANCE) > $traffic['rpsPeak'] * $from / ($from - 1)));
+        $p95Cool = $canScaleDown && ($p95Target === null || ($traffic['p95Peak'] !== null && $traffic['p95Peak'] < $p95Target * (1 - self::TOLERANCE)));
+
+        if ($cpuCool && $memCool && $rpsCool && $p95Cool) {
+            if ($since < $downWindow) {
+                return $hold(ScalingReason::of('CPU peaked at :peak% a copy, so one fewer would do, but the last change was under :minutes minutes ago.', ['peak' => $peak, 'minutes' => intdiv($downWindow, 60)]), $metrics);
+            }
+            // Every copy has to have reported in nearly every one of the down-window
             // minutes: a gap would hide a busy minute.
             $minutes = collect();
             foreach ($groups as [$host, $hostKeys]) {
                 $minutes = $minutes->concat($hostKeys === [] ? [] : ServiceSample::query()->where('machine_id', $host->id)->whereIn('service', $hostKeys)
-                    ->where('ts', '>', $now - self::DOWN_WINDOW)->whereNotNull('cpu')->get(['service', 'ts'])
+                    ->where('ts', '>', $now - $downWindow)->whereNotNull('cpu')->get(['service', 'ts'])
                     ->groupBy('service')->map(fn ($rows) => $rows->map(fn (ServiceSample $s) => intdiv($now - $s->ts, 60))->unique()->count())->values());
             }
-            $wanted = intdiv(self::DOWN_WINDOW, 60) - 1;
+            $wanted = max(1, intdiv($downWindow, 60) - 1);
             if ($minutes->count() < $seen || $minutes->min() < $wanted) {
-                return $hold(ScalingReason::of('Holding steady: usage doesn’t cover the last 10 minutes yet, so it can’t tell one fewer copy would do.'), $metrics);
+                return $hold(ScalingReason::of('Holding steady: usage doesn’t cover the last :minutes minutes yet, so it can’t tell one fewer copy would do.', ['minutes' => intdiv($downWindow, 60)]), $metrics);
             }
 
-            return ['action' => 'down', 'from' => $from, 'to' => $from - 1, 'reason' => ScalingReason::of('CPU peaked at :peak% a copy over 10 minutes: one fewer stays under the :target% target.', ['peak' => $peak, 'target' => $target]), 'metrics' => $metrics];
+            return ['action' => 'down', 'from' => $from, 'to' => $from - 1, 'reason' => ScalingReason::of('CPU peaked at :peak% a copy over :minutes minutes: one fewer stays under the :target% target.', ['peak' => $peak, 'minutes' => intdiv($downWindow, 60), 'target' => $target]), 'metrics' => $metrics];
         }
 
         return $hold(match (true) {
-            $cpu > $target * (1 + self::TOLERANCE) => ScalingReason::of('CPU is :cpu% a copy, over the :target% target, but it’s at its maximum of :max.', ['cpu' => $cpu, 'target' => $target, 'max' => $setting['max']]),
+            $hotMaxReason !== null => $hotMaxReason,
             $from <= $setting['min'] && $peak < $target => ScalingReason::of('CPU is :cpu% a copy, and it’s at its minimum of :min.', ['cpu' => $cpu, 'min' => $setting['min']]),
             default => ScalingReason::of('CPU is :cpu% a copy, near the :target% target.', ['cpu' => $cpu, 'target' => $target]),
         }, $metrics);
@@ -421,7 +668,7 @@ final class Autoscaler
      * How many copies the app's CPU over the last two minutes asks for,
      * within its minimum and maximum: as many as run when there's no usage.
      *
-     * @param  array{mode: string, replicas: int, min: int, max: int, cpuTarget: int, userId: int|null, nodes: list<int>}  $setting
+     * @param  array<string, mixed>  $setting
      * @param  list<array{0: Machine, 1: list<string>}>  $groups
      */
     private static function cpuWanted(Machine $machine, string $app, array $setting, array $groups, int $from, int $now, ?int $changedAt): int
@@ -447,7 +694,7 @@ final class Autoscaler
      *
      * Each machine RESTARTS times in half an hour at most, then it holds.
      *
-     * @param  array{mode: string, replicas: int, min: int, max: int, cpuTarget: int, userId: int|null, nodes: list<int>}  $setting
+     * @param  array<string, mixed>  $setting
      * @return array{action: string, from: int, to: int, reason: ScalingReason, metrics: array<string, mixed>|null}|null
      */
     private function nodeRepair(Machine $entry, string $app, array $setting, int $wanted): ?array
@@ -614,15 +861,30 @@ final class Autoscaler
         if ($plan !== null && $fits === 0 && $plan['waiting'] !== []) {
             return ['action' => 'hold', 'from' => $from, 'to' => $from, 'reason' => $reason->then('Holding steady: copies on :machine failed, so it waits before starting more there.', ['machine' => $plan['waiting'][0]]), 'metrics' => $metrics];
         }
-        if ($spread && $fits === 0) {
-            return ['action' => 'hold', 'from' => $from, 'to' => $from, 'reason' => $reason->then('Holding steady: none of its machines has the memory for another copy.'), 'metrics' => $metrics];
+        $needsCloudCapacity = (($spread && $fits === 0) || ($fits !== null && $to - $from > $fits))
+            && ElasticNodes::enabled($machine, $app);
+        if ($fits === 0) {
+            if ($needsCloudCapacity) {
+                return [
+                    'action' => 'hold',
+                    'from' => $from,
+                    'to' => $from,
+                    'reason' => $reason,
+                    'metrics' => [...($metrics ?? []), 'needs_cloud_capacity' => true, 'out_of_memory' => true],
+                ];
+            }
+            if ($spread) {
+                return ['action' => 'hold', 'from' => $from, 'to' => $from, 'reason' => $reason->then('Holding steady: none of its machines has the memory for another copy.'), 'metrics' => $metrics];
+            }
+
+            return ['action' => 'hold', 'from' => $from, 'to' => $from, 'reason' => $reason->then('Holding steady: :machine hasn’t the memory for another copy (about :mb MB).', ['machine' => $machine->name, 'mb' => (int) AppScaling::perCopyMb($machine, $app, $keys)]), 'metrics' => $metrics];
         }
         if ($fits !== null && $to - $from > $fits) {
-            if ($fits === 0) {
-                return ['action' => 'hold', 'from' => $from, 'to' => $from, 'reason' => $reason->then('Holding steady: :machine hasn’t the memory for another copy (about :mb MB).', ['machine' => $machine->name, 'mb' => (int) AppScaling::perCopyMb($machine, $app, $keys)]), 'metrics' => $metrics];
-            }
             $reason = $reason->then('Only :count more fit in :machine’s memory.', ['count' => $fits, 'machine' => $machine->name]);
             $to = $from + $fits;
+            if ($needsCloudCapacity) {
+                $metrics = [...($metrics ?? []), 'needs_cloud_capacity' => true];
+            }
         }
 
         return ['action' => 'up', 'from' => $from, 'to' => $to, 'reason' => $reason, 'metrics' => $metrics];
@@ -646,6 +908,8 @@ final class Autoscaler
         } catch (Throwable $e) {
             report($e);
         }
+        // Load balancers whose removal failed and cloud workers are looked
+        // after by apps:cloud-cleanup, which doesn't wait for scaling_since.
         // Only the app settings of every machine, to find the few with a
         // scaled app; only those are loaded whole.
         $auto = [];
@@ -705,8 +969,17 @@ final class Autoscaler
             || $scanned->lt(now()->subMinutes(10)) || AppDeploys::busy($machine, $app) !== null) {
             return false;
         }
+        $composeService = AppScaling::setting($machine, $app)['composeService'];
+        $composePrefix = 'serveros-'.preg_replace('/[^a-z0-9_-]+/i', '-', $app).'-';
         foreach ((array) ($machine->inventory['services'] ?? []) as $service) {
-            if (is_array($service) && (AppReleases::parse(is_string($service['name'] ?? null) ? $service['name'] : null)['app'] ?? null) === $app) {
+            if (! is_array($service)) {
+                continue;
+            }
+            $name = is_string($service['name'] ?? null) ? $service['name'] : '';
+            if ((AppReleases::parse($name)['app'] ?? null) === $app) {
+                return false;
+            }
+            if ($composeService !== null && $name !== '' && (str_starts_with($name, $composePrefix) || ($service['compose_project'] ?? null) === "serveros-{$app}")) {
                 return false;
             }
         }
@@ -728,7 +1001,8 @@ final class Autoscaler
         if ($decision === null) {
             return;
         }
-        if (! in_array($decision['action'], ['up', 'down'], true)) {
+        $needsCloud = ($decision['metrics']['needs_cloud_capacity'] ?? false) === true;
+        if (! in_array($decision['action'], ['up', 'down'], true) && ! $needsCloud) {
             AppScaling::record($machine, $app, $decision['action'], $decision['from'], $decision['to'], $decision['reason'], $decision['metrics']);
             $counts['held']++;
 
@@ -746,6 +1020,41 @@ final class Autoscaler
 
             return;
         }
+        if ($needsCloud) {
+            $metrics = $decision['metrics'] ?? [];
+            $outOfMemory = ($metrics['out_of_memory'] ?? false) === true;
+            unset($metrics['needs_cloud_capacity'], $metrics['out_of_memory']);
+            $elasticOutcome = app(ElasticNodes::class)->ensureCapacity($machine, $app, $user, $decision['reason']->translated());
+            if ($outOfMemory) {
+                $reason = $decision['reason'];
+                if ($elasticOutcome['node'] !== null) {
+                    $msg = $elasticOutcome['created']
+                        ? 'Started a new cloud worker (:name) for more copies.'
+                        : 'Waiting for cloud worker :name to finish joining for more copies.';
+                    $reason = $reason->then($msg, ['name' => $elasticOutcome['node']->name]);
+                    $metrics['elastic_node'] = $elasticOutcome['node']->name;
+                } elseif ($elasticOutcome['reason'] !== null) {
+                    $reason = $reason->then($elasticOutcome['reason']);
+                } else {
+                    $reason = $reason->then('Holding steady: none of its machines has the memory for another copy.');
+                }
+                AppScaling::record($machine, $app, 'hold', $decision['from'], $decision['from'], $reason, $metrics);
+                $counts['held']++;
+
+                return;
+            }
+            if ($elasticOutcome['node'] !== null && $elasticOutcome['created']) {
+                $decision['reason'] = $decision['reason']->then('Started cloud worker :name for the rest.', ['name' => $elasticOutcome['node']->name]);
+                $metrics['elastic_node'] = $elasticOutcome['node']->name;
+            }
+            $decision['metrics'] = $metrics;
+        }
+        $action = $decision['action'];
+        if ($action !== 'up' && $action !== 'down') {
+            $counts['held']++;
+
+            return;
+        }
         try {
             if (($decision['metrics']['retire'] ?? false) === true && is_int($decision['metrics']['node'] ?? null)) {
                 app(AppNodes::class)->retireLost($machine, $app, Machine::query()->findOrFail($decision['metrics']['node']), $user);
@@ -757,9 +1066,9 @@ final class Autoscaler
             } elseif (($decision['metrics']['restart'] ?? false) === true) {
                 $this->scaling->restartHere($machine, $app, $decision['from'], $decision['to'], $user, $decision['reason'], $decision['metrics']);
             } else {
-                $this->scaling->scale($machine, $app, $decision['from'], $decision['to'], $user, $decision['action'], $decision['reason'], $decision['metrics'], auto: true);
+                $this->scaling->scale($machine, $app, $decision['from'], $decision['to'], $user, $action, $decision['reason'], $decision['metrics'], auto: true);
             }
-            $counts[$decision['action']]++;
+            $counts[$action]++;
         } catch (RuntimeException $e) {
             AppScaling::record($machine, $app, 'refused', $decision['from'], $decision['from'], $e->getMessage(), $decision['metrics']);
             $counts['held']++;

@@ -24,6 +24,7 @@ use Illuminate\Support\Arr;
  * @property array<string, mixed>|null $result
  * @property array<string, mixed>|null $error
  * @property CarbonImmutable|null $finished_at
+ * @property CarbonImmutable|null $acknowledged_at when the machine first reported on it, even only that it was accepted
  * @property int|null $workflow_run_id
  * @property string|null $mcp_call_id
  * @property array{kind: string, job: array<string, mixed>, service: string|null}|null $then
@@ -57,6 +58,9 @@ class DaemonJob extends Model
     // there, so they're only stale once their own time is up.
     public const array LONG_KINDS = ['deploy', 'rollback'];
 
+    /** Jobs whose output is a console's: shown only to people who see the console. */
+    public const array CONSOLE_KINDS = ['service_exec', 'agent_run'];
+
     public const string STOPPED_WAITING = 'Stopped waiting: the daemon never reported back on this job.';
 
     public const string STOPPED = 'Stopped: ServerOS asked the machine to cancel it.';
@@ -70,6 +74,7 @@ class DaemonJob extends Model
             'error' => 'array',
             'then' => 'array',
             'finished_at' => 'datetime',
+            'acknowledged_at' => 'datetime',
             'held' => 'boolean',
         ];
     }
@@ -139,7 +144,7 @@ class DaemonJob extends Model
      */
     public function toPageProps(bool $seesConsole, bool $withLog): array
     {
-        $hidden = $this->kind === 'service_exec' && ! $seesConsole;
+        $hidden = in_array($this->kind, self::CONSOLE_KINDS, true) && ! $seesConsole;
 
         return [
             'id' => $this->id,

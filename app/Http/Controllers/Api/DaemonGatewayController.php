@@ -28,6 +28,7 @@ use App\Support\Imports\Dokploy\DokployData;
 use App\Support\Imports\Imports;
 use App\Support\Integrations\GitLab\GitLabHooks;
 use App\Support\Integrations\OpenBao\SecretReferences;
+use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Integrations\Sentry\SentryReleases;
 use App\Support\Integrations\Slack\SlackChat;
 use App\Support\Logs\LogIngest;
@@ -97,6 +98,7 @@ class DaemonGatewayController extends Controller
             'hello.pinned_version' => ['nullable', 'string', 'max:40'],
             'hello.proxy' => ['nullable', 'string', 'in:caddy,nginx,apache,traefik,none'],
             'hello.deploy_secrets' => ['nullable', 'boolean'],
+            'hello.deploy_secrets_path' => ['nullable', 'boolean'],
         ]);
         $machine = Machine::query()->where('certificate_serial', $data['serial'])->where('uid', $data['hello']['machine_id'])->first();
         if ($machine === null) {
@@ -114,6 +116,8 @@ class DaemonGatewayController extends Controller
             'daemon_version' => $data['hello']['daemon_version'],
             // Older daemons leave it out, and would deploy without the settings `secrets` fills.
             'deploy_secrets' => ($data['hello']['deploy_secrets'] ?? null) === true,
+            // Older daemons leave it out, and would unwrap without asking OpenBao where a token was made.
+            'deploy_secrets_path' => ($data['hello']['deploy_secrets_path'] ?? null) === true,
             'facts' => $data['hello']['facts'],
             'ip_address' => DaemonFacts::address($data['hello']['facts'], $machine->ip_address),
             'last_seen_at' => now(),
@@ -310,6 +314,8 @@ class DaemonGatewayController extends Controller
                         'result' => is_array($payload['result'] ?? null) ? FileJobs::seal($job, $payload['result']) : $job->result,
                         'error' => is_array($payload['error'] ?? null) ? $payload['error'] : ($late && $state === 'succeeded' ? null : $job->error),
                         'finished_at' => in_array($state, self::FINISHED_JOB_STATES, true) ? now() : null,
+                        // Any report, even only that it was accepted: the machine has the job.
+                        'acknowledged_at' => $job->acknowledged_at ?? now(),
                     ])->save();
 
                     if (in_array($state, self::FINISHED_JOB_STATES, true)) {
@@ -320,6 +326,12 @@ class DaemonGatewayController extends Controller
                         }
                         if ($job->kind === 'image_update') {
                             ImageUpdates::finished($job);
+                        }
+                        try {
+                            SecretRotation::deployed($job);
+                        } catch (Throwable $e) {
+                            // The job is already saved as finished, so a resend would be dropped: what follows still has to run.
+                            report($e);
                         }
                         if ($job->kind === SshAccess::KIND) {
                             SshAccess::finished($job);
@@ -643,6 +655,8 @@ class DaemonGatewayController extends Controller
 
     private function afterJob(DaemonJob $job): void
     {
+        // Always, not only when the whole report was taken: the job is saved already, and the machine doesn't send a report
+        // the panel turned down again, so what follows the job would never run.
         defer(function () use ($job) {
             app(DaemonJobQueue::class)->followUp($job);
             if ($job->kind === 'network') {
@@ -687,7 +701,7 @@ class DaemonGatewayController extends Controller
                     ['machine_id' => $machine->id, 'machine' => $machine->name, 'service' => $job->service, 'outcome' => $outcome, 'job_id' => $job->id]);
                 app(JobAlerts::class)->deployFinished($job);
             }
-        });
+        })->always();
     }
 
     /**

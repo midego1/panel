@@ -45,6 +45,24 @@ final class Connections
     }
 
     /**
+     * The settings that are a whole connection URL (DATABASE_URL, MONGODB_URI,
+     * REDIS_URL) of any template: the link never sets one as a reference to a
+     * secret, so one the app holds as a reference is its own.
+     *
+     * @return list<string>
+     */
+    public function urlSettings(): array
+    {
+        $names = [];
+        foreach (array_keys(self::TEMPLATES) as $template) {
+            $settings = $this->settings($template, fn (string $key, string $default = '') => $default, fn () => "\0url", '', '');
+            array_push($names, ...array_keys(array_filter($settings, fn (?string $value) => $value === "\0url")));
+        }
+
+        return array_values(array_unique($names));
+    }
+
+    /**
      * The settings an app needs to connect to it. One of its settings that
      * points at a secret in OpenBao (with $openBao, the workspace has one
      * connected) is passed on as that reference, which the app's machine
