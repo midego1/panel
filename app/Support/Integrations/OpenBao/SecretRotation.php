@@ -102,20 +102,24 @@ final class SecretRotation
             return 0;
         }
         $mount = (string) ($integration->meta['mount'] ?? '');
-        [$client, $signedIn] = SecretReferences::signIn($integration);
-        try {
-            $now = [];
-            foreach ($apps as $app) {
-                foreach (array_keys($app['versions']) as $path) {
-                    if (! array_key_exists($path, $now)) {
-                        $version = SecretReferences::metadataOf($client, $mount, $path)['version'] ?? 0;
-                        $now[$path] = $version > 0 ? $version : null;
+        $now = [];
+        // An account still saved at an http:// address can't be signed in to until it's moved to https: nothing is
+        // asked, so its secrets stay as they were instead of the check failing every time.
+        if (! OpenBaoProvider::plainHttp($integration)) {
+            [$client, $signedIn] = SecretReferences::signIn($integration);
+            try {
+                foreach ($apps as $app) {
+                    foreach (array_keys($app['versions']) as $path) {
+                        if (! array_key_exists($path, $now)) {
+                            $version = SecretReferences::metadataOf($client, $mount, $path)['version'] ?? 0;
+                            $now[$path] = $version > 0 ? $version : null;
+                        }
                     }
                 }
-            }
-        } finally {
-            if ($signedIn) {
-                $client->revokeSelf();
+            } finally {
+                if ($signedIn) {
+                    $client->revokeSelf();
+                }
             }
         }
 

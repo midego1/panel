@@ -321,6 +321,51 @@ test('a read for a copy on another machine, an import or another trigger says so
     'anything else' => ['something_new', 'after something new'],
 ]);
 
+test('an account still at an http address isn’t asked, and keeps what was seen before', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    // AppRole: its sign-in is a request, which OpenBaoClient refuses at an http address.
+    $account = secretsAccount($workspace, ['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID, 'auth_mount' => 'approle']);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+
+    // Saved at http:// before OpenBao was https only, and not moved yet: nothing can sign in to it.
+    $account->forceFill(['credentials' => [...$account->credentials, 'url' => 'http://bao.example.com:8200'], 'meta' => [...$account->meta, 'address' => 'http://bao.example.com:8200']])->save();
+    $bao->calls = [];
+    $bao->versions['secret/metadata/shop'] = 5;
+    $this->artisan('secrets:check')
+        ->expectsOutput('checked 1 OpenBao accounts, 1 apps with a newer secret')
+        ->doesntExpectOutputToContain('couldn’t check')
+        ->assertSuccessful();
+
+    expect($bao->calls)->toBe([])
+        ->and($account->refresh()->setting('apps')[$machine->id.':shop']['newer'])->toBe(['secret/shop' => 4])
+        ->and(Activity::query()->where('action', 'secret.changed')->count())->toBe(1);
+});
+
+test('a check that can’t sign in says why by its reason, never in OpenBao’s words', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace, ['role_id' => FakeOpenBao::ROLE_ID, 'secret' => FakeOpenBao::SECRET_ID, 'auth_mount' => 'approle']);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+
+    // A 400 with OpenBao's own words, which can echo back what it was sent.
+    $bao->loginRefused = 'source address not allowed for fake-secret-id-echo';
+    $this->artisan('secrets:check')
+        ->expectsOutputToContain('bao.example.com: couldn’t check its secrets (credentials)')
+        ->doesntExpectOutputToContain('fake-secret-id-echo')
+        ->assertSuccessful();
+});
+
 test('a secret that changes after a deploy is noticed once per new version, and deploying again clears it', function () {
     $bao = secretsBao();
     $bao->versions = ['secret/metadata/shop' => 3];

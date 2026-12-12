@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Integration;
+use App\Support\Integrations\IntegrationFailed;
 use App\Support\Integrations\OpenBao\SecretRotation;
 use Illuminate\Console\Command;
 use Throwable;
@@ -25,9 +26,13 @@ class CheckSecrets extends Command
         foreach ($accounts as $account) {
             try {
                 $waiting += SecretRotation::check($account);
-            } catch (Throwable $e) {
+            } catch (IntegrationFailed $e) {
+                // Only the reason: the message can quote OpenBao, and its words can echo what it was sent.
                 // The account's own check says what's wrong with it.
-                $this->warn("{$account->label}: {$e->getMessage()}");
+                $this->warn("{$account->label}: couldn’t check its secrets ({$e->reason})");
+            } catch (Throwable $e) {
+                report($e);
+                $this->warn("{$account->label}: couldn’t check its secrets");
             }
         }
         $this->line("checked {$accounts->count()} OpenBao accounts, {$waiting} apps with a newer secret");
