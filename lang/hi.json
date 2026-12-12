@@ -15,6 +15,7 @@
     "(:person’s connection)": "(:person का कनेक्शन)",
     "(:provider)": "(:provider)",
     "(:secrets). Deploy it again to pick it up.": "(:secrets)। इसे लेने के लिए ऐप फिर से डिप्लॉय करें।",
+    "(:secrets). Its address uses http, so nothing signs in to it, and a change to them isn’t noticed until it’s moved to https.": "(:secrets)। इसका पता http इस्तेमाल करता है, इसलिए इसमें कुछ भी साइन इन नहीं करता, और जब तक इसे https पर नहीं ले जाया जाता, उनमें बदलाव पता नहीं चलेगा।",
     "(:secrets). Its newest version was deleted, so deploying it again fails until there is one to read.": "(:secrets)। इसका नया वर्ज़न हटा दिया गया है, इसलिए पढ़ने लायक वर्ज़न आने तक इसे फिर से डिप्लॉय करना विफल होगा।",
     "(:secrets). Its sign-in can’t read their metadata, or OpenBao didn’t answer, so a change to them isn’t noticed until it can.": "(:secrets)। इसका साइन-इन उनका मेटाडेटा नहीं पढ़ सकता, या OpenBao ने जवाब नहीं दिया, इसलिए जब तक यह न हो सके, उनमें बदलाव पता नहीं चलेगा।",
     "(:settings from OpenBao at :host). Something else unwrapped it first, so the deploy stopped. OpenBao’s audit log shows who.": "(:host पर OpenBao से :settings)। किसी और ने इसे पहले अनरैप कर लिया, इसलिए डिप्लॉय रुक गया। OpenBao का ऑडिट लॉग बताता है किसने।",

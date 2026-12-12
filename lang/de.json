@@ -15,6 +15,7 @@
     "(:person’s connection)": "(Verbindung von :person)",
     "(:provider)": "(:provider)",
     "(:secrets). Deploy it again to pick it up.": "(:secrets). Deployen Sie sie erneut, um es zu übernehmen.",
+    "(:secrets). Its address uses http, so nothing signs in to it, and a change to them isn’t noticed until it’s moved to https.": "(:secrets). Seine Adresse nutzt http, daher meldet sich nichts dort an, und eine Änderung wird erst bemerkt, wenn es auf https umgestellt ist.",
     "(:secrets). Its newest version was deleted, so deploying it again fails until there is one to read.": "(:secrets). Die neueste Version wurde gelöscht, daher schlägt ein erneutes Deployment fehl, bis es wieder eine lesbare Version gibt.",
     "(:secrets). Its sign-in can’t read their metadata, or OpenBao didn’t answer, so a change to them isn’t noticed until it can.": "(:secrets). Die Anmeldung kann ihre Metadaten nicht lesen, oder OpenBao hat nicht geantwortet, daher wird eine Änderung erst bemerkt, wenn das wieder geht.",
     "(:settings from OpenBao at :host). Something else unwrapped it first, so the deploy stopped. OpenBao’s audit log shows who.": "(:settings aus OpenBao unter :host). Etwas anderes hat es zuerst entpackt, daher wurde das Deployment gestoppt. Das Audit-Log von OpenBao zeigt, wer.",

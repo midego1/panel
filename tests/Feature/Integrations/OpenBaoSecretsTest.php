@@ -346,6 +346,11 @@ test('an account still at an http address isn’t asked, and keeps what was seen
     expect($bao->calls)->toBe([])
         ->and($account->refresh()->setting('apps')[$machine->id.':shop']['newer'])->toBe(['secret/shop' => 4])
         ->and(Activity::query()->where('action', 'secret.changed')->count())->toBe(1);
+
+    // Its secrets are said as unchecked, saying why.
+    $said = Activity::query()->where('action', 'secret.unchecked')->sole();
+    expect($said->meta)->toMatchArray(['integration' => $account->id, 'secrets' => ['secret/shop'], 'http' => true])
+        ->and(ActivityLine::describe($said, true)['after'])->toBe('(secret/shop). Its address uses http, so nothing signs in to it, and a change to them isn’t noticed until it’s moved to https.');
 });
 
 test('a check that can’t sign in says why by its reason, never in OpenBao’s words', function () {
