@@ -275,11 +275,13 @@ test('a line names a few settings and secrets, then how many more, in the log an
     $names = array_map(fn (int $n) => "SETTING_{$n}", range(1, 12));
     $read = (new Activity)->forceFill(['action' => 'secret.read', 'subject' => 'shop', 'meta' => ['account' => 'bao.example.com', 'secrets' => ['secret/a', 'secret/b'], 'settings' => $names]]);
     $few = (new Activity)->forceFill(['action' => 'secret.read', 'subject' => 'shop', 'meta' => ['secrets' => ['secret/a'], 'settings' => array_slice($names, 0, 5)]]);
-    $used = (new Activity)->forceFill(['action' => 'secret.token_used', 'subject' => 'shop', 'meta' => ['host' => 'bao.example.com', 'settings' => $names]]);
+    $token = fn (string $action, array $meta = []) => (new Activity)->forceFill(['action' => $action, 'subject' => 'shop', 'meta' => ['host' => 'bao.example.com', 'settings' => $names, ...$meta]]);
 
     expect(ActivityLine::describe($read, true)['after'])->toBe('SETTING_1, SETTING_2, SETTING_3, SETTING_4, SETTING_5 and 7 more from secret/a, secret/b (OpenBao at bao.example.com)')
-        ->and(ActivityLine::describe($few, true)['after'])->toBe('SETTING_1, SETTING_2, SETTING_3, SETTING_4, SETTING_5 from secret/a')
-        ->and(ActivityLine::describe($used, true)['after'])->toStartWith('(SETTING_1, SETTING_2, SETTING_3, SETTING_4, SETTING_5 and 7 more from OpenBao at bao.example.com)');
+        ->and(ActivityLine::describe($few, true)['after'])->toBe('SETTING_1, SETTING_2, SETTING_3, SETTING_4, SETTING_5 from secret/a');
+    foreach ([$token('secret.token_used'), $token('secret.token_invalid'), $token('secret.token_mismatch', ['path' => 'secret/data/shop', 'reason' => 'other_path'])] as $entry) {
+        expect(ActivityLine::describe($entry, true)['after'])->toStartWith('(SETTING_1, SETTING_2, SETTING_3, SETTING_4, SETTING_5 and 7 more from OpenBao at bao.example.com): ');
+    }
 
     app()->setLocale('de');
     expect(ActivityLine::describe($read, true)['after'])->toContain('SETTING_5 und 7 weitere');
