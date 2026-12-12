@@ -85,21 +85,24 @@ return [
     // carries both: rollouts move one machine at a time.
     'coordinated_rollout_since' => env('DAEMON_COORDINATED_ROLLOUT_SINCE'),
     // Keeping a chosen number of backups of each service on the machine
-    // (the backup_to job's keep), instead of always 7. Unset until a daemon
-    // release carries it: machines keep 7 and the number can't be changed.
-    // It must name the first daemon release that has serveroshq/daemon#49
-    // (keep, and counting only backups the panel can restore), not
-    // v0.1.1-pre.55: an older daemon ignores keep without an error.
-    // Before setting it, check the release on a real machine: with keep 2,
-    // make an upload fail (a wrong bucket) after two good backups, and the
-    // machine should still have both good ones afterwards.
-    'backup_keep_since' => env('DAEMON_BACKUP_KEEP_SINCE'),
+    // (the backup_to job's keep), instead of always 7. It must name the
+    // first daemon release that has serveroshq/daemon#49 (keep, and counting
+    // only backups the panel can restore) and #59 (the number taken only
+    // once allowed), not v0.1.1-pre.55: an older daemon ignores keep without
+    // an error. That is v0.1.1-pre.59. Checked with this default on a real
+    // machine running v0.1.1-pre.60, whose daemon-backup crate is the same
+    // as pre.59's: with keep 2, two uploads that failed after two good
+    // backups left both good ones on the machine. Set empty, machines keep
+    // 7 and the number can't be changed.
+    'backup_keep_since' => env('DAEMON_BACKUP_KEEP_SINCE', '0.1.1-pre.59'),
     // The first daemon release that says deploy_secrets in its hello
-    // (serveroshq/daemon#51). Unset until one carries it. A machine at or
-    // past it whose hello still lacks deploy_secrets went through a gateway
-    // that drops it, so a bao:// deploy is refused naming the gateway, not
-    // the machine. Unset, the refusal names both.
-    'deploy_secrets_since' => env('DAEMON_DEPLOY_SECRETS_SINCE'),
+    // (serveroshq/daemon#51): v0.1.1-pre.59. A machine at or past it whose
+    // hello still lacks deploy_secrets went through a gateway that drops it,
+    // so a bao:// deploy is refused naming the gateway; an older one is told
+    // to update its daemon. It only picks those words: secrets go to any
+    // machine whose hello says deploy_secrets. Set empty, the refusal names
+    // both.
+    'deploy_secrets_since' => env('DAEMON_DEPLOY_SECRETS_SINCE', '0.1.1-pre.59'),
     'install_url' => env('DAEMON_INSTALL_URL', rtrim((string) env('APP_URL', ''), '/').'/install.sh'),
     'install_script' => null,
     'releases_url' => env('DAEMON_RELEASES_URL', 'https://releases.serveros.com'),
