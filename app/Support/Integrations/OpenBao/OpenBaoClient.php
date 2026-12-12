@@ -251,7 +251,15 @@ final class OpenBaoClient extends ProviderClient
             return ['version' => 0, 'created' => $created, 'readable' => false];
         }
         $newest = is_array($data['versions'][(string) $version] ?? null) ? $data['versions'][(string) $version] : [];
-        $deleted = is_string($newest['deletion_time'] ?? null) && $newest['deletion_time'] !== '' && CarbonImmutable::parse($newest['deletion_time'])->isPast();
+        $deleted = false;
+        if (is_string($newest['deletion_time'] ?? null) && $newest['deletion_time'] !== '') {
+            try {
+                $deleted = CarbonImmutable::parse($newest['deletion_time'])->isPast();
+            } catch (Throwable) {
+                // A deletion time that isn't one: taken as deleted, so the deploy is refused before anything is sent.
+                $deleted = true;
+            }
+        }
 
         return [
             'version' => $version,

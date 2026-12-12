@@ -702,6 +702,14 @@ test('a deploy that can’t get its secrets is refused with the reason, and noth
         ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
         'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). The newest version of secret/data/shop (version 3) was deleted or destroyed, so DB_PASSWORD can’t be read. Undelete it or write a new version, then deploy again.',
     ],
+    'a newest version with a deletion time that isn’t one' => [
+        function (Workspace $w, FakeOpenBao $bao) {
+            secretsAccount($w);
+            [$bao->versions, $bao->deleted] = [['secret/metadata/shop' => 3], ['secret/metadata/shop' => 'not a time']];
+        },
+        ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD'],
+        'The secrets for this deploy couldn’t be fetched from OpenBao (bao.example.com). The newest version of secret/data/shop (version 3) was deleted or destroyed, so DB_PASSWORD can’t be read. Undelete it or write a new version, then deploy again.',
+    ],
     'a newest version that was destroyed' => [
         function (Workspace $w, FakeOpenBao $bao) {
             secretsAccount($w);
