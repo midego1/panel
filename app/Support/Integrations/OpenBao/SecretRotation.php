@@ -135,7 +135,8 @@ final class SecretRotation
         $now = [];
         // An account still saved at an http:// address can't be signed in to until it's moved to https: nothing is
         // asked, so its secrets stay as they were and are said below as unchecked, instead of the check failing every time.
-        if (! OpenBaoProvider::plainHttp($integration)) {
+        $http = OpenBaoProvider::plainHttp($integration);
+        if (! $http) {
             [$client, $signedIn] = SecretReferences::signIn($integration);
             try {
                 foreach ($apps as $app) {
@@ -244,10 +245,10 @@ final class SecretRotation
                 report($e);
             }
         }
-        // Secrets deployed apps read that can't be checked any more (lost read on their metadata, or OpenBao
-        // didn't answer): changes to them go unnoticed, so it's said, once a day per account.
+        // Secrets deployed apps read that can't be checked any more (lost read on their metadata, OpenBao didn't
+        // answer, or an http address): changes to them go unnoticed, so it's said, once a day per account.
         if ($unknown !== [] && Cache::add('openbao:unchecked:'.$integration->id, true, now()->addDay())) {
-            Activity::system($integration->workspace_id, 'secret.unchecked', $integration->label, null, ['integration' => $integration->id, 'secrets' => array_keys($unknown)]);
+            Activity::system($integration->workspace_id, 'secret.unchecked', $integration->label, null, ['integration' => $integration->id, 'secrets' => array_keys($unknown), ...($http ? ['http' => true] : [])]);
         }
 
         return $waiting;
