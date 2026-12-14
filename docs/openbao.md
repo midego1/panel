@@ -55,11 +55,11 @@ Make sure the proxy sets that header itself and doesn't pass on one the caller m
 
 ServerOS's `secret.read` activity entry means ServerOS asked OpenBao for a one-time token and handed it to the gateway, or may have when the entry says the gateway didn't confirm it. It is a handoff. It doesn't show the machine unwrapped anything. OpenBao's audit log does. Each file line is JSON, `type` `request` or `response`, and these fields tell you what happened:
 
-| What | Where in the line |
-| --- | --- |
-| ServerOS read the secret, wrapped | a `response` for `request.path` `secret/data/shop`, with `response.wrap_info` (`creation_path`, `ttl`, and the token as an HMAC) and `request.remote_address` the panel's |
-| The machine used the token | a `request` and a `response` for `request.path` `sys/wrapping/unwrap`, no `error`, `auth.client_token` the same HMAC as `wrap_info.token` above, `request.remote_address` the machine's |
-| The machine only looked | `sys/wrapping/lookup`, which doesn't use the token up |
+| What                                   | Where in the line                                                                                                                                                                       |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ServerOS read the secret, wrapped      | a `response` for `request.path` `secret/data/shop`, with `response.wrap_info` (`creation_path`, `ttl`, and the token as an HMAC) and `request.remote_address` the panel's               |
+| The machine used the token             | a `request` and a `response` for `request.path` `sys/wrapping/unwrap`, no `error`, `auth.client_token` the same HMAC as `wrap_info.token` above, `request.remote_address` the machine's |
+| The machine only looked                | `sys/wrapping/lookup`, which doesn't use the token up                                                                                                                                   |
 | Something used it first, or it ran out | `sys/wrapping/unwrap` with `error` `wrapping token is not valid or does not exist`. A failed call carries no `auth`, so tie it to the deploy by time and `remote_address`, not by token |
 
 Tokens are HMACed with the device's own salt, so the same token gives the same value in both lines of one device's log. No unwrap line only means none was seen in the logs you have. It isn't proof the token went unused: a token can be rewrapped into a new one (`sys/wrapping/rewrap`), a device can have missed lines, and OpenBao leaves a few system paths, like health and unseal, out of the log. Taking a device out of the config disables it and throws its salt away, so you can no longer HMAC a value to match it against the old lines.
