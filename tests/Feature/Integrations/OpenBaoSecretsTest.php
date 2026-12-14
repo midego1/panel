@@ -710,6 +710,27 @@ test('a secret deployed apps read that can’t be checked any more is said once 
     'OpenBao not answering' => [fn (FakeOpenBao $bao) => $bao->hanging = ['secret/metadata/shop']],
 ]);
 
+test('a secret.unchecked that can’t be written doesn’t stop the check, and the next check says it', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+    $bao->unreadable = ['secret/metadata/shop'];
+
+    // Writing it fails, like a database that went away.
+    Activity::creating(fn (Activity $activity) => $activity->action === 'secret.unchecked' ? throw new RuntimeException('Server has gone away.') : null);
+    $this->artisan('secrets:check')->assertSuccessful();
+    Activity::flushEventListeners();
+    expect(Activity::query()->where('action', 'secret.unchecked')->exists())->toBeFalse();
+
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect(Activity::query()->where('action', 'secret.unchecked')->sole()->meta['secrets'])->toBe(['secret/shop']);
+});
+
 test('an older look at a secret applied after a newer one, by two checks at once, changes nothing', function () {
     $bao = secretsBao();
     $bao->versions = ['secret/metadata/shop' => 3];

@@ -247,8 +247,18 @@ final class SecretRotation
         }
         // Secrets deployed apps read that can't be checked any more (lost read on their metadata, OpenBao didn't
         // answer, or an http address): changes to them go unnoticed, so it's said, once a day per account.
-        if ($unknown !== [] && Cache::add('openbao:unchecked:'.$integration->id, true, now()->addDay())) {
-            Activity::system($integration->workspace_id, 'secret.unchecked', $integration->label, null, ['integration' => $integration->id, 'secrets' => array_keys($unknown), ...($http ? ['http' => true] : [])]);
+        // A write that fails gives the day's slot back, so the next check says it.
+        $slot = 'openbao:unchecked:'.$integration->id;
+        if ($unknown !== [] && Cache::add($slot, true, now()->addDay())) {
+            $said = null;
+            try {
+                $said = Activity::system($integration->workspace_id, 'secret.unchecked', $integration->label, null, ['integration' => $integration->id, 'secrets' => array_keys($unknown), ...($http ? ['http' => true] : [])]);
+            } catch (Throwable $e) {
+                report($e);
+            }
+            if ($said === null) {
+                Cache::forget($slot);
+            }
         }
 
         return $waiting;
