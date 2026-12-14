@@ -16,7 +16,7 @@ OpenBao starts sealed after every restart of the app or the machine. Unseal it a
 
 ## 2. Turn on audit
 
-OpenBao records nothing until you give it an audit device, and ServerOS has no other proof of what was read. Do this before step 3, so the first sign-in is recorded. Declare the devices in the server's config file instead of enabling them through the API: they are then there after every restart, and OpenBao has to be told to allow the API way (`unsafe_allow_api_audit_creation`) because it lets whoever can use it write files anywhere on the host. Add these to the `openbao.hcl` the catalog app uses, then restart the app and unseal it (devices are enabled on the active node at start, and on a SIGHUP):
+OpenBao records nothing until you give it an audit device, and ServerOS has no other proof of what was read. Do this before step 3, so the first sign-in is recorded. Declare the devices in the server's config file instead of enabling them through the API: they are then there after every restart (but not after the catalog replaces the file, see the first note below), and OpenBao has to be told to allow the API way (`unsafe_allow_api_audit_creation`) because it lets whoever can use it write files anywhere on the host. Add these to the `openbao.hcl` the catalog app uses, then restart the app and unseal it (devices are enabled on the active node at start, and on a SIGHUP):
 
 ```hcl
 # One device on the data volume, which survives restarts...
@@ -35,6 +35,19 @@ audit "file" "stdout" {
   }
 }
 ```
+
+- **Deploying from the catalog again removes them.** Every deploy writes the template's `openbao.hcl` over the one on the machine, and so does Redeploy on the app's page, which sends the files as they were first deployed. The audit stanzas are then gone, and OpenBao stops auditing at its next start without any error. The data volume is kept, so nothing else is lost. Two ways to keep auditing:
+    - Add the stanzas again after every deploy, then restart the app and unseal it.
+    - Or enable the devices once through the API, which OpenBao keeps in its own storage, in the data volume, so a replaced config doesn't touch them. Put `unsafe_allow_api_audit_creation = true` in `openbao.hcl`, restart and unseal, and run these with the root token (or one that can manage `sys/audit`), then take the line out again:
+
+        ```sh
+        bao audit enable -path=disk file file_path=/openbao/file/audit.log
+        bao audit enable -path=stdout file file_path=stdout
+        ```
+
+        On OpenBao 2.7.3 these devices were still listed and written to after a restart with the line removed. OpenBao's docs say to turn that option on only while you need it.
+
+    After any deploy, restart or unseal, run `bao audit list`. It should show both devices; an empty list means nothing is being recorded.
 
 - **Two devices, so a write error on one doesn't stop OpenBao.** A request succeeds when at least one device wrote it. If none can, OpenBao answers nothing. This only covers a device that fails with an error: one that hangs (a network one, say) holds every request until it recovers, however many others there are. These two aren't independent of a full or broken disk either, since Docker's default log driver keeps the container's output on the machine's disk. For production make sure the second one doesn't depend on the disk the first is on, for example with a log driver that sends straight off the machine instead of writing there first.
 - **A folder that doesn't exist yet breaks start.** OpenBao makes a missing folder for the file without the execute bit, so it can't write into it, and an audit device it can't open stops the server from initialising or unsealing. Keep the file in a folder that exists and is writable, like the volume's root above, or make the folder first.
