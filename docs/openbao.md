@@ -36,7 +36,7 @@ audit "file" "stdout" {
 }
 ```
 
-- **Deploying from the catalog again removes them.** Every deploy writes the template's `openbao.hcl` over the one on the machine, and so does Redeploy on a finished deploy, which sends that deploy's files again. The audit stanzas are then gone, and OpenBao stops auditing at its next start without any error. The data volume is kept, so nothing else is lost. Two ways to keep auditing:
+- **Deploying from the catalog again removes them, and the proxy setting below.** Every deploy writes the template's `openbao.hcl` over the one on the machine, and so does Redeploy on a finished deploy, which sends that deploy's files again. The audit stanzas are then gone, and OpenBao stops auditing at its next start without any error. The `x_forwarded_for_authorized_addrs` line in the `listener` stanza (below) goes too. The catalog app always sits behind the machine's proxy, so without that line OpenBao sees the proxy's address, not the panel's. If you bound the AppRole to the panel's address in step 3, OpenBao then turns the sign-in down: Check again fails and deploys that read a secret are refused. Put that line back after every deploy as well, whichever way you keep auditing, and restart the app and unseal it. The data volume is kept, so nothing else is lost. Two ways to keep auditing:
     - Add the stanzas again after every deploy, before OpenBao next restarts, then restart the app and unseal it. A device that has been taken out comes back with a new salt, so HMACs in the log from before can't be matched against later ones.
     - Or, instead of the stanzas, enable the devices once through the API, which OpenBao keeps in its own storage, in the data volume, so a replaced config doesn't touch them. Take the two stanzas out of `openbao.hcl` and add `unsafe_allow_api_audit_creation = true`, send OpenBao a SIGHUP (or restart and unseal), and run these with the root token (or one that can manage `sys/audit`), then take the line out again:
 
@@ -49,7 +49,7 @@ audit "file" "stdout" {
 
     Use one way, not both: with a stanza in the file for a path an API device already has, OpenBao won't unseal.
 
-    After any deploy, restart or unseal, run `bao audit list`. It should show both devices; an empty list means nothing is being recorded.
+    After any deploy, restart or unseal, run `bao audit list`. It should show both devices; an empty list means nothing is being recorded. Run Check again on the account under Integrations too: if the AppRole is bound to an address, a failure there can mean the listener line is missing.
 
 - **Two devices, so a write error on one doesn't stop OpenBao.** A request succeeds when at least one device wrote it. If none can, OpenBao answers nothing. This only covers a device that fails with an error: one that hangs (a network one, say) holds every request until it recovers, however many others there are. These two aren't independent of a full or broken disk either, since Docker's default log driver keeps the container's output on the machine's disk. For production make sure the second one doesn't depend on the disk the first is on, for example with a log driver that sends straight off the machine instead of writing there first.
 - **A folder that doesn't exist yet breaks start.** OpenBao makes a missing folder for the file without the execute bit, so it can't write into it, and an audit device it can't open stops the server from initialising or unsealing. Keep the file in a folder that exists and is writable, like the volume's root above, or make the folder first.
@@ -106,13 +106,18 @@ path "secret/metadata/apps/*" { capabilities = ["read"] }
 EOF
 
 # An AppRole with that policy. Its tokens are short-lived and can be given back.
-# The secret ID has no use limit, since every check signs in with it, but it
-# runs out after 30 days.
+# The secret ID has no use limit, since every check signs in with it, and it
+# doesn't run out (see "The secret ID" below for an option that does).
 bao auth enable approle
 bao write auth/approle/role/serveros \
     token_policies=serveros token_type=service \
     token_ttl=10m token_max_ttl=30m \
-    secret_id_num_uses=0 secret_id_ttl=720h
+    secret_id_num_uses=0
+
+# Optional: a secret ID that runs out after 30 days. Sign-ins then stop on day
+# 30 unless you replace it first, and ServerOS gives no warning before (see
+# "The secret ID" below for how to replace it).
+bao write auth/approle/role/serveros secret_id_ttl=720h
 
 # Only if the panel always calls from the same address (see below).
 bao write auth/approle/role/serveros \
@@ -140,8 +145,8 @@ What the policy says, and why:
 
 ServerOS signs in with the secret ID whenever it connects, checks again and deploys an app that reads a secret. It is the one long-lived credential, so:
 
-- **Let it expire.** `secret_id_ttl=720h` is 30 days. When it runs out, Check again says the IDs were turned down. Replace it before then, as below.
-- **Bind it to the panel's address.** With `secret_id_bound_cidrs` and `token_bound_cidrs`, a stolen secret ID or token is useless from anywhere else. They are matched against the address OpenBao sees, so behind a proxy that needs the `X-Forwarded-For` setting from step 2. Leave them out when the panel's outbound address changes.
+- **Optionally, let it expire.** Without `secret_id_ttl` it works until you destroy it. `secret_id_ttl=720h` limits a leaked one to 30 days, but on day 30 sign-ins stop: Check again says the IDs were turned down and deploys that read a secret are refused, with no warning from ServerOS first. Only set it if you will replace the secret ID before then, as below, and note the date.
+- **Bind it to the panel's address.** With `secret_id_bound_cidrs` and `token_bound_cidrs`, a stolen secret ID or token is useless from anywhere else. They are matched against the address OpenBao sees, so behind a proxy that needs the `X-Forwarded-For` setting from step 2, which a catalog deploy removes (see the first note there). Leave them out when the panel's outbound address changes.
 - **Hand it over wrapped.** `bao write -wrap-ttl=5m -f auth/approle/role/serveros/secret-id` gives a one-time token; `bao unwrap <token>` shows the secret ID once, to whoever pastes it into ServerOS.
 - **Replace it** by connecting a second account, since an account's page can't change its secret ID. The one exception is an account still at an `http://` address: moving it to HTTPS (above) takes the secret ID again and keeps its allowed paths. Otherwise, make the new secret ID first and write down the old account's allowed paths. Then, at a quiet moment: connect again with the new ID, set the same allowed paths on the new account, and disconnect the old one. While two accounts have the same mount, deploys that read a secret are refused, and the new account allows any path until you set its list. Deploy an app to check, and only then destroy the old secret ID by its accessor: `bao list auth/approle/role/serveros/secret-id` lists the accessors, `bao write auth/approle/role/serveros/secret-id-accessor/lookup secret_id_accessor=<accessor>` shows when each was made, and `bao write auth/approle/role/serveros/secret-id-accessor/destroy secret_id_accessor=<accessor>` destroys it.
 
@@ -169,7 +174,7 @@ path "*" {
 EOF
 
 bao auth enable userpass
-read -rsp 'Password for ops: ' OPS_PASSWORD; echo
+stty -echo; printf 'Password for ops: '; read -r OPS_PASSWORD; stty echo; echo
 printf %s "$OPS_PASSWORD" | bao write auth/userpass/users/ops token_policies=admin token_ttl=1h password=-
 unset OPS_PASSWORD
 ```
