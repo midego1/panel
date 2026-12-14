@@ -4,6 +4,8 @@ namespace App\Actions\Machines;
 
 use App\Models\Activity;
 use App\Models\AgentFix;
+use App\Models\AppElasticNode;
+use App\Models\AppLoadBalancer;
 use App\Models\BackupDestination;
 use App\Models\Machine;
 use App\Models\MaintenanceWindow;
@@ -128,6 +130,32 @@ class MoveMachines
             ->update(['state' => 'skipped', 'outcome' => $moved, 'finished_at' => now()]);
         MaintenanceWindow::query()->where('machine_id', $machine->id)->whereIn('state', ['scheduled', 'active'])
             ->update(['state' => 'cancelled', 'phase' => null, 'outcome' => $moved, 'finished_at' => now()]);
+
+        // What its apps pay for at cloud providers was made with the accounts
+        // of the workspace it leaves, and is taken down from there, never
+        // forgotten: load balancers are marked for removal and its apps'
+        // cloud workers for deletion, both kept without the machine (as
+        // when it's deleted) for apps:cloud-cleanup to finish.
+        AppLoadBalancer::query()->where('machine_id', $machine->id)->get()
+            ->each(fn (AppLoadBalancer $row) => $row->forceFill([
+                'machine_id' => null,
+                'workspace_id' => $row->workspace_id ?? $machine->workspace_id,
+                'state' => AppLoadBalancer::REMOVING,
+                'error' => $moved,
+            ])->save());
+        AppElasticNode::query()->where('machine_id', $machine->id)
+            ->whereIn('state', AppElasticNode::ACTIVE)
+            ->update(['machine_id' => null, 'state' => AppElasticNode::CLEANUP_PENDING, 'error' => $moved]);
+        AppElasticNode::query()->where('machine_id', $machine->id)->update(['machine_id' => null]);
+        // A worker that moves is someone else's server now: it's only let go.
+        AppElasticNode::query()->where('node_machine_id', $machine->id)
+            ->whereNotIn('state', [AppElasticNode::TERMINATED])
+            ->update([
+                'state' => AppElasticNode::TERMINATED,
+                'node_machine_id' => null,
+                'error' => $moved,
+                'terminated_at' => now(),
+            ]);
     }
 
     /**

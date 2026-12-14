@@ -2,6 +2,7 @@
 
 namespace App\Support\Activity;
 
+use App\Enums\WorkspacePermission;
 use App\Models\Activity;
 use App\Support\Audit\AuditContext;
 use App\Support\Deploys\AppNodes;
@@ -71,7 +72,8 @@ final class ActivityLine
                 isset($meta['packages']) => $t($meta['packages'] === 1 ? 'installed :count update on' : 'installed :count updates on', ['count' => $meta['packages']]),
                 (bool) ($meta['security_only'] ?? false) => 'installed security updates on',
                 default => 'installed updates on',
-            }),
+            }, isset($meta['protected']) ? $t('including updates that may restart :services', ['services' => implode(', ', array_slice(array_map('strval', (array) $meta['protected']), 0, 6))]) : null, isset($meta['protected']) ? 'warn' : 'neutral'),
+            'machine.protect_services' => $set('changed the protected services on', ($meta['services'] ?? []) === [] ? $t('none now') : implode(', ', array_slice(array_map('strval', (array) $meta['services']), 0, 6))),
             'machine.packages_add' => $set($t('installed :packages on', ['packages' => implode(', ', array_slice(array_map('strval', (array) ($meta['packages'] ?? [])), 0, 6))]), null, 'warn'),
             'machine.reboot' => $set('restarted', null, 'warn'),
             'machine.docker_install' => $set('installed Docker on'),
@@ -200,9 +202,9 @@ final class ActivityLine
             'member.uninvite' => $set('cancelled the invite for'),
             'member.role' => ($meta['via'] ?? null) === 'sso_sync'
                 ? $set($t('got the :role role from their SSO groups', ['role' => $t((string) ($meta['role'] ?? ''))]), isset($meta['from']) ? $t('(was :role)', ['role' => $t($meta['from'])]) : null)
-                : $set('gave', isset($meta['role']) ? $t('the :role role', ['role' => $t($meta['role'])]) : 'a new role'),
+                : $set('gave', isset($meta['role']) ? trim($t('the :role role', ['role' => $t($meta['role'])]).(isset($meta['from']) ? ' '.$t('(was :role)', ['role' => $t($meta['from'])]) : '')) : 'a new role'),
             'role.create' => $set('added the role'),
-            'role.update' => $set('changed the role'),
+            'role.update' => $set('changed the role', self::permissionChanges($meta, $t)),
             'role.delete' => $set('deleted the role', null, 'warn'),
             'security.two_factor_on' => $set('required two-factor sign-in for everyone', null, 'good'),
             'security.two_factor_off' => $set('stopped requiring two-factor sign-in', null, 'warn'),
@@ -379,11 +381,27 @@ final class ActivityLine
                 default => $set('made a deploy hook for'),
             },
             'app.schedules' => $set('changed the scheduled commands of'),
+            'serverless.created' => $set('made the serverless app', isset($meta['kind']) ? $t('(:kind)', ['kind' => (string) $meta['kind']]) : null),
+            'serverless.deploy' => $set(($meta['trigger'] ?? null) === 'push' ? 'started a deploy from a push of' : 'started a deploy of', isset($meta['deploy']) ? $t('(#:number)', ['number' => (string) $meta['deploy']]) : null),
+            'serverless.cancel' => $set('cancelled a deploy of', isset($meta['deploy']) ? $t('(#:number)', ['number' => (string) $meta['deploy']]) : null, 'warn'),
+            'serverless.live' => $set('put live', isset($meta['deploy']) ? $t('deploy #:number', ['number' => (string) $meta['deploy']]) : null, 'good'),
+            'serverless.rollback' => $set('rolled back', isset($meta['deploy']) ? $t('to deploy #:number', ['number' => (string) $meta['deploy']]) : null, 'warn'),
+            'serverless.settings' => $set('changed the settings of the serverless app', isset($meta['changed']) && is_array($meta['changed']) ? $t('(:what)', ['what' => implode(', ', array_map(fn ($field) => str_replace('_', ' ', (string) $field), $meta['changed']))]) : null),
+            'serverless.domain' => ($meta['removed'] ?? false) === true
+                ? $set($t('took :domain off', ['domain' => (string) ($meta['domain'] ?? '')]), null, 'warn')
+                : $set($t('added :domain to', ['domain' => (string) ($meta['domain'] ?? '')])),
+            'serverless.remove' => $set('started removing the serverless app', ($meta['at_provider'] ?? true) ? 'and what it made at its provider' : null, 'warn'),
+            'serverless.removed' => $set('removed the serverless app', null, 'warn'),
             'app.scaling' => match ($meta['mode'] ?? null) {
                 'manual' => $set('scaled', $t('to :count', ['count' => trans_choice(':count copy|:count copies', (int) ($meta['replicas'] ?? 1), ['count' => (int) ($meta['replicas'] ?? 1)])]).$elsewhere($meta)),
                 'auto' => $set('turned on auto-scaling for', $t('(:min to :max copies, :target% CPU)', ['min' => (int) ($meta['min'] ?? 1), 'max' => (int) ($meta['max'] ?? 1), 'target' => (int) ($meta['cpu_target'] ?? 0)]).$elsewhere($meta)),
                 default => $set('turned off scaling for', null, 'warn'),
             },
+            'app.load_balancer' => $set('updated load balancing for', isset($meta['driver']) ? $t('(:driver)', ['driver' => (string) $meta['driver']]) : null),
+            'app.elastic_scaling' => $set(($meta['enabled'] ?? false) ? 'turned on cloud workers for' : 'turned off cloud workers for', ($meta['enabled'] ?? false) && isset($meta['max_nodes']) ? $t('(up to :max servers)', ['max' => (string) $meta['max_nodes']]) : null),
+            'app.elastic_node_provisioned' => $set('started a cloud worker for', isset($meta['name'], $meta['provider']) ? $t('(:name at :provider)', ['name' => (string) $meta['name'], 'provider' => (string) $meta['provider']]) : null),
+            'app.elastic_node_draining' => $set('started draining a cloud worker for', isset($meta['name'], $meta['provider']) ? $t('(:name at :provider)', ['name' => (string) $meta['name'], 'provider' => (string) $meta['provider']]) : null, 'warn'),
+            'app.elastic_node_terminated' => $set('removed a cloud worker for', isset($meta['name'], $meta['provider']) ? $t('(:name at :provider)', ['name' => (string) $meta['name'], 'provider' => (string) $meta['provider']]) : null, 'warn'),
             'app.schedule_skipped' => $set('didn’t run a scheduled command in', $t(':schedule: :reason', ['schedule' => (string) ($meta['schedule'] ?? ''), 'reason' => rtrim((string) ($meta['reason'] ?? ''), '.')]), 'warn'),
             'app.dns_point' => $set($t('pointed :domain at', ['domain' => (string) ($meta['domain'] ?? '')]), ($meta['change'] ?? null) === 'took_over' ? 'through Cloudflare, in place of the record that was there' : 'through Cloudflare'),
             'app.dns_remove' => ($meta['deleted'] ?? false)
@@ -408,23 +426,25 @@ final class ActivityLine
             'registry.update' => $set('changed the login for the registry', isset($meta['username']) ? $t('to :username', ['username' => (string) $meta['username']]) : null),
             'registry.remove' => $set('removed the login for the registry', null, 'warn'),
             'secret.token_used' => $set('found a one-time OpenBao token already used for', $t('(:settings from OpenBao at :host). Something else unwrapped it first, so the deploy stopped. OpenBao’s audit log shows who.', [
-                'settings' => implode(', ', array_map('strval', (array) ($meta['settings'] ?? []))),
+                'settings' => self::someNames($meta['settings'] ?? [], $t),
                 'host' => (string) ($meta['host'] ?? ''),
             ]), 'bad'),
             'secret.read' => $set('sent one-time tokens for secrets to', implode(', ', array_filter([
                 trim($t(':settings from :secrets', [
-                    'settings' => implode(', ', array_map('strval', (array) ($meta['settings'] ?? []))),
-                    'secrets' => implode(', ', array_map('strval', (array) ($meta['secrets'] ?? []))),
+                    'settings' => self::someNames($meta['settings'] ?? [], $t),
+                    'secrets' => self::someNames($meta['secrets'] ?? [], $t),
                 ]).(isset($meta['account']) ? ' '.$t('(OpenBao at :account)', ['account' => (string) $meta['account']]) : '')),
                 // What started the deploy: a push runs as whoever turned it on, so the person alone doesn't say.
                 ($meta['retry'] ?? false) ? $t('for a deploy sent again') : null,
                 self::deployCause($meta['trigger'] ?? null, $t),
                 ($meta['held'] ?? false) ? $t('once the deploy before it finished') : null,
+                ($meta['unconfirmed'] ?? false) ? $t('though the gateway didn’t confirm it took the job') : null,
             ]))),
             'integration.connect' => $set('connected', isset($meta['provider']) ? $t('(:provider)', ['provider' => (string) $meta['provider']]) : null, 'good'),
             'integration.reconnect' => $set('connected', isset($meta['provider']) ? $t('again (:provider)', ['provider' => (string) $meta['provider']]) : 'again', 'good'),
             'integration.rename' => $set('renamed an account to', isset($meta['from']) ? $t('(was :name)', ['name' => (string) $meta['from']]) : null),
             'integration.openbao_paths' => $set('changed the paths settings can point at in', ($meta['paths'] ?? '') !== '' ? $t('to :paths', ['paths' => (string) $meta['paths']]) : $t('to any path'), ($meta['paths'] ?? '') !== '' ? 'neutral' : 'warn'),
+            'integration.openbao_address' => $set('changed the address of', $t('from :from to :to', ['from' => (string) ($meta['from'] ?? ''), 'to' => (string) ($meta['to'] ?? '')]), 'good'),
             'integration.tailscale_tags' => $set('changed the tags for new machines on', ($meta['tags'] ?? '') !== '' ? $t('to :tags', ['tags' => (string) $meta['tags']]) : $t('to none')),
             'integration.check' => ($meta['ok'] ?? false) ? $set('checked', 'and it works again', 'good') : $set('checked', 'and it was turned down', 'bad'),
             'integration.disconnect' => $set('disconnected', isset($meta['provider']) ? $t('(:provider)', ['provider' => (string) $meta['provider']]) : null, 'warn'),
@@ -522,9 +542,13 @@ final class ActivityLine
                 isset($meta['scheduled_for']) ? $t('for :when', ['when' => Carbon::parse($meta['scheduled_for'])->format('j M, H:i').' UTC']) : null,
             ]))) ?: null, 'warn'),
             'updates.rollout_cancel' => $set('cancelled the rollout', null, 'warn'),
-            'updates.rollout_done' => $set('finished the rollout', $t(':done done, :failed failed, :skipped skipped', [
-                'done' => (int) ($meta['done'] ?? 0), 'failed' => (int) ($meta['failed'] ?? 0), 'skipped' => (int) ($meta['skipped'] ?? 0),
-            ]), ($meta['state'] ?? null) === 'failed' ? 'bad' : 'good'),
+            'updates.rollout_done' => $set('finished the rollout', implode('. ', array_filter([
+                $t(':done done, :failed failed, :skipped skipped', [
+                    'done' => (int) ($meta['done'] ?? 0), 'failed' => (int) ($meta['failed'] ?? 0), 'skipped' => (int) ($meta['skipped'] ?? 0),
+                ]),
+                is_array($meta['restarted'] ?? null) && $meta['restarted'] !== [] ? $t('May have restarted :units', ['units' => implode(', ', $meta['restarted'])]) : null,
+                is_array($meta['held'] ?? null) && $meta['held'] !== [] ? $t('Held back :packages', ['packages' => implode(', ', $meta['held'])]) : null,
+            ])), ($meta['state'] ?? null) === 'failed' ? 'bad' : 'good'),
             'updates.hold' => $set('held', $t((int) ($meta['machines'] ?? 0) === 1 ? 'at their version on :count machine' : 'at their version on :count machines', ['count' => (int) ($meta['machines'] ?? 0)]), 'warn'),
             'updates.unhold' => $set('let go of', $t((int) ($meta['machines'] ?? 0) === 1 ? 'on :count machine' : 'on :count machines', ['count' => (int) ($meta['machines'] ?? 0)])),
             'monitor.mute' => $set('muted the monitor', isset($meta['minutes']) ? $t('for :duration', ['duration' => MonitorAlerts::duration((int) $meta['minutes'] * 60)]) : null, 'warn'),
@@ -541,11 +565,26 @@ final class ActivityLine
             'workflow.remove' => $set('deleted the workflow', null, 'bad'),
             'workflow.webhook' => $set('made a new webhook URL for'),
             'workflow.cancel' => $set('stopped a run of', null, 'warn'),
+            'workflow.agent_access' => match ($meta['access'] ?? null) {
+                'auto' => $set('let agents run the workflow', null, 'warn'),
+                'ask' => $set('let agents ask to run the workflow'),
+                default => $set('stopped agents running the workflow'),
+            },
             'workflow.run' => ! $a->byPerson()
                 ? $set('ran', match ($meta['trigger'] ?? null) {
                     'schedule' => 'on schedule', 'webhook' => 'from its webhook', null, 'manual' => null, default => $t('after :trigger', ['trigger' => str_replace(['.', '_'], ' ', $meta['trigger'])])
                 })
-                : $set('ran the workflow'),
+                : $set('ran the workflow', isset($meta['agent_name']) ? $t('through :agent', ['agent' => (string) $meta['agent_name']]) : null),
+            'workflow.ask' => $set('asked to run the workflow', isset($meta['agent_name']) ? $t('through :agent, waiting for approval', ['agent' => (string) $meta['agent_name']]) : null, 'warn'),
+            'workflow.approve' => $set('approved an agent’s run of', isset($meta['agent_name']) ? $t('asked through :agent', ['agent' => (string) $meta['agent_name']]) : null, 'warn'),
+            'workflow.decline' => $set('turned down an agent’s run of', isset($meta['why']) ? (string) $meta['why'] : null),
+            'workflow.undo' => $set(match ($meta['undo'] ?? null) {
+                'start' => 'started again what an agent’s run stopped in',
+                'stop' => 'stopped again what an agent’s run started in',
+                'restore' => 'restored the snapshot taken before an agent’s step in',
+                default => 'rolled back what an agent’s run deployed in',
+            }, isset($meta['agent_name']) ? $t('asked through :agent', ['agent' => (string) $meta['agent_name']]) : null, 'warn'),
+            'workflow.expire' => $set('wasn’t approved in time, so the agent’s run didn’t start', null, 'warn'),
             'workflow.failed' => $set('failed', null, 'bad'),
             'workflow.skipped' => ($meta['reason'] ?? null) === 'late'
                 ? $set('skipped a late push', $t(':commit to :branch, a newer push already ran', ['commit' => (string) ($meta['commit'] ?? ''), 'branch' => (string) ($meta['branch'] ?? '')]), 'warn')
@@ -560,6 +599,39 @@ final class ActivityLine
             'fix.decline' => $set('turned down the agent’s fix'),
             'fix.done' => $set('fixed', null, 'good'),
             'fix.failed' => $set('couldn’t fix', null, 'bad'),
+            'service.deploy_done' => $set('finished deploying', trim(implode(' ', array_filter([
+                isset($meta['commit']) ? $t('at :commit', ['commit' => (string) $meta['commit']]) : null,
+                isset($meta['seconds']) ? $t('in :duration', ['duration' => MonitorAlerts::duration((int) $meta['seconds'])]) : null,
+            ]))) ?: null, 'good'),
+            'service.deploy_failed' => $set('failed to deploy', isset($meta['seconds']) ? $t('after :duration', ['duration' => MonitorAlerts::duration((int) $meta['seconds'])]) : null, 'bad'),
+            'machine.update_done' => $set(($meta['security_only'] ?? false) ? 'installed security updates' : 'installed updates', isset($meta['count']) ? $t((int) $meta['count'] === 1 ? '(1 package)' : '(:count packages)', ['count' => (int) $meta['count']]) : null, 'good'),
+            'machine.update_failed' => $set('couldn’t install updates', null, 'bad'),
+            'backup.restore_done' => $set('finished restoring', isset($meta['taken']) ? $t('from the backup of :date', ['date' => Carbon::parse((string) $meta['taken'])->format('j M Y, H:i')]) : null, 'good'),
+            'machine.cves_fixed' => (function () use (&$out, $t, $meta): void {
+                $count = (int) ($meta['count'] ?? 0);
+                $out['subject'] = $t($count === 1 ? '1 known vulnerability' : ':count known vulnerabilities', ['count' => number_format($count)]);
+                $out['verb'] = $t($count === 1 ? 'was fixed' : 'were fixed');
+                $out['tone'] = 'good';
+            })(),
+            'sign_in' => $set('signed in', trim(implode(', ', array_filter([
+                match ($meta['method'] ?? null) {
+                    'password' => $t('with a password'),
+                    'passkey' => $t('with a passkey'),
+                    'sso' => $t('with single sign-on'),
+                    'google' => $t('with Google'),
+                    'github' => $t('with GitHub'),
+                    'recovery_code' => $t('with a recovery code'),
+                    default => null,
+                },
+                ($meta['two_factor'] ?? false) ? $t('and two-factor') : null,
+                isset($meta['country']) ? $t('from :country', ['country' => (string) $meta['country']]) : null,
+            ]))) ?: null),
+            'access_review.done' => $set('finished an access review', $t(':kept kept, :removed to remove', ['kept' => (int) ($meta['kept'] ?? 0), 'removed' => (int) ($meta['removed'] ?? 0)]), 'good'),
+            'account.verify' => $set('verified the email of', 'by hand'),
+            'member.service_add' => $set('added the service account', isset($meta['role']) ? $t('as :role', ['role' => $t((string) $meta['role'])]) : null),
+            'member.service_remove' => $set('removed the service account', 'and revoked its keys', 'warn'),
+            'marketplace.submit' => $set(($meta['kind'] ?? null) === 'automation' ? 'shared the automation' : 'shared the app', 'with the marketplace, for review'),
+            'evidence.export' => $set('downloaded an evidence pack', isset($meta['framework'], $meta['from'], $meta['to']) ? $t('for :framework, :from to :to', ['framework' => (string) $meta['framework'], 'from' => (string) $meta['from'], 'to' => (string) $meta['to']]) : null),
             default => null,
         };
 
@@ -574,11 +646,20 @@ final class ActivityLine
             $out['detail'] = $meta['cause'] ?? null;
         } elseif ($a->action === 'machine.ssh_access.failed') {
             $out['detail'] = $meta['error'] ?? null;
+        } elseif (in_array($a->action, ['service.deploy_failed', 'machine.update_failed'], true)) {
+            $out['detail'] = $meta['error'] ?? null;
+        } elseif ($a->action === 'machine.update_done' && $details && is_array($meta['packages'] ?? null)) {
+            $out['detail'] = implode(', ', array_slice(array_map('strval', $meta['packages']), 0, 20)).(count($meta['packages']) > 20 ? ', …' : '');
+        } elseif ($a->action === 'machine.cves_fixed' && is_array($meta['cves'] ?? null)) {
+            $out['detail'] = implode(', ', array_map(
+                fn ($c) => is_array($c) ? $t(':cve (:severity, open :days days)', ['cve' => (string) ($c['cve'] ?? ''), 'severity' => $t((string) ($c['severity'] ?? 'unknown')), 'days' => (string) ($c['days'] ?? '0')]) : '',
+                array_slice($meta['cves'], 0, $details ? 10 : 3),
+            )).(count($meta['cves']) > ($details ? 10 : 3) ? ', …' : '');
         } elseif ($a->action === 'machine.ssh_access.end') {
             $out['detail'] = $t(($meta['reason'] ?? null) === 'left' ? 'They left the workspace.' : 'Their access expired.');
         }
 
-        if (! $a->byPerson() && in_array($a->action, ['machine.offline', 'machine.online', 'machine.disk_full', 'monitor.down', 'monitor.up', 'backup.failed', 'backup.restore_failed', 'machine.connect', 'service.down', 'service.up', 'service.crash_loop', 'workflow.run', 'workflow.failed', 'workflow.skipped', 'app.push_skipped', 'app.push_replaced', 'app.schedule_skipped', 'fix.done', 'fix.failed', 'mcp.revoke', 'domain.active', 'machine.daemon_updated', 'daemon.update_waiting', 'panel.updated', 'panel.update_failed', 'panel.certificate_expiring', 'email_domain.unverified', 'cloud.suspend', 'cloud.resume', 'cloud.end', 'cloud.throttle', 'machine.ssh_access.failed', 'machine.ssh_access.end'], true)) {
+        if (! $a->byPerson() && in_array($a->action, ['machine.offline', 'machine.online', 'machine.disk_full', 'monitor.down', 'monitor.up', 'backup.failed', 'backup.restore_failed', 'machine.connect', 'service.down', 'service.up', 'service.crash_loop', 'workflow.run', 'workflow.failed', 'workflow.skipped', 'workflow.expire', 'app.push_skipped', 'app.push_replaced', 'app.schedule_skipped', 'fix.done', 'fix.failed', 'mcp.revoke', 'domain.active', 'machine.daemon_updated', 'daemon.update_waiting', 'panel.updated', 'panel.update_failed', 'panel.certificate_expiring', 'email_domain.unverified', 'cloud.suspend', 'cloud.resume', 'cloud.end', 'cloud.throttle', 'machine.ssh_access.failed', 'machine.ssh_access.end', 'service.deploy_done', 'service.deploy_failed', 'backup.restore_done', 'machine.cves_fixed'], true)) {
             $out['leads'] = true;
         }
 
@@ -653,6 +734,21 @@ final class ActivityLine
         };
     }
 
+    /**
+     * @param  array<string, mixed>  $meta
+     * @param  callable(string, array<string, mixed>=): string  $t
+     */
+    private static function permissionChanges(array $meta, callable $t): ?string
+    {
+        $label = fn ($value) => ($p = WorkspacePermission::tryFrom((string) $value)) === null ? (string) $value : $t($p->label());
+        $parts = array_filter([
+            ($meta['added'] ?? []) !== [] ? $t('added :what', ['what' => implode(', ', array_map($label, (array) $meta['added']))]) : null,
+            ($meta['removed'] ?? []) !== [] ? $t('took away :what', ['what' => implode(', ', array_map($label, (array) $meta['removed']))]) : null,
+        ]);
+
+        return $parts === [] ? null : '('.implode('; ', $parts).')';
+    }
+
     /** @param  array<string, mixed>  $meta */
     private static function billed(array $meta): ?string
     {
@@ -661,6 +757,22 @@ final class ActivityLine
             'annual' => '(billed yearly)',
             default => null,
         };
+    }
+
+    /**
+     * Names for a line or a spreadsheet cell: the first few, then how many
+     * more, so an app with a lot of references doesn't make a line of them.
+     *
+     * @param  Closure(string, array<string, mixed>=): string  $t
+     */
+    private static function someNames(mixed $names, Closure $t, int $show = 5): string
+    {
+        $names = array_map('strval', array_values((array) $names));
+        if (count($names) <= $show) {
+            return implode(', ', $names);
+        }
+
+        return $t(':names and :count more', ['names' => implode(', ', array_slice($names, 0, $show)), 'count' => count($names) - $show]);
     }
 
     /** @return array{name: string, email: string|null, avatar: string|null, support: bool}|null */
@@ -695,9 +807,10 @@ final class ActivityLine
             ? [$line['subject'], $line['verb']]
             : [self::actor($a)['name'] ?? 'ServerOS', $line['verb'], $line['subject']];
         $words[] = $line['after'];
-        if ($a->machine !== null && $line['subject'] !== $a->machine->name) {
-            $on = __('on :machine', ['machine' => $a->machine->name]);
-            $words[] = is_string($on) ? $on : "on {$a->machine->name}";
+        $machine = $a->machine->name ?? $a->machine_name;
+        if ($machine !== null && $line['subject'] !== $machine) {
+            $on = __('on :machine', ['machine' => $machine]);
+            $words[] = is_string($on) ? $on : "on {$machine}";
         }
 
         return implode(' ', array_filter(array_map(fn ($w) => trim((string) $w), $words), fn (string $w) => $w !== ''));

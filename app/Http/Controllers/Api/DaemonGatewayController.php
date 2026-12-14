@@ -12,6 +12,7 @@ use App\Models\MachineSample;
 use App\Models\ServiceSample;
 use App\Models\StatusPage;
 use App\Models\TrafficRollup;
+use App\Support\Audit\JobOutcomes;
 use App\Support\Backups\BackupRunner;
 use App\Support\DaemonFacts;
 use App\Support\DaemonJobQueue;
@@ -46,6 +47,7 @@ use App\Support\Machines\StaleServices;
 use App\Support\Projects\ProjectData;
 use App\Support\Projects\ProjectLinks;
 use App\Support\Projects\ProjectNetwork;
+use App\Support\Serverless\ServerlessDeploys;
 use App\Support\Traffic\ExistingSites;
 use App\Support\Traffic\TrafficSwitch;
 use App\Support\Workflows\WorkflowEngine;
@@ -314,6 +316,8 @@ class DaemonGatewayController extends Controller
                         'result' => is_array($payload['result'] ?? null) ? FileJobs::seal($job, $payload['result']) : $job->result,
                         'error' => is_array($payload['error'] ?? null) ? $payload['error'] : ($late && $state === 'succeeded' ? null : $job->error),
                         'finished_at' => in_array($state, self::FINISHED_JOB_STATES, true) ? now() : null,
+                        // Any report, even only that it was accepted: the machine has the job.
+                        'acknowledged_at' => $job->acknowledged_at ?? now(),
                     ])->save();
 
                     if (in_array($state, self::FINISHED_JOB_STATES, true)) {
@@ -335,6 +339,7 @@ class DaemonGatewayController extends Controller
                             SshAccess::finished($job);
                         }
                         StaleServices::ingest($job);
+                        JobOutcomes::record($job);
                     }
 
                     if ($job->kind === 'backup_to') {
@@ -678,6 +683,9 @@ class DaemonGatewayController extends Controller
             }
             if ($job->kind === 'service_exec') {
                 app(ProjectData::class)->jobFinished($job);
+            }
+            if ($job->kind === 'serverless_build') {
+                app(ServerlessDeploys::class)->jobFinished($job);
             }
             if (in_array($job->kind, ['service_exec', 'adopt', 'unadopt'], true)) {
                 app(DokployData::class)->jobFinished($job);

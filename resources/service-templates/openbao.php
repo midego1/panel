@@ -20,6 +20,8 @@ services:
     restart: unless-stopped
     command: ["server", "-config=/etc/openbao/openbao.hcl"]
     cap_add: [IPC_LOCK]
+    # Published on the machine's 127.0.0.1 only: the proxy's https address at
+    # the app's domain is the one meant for other computers.
     ports:
       - "127.0.0.1:${PORT}:8200"
     volumes:
@@ -36,6 +38,10 @@ storage "raft" {
   node_id = "openbao"
 }
 
+# No TLS here: the machine's proxy has the certificate. OpenBao listens on
+# every interface in its container, since Docker forwards the published port
+# to the container's own address, so on the machine itself it answers plain
+# http. ServerOS connects it only over https.
 listener "tcp" {
   address     = "0.0.0.0:8200"
   tls_disable = true

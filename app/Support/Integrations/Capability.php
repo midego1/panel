@@ -37,6 +37,8 @@ enum Capability: string
     case ChatCommands = 'chat_commands';
     case SecretsMount = 'secrets_mount';
     case SecretSettings = 'secret_settings';
+    case LoadBalancers = 'load_balancers';
+    case Serverless = 'serverless';
 
     public function label(): string
     {
@@ -74,6 +76,8 @@ enum Capability: string
             self::ChatCommands => 'Slash commands',
             self::SecretsMount => 'Check the secrets mount',
             self::SecretSettings => 'Settings from secrets',
+            self::LoadBalancers => 'Load balancers',
+            self::Serverless => 'Serverless apps',
         });
     }
 
@@ -113,6 +117,8 @@ enum Capability: string
             self::ChatCommands => '/status, /machine, /checknow and /mute in the chat: anyone who sees the alerts can read, and changes need a linked account whose role can manage machines.',
             self::SecretsMount => 'Signs in with an AppRole or a token and checks it can see the key-value mount your secrets are in.',
             self::SecretSettings => 'An app’s setting can point at a secret instead of holding its value, like bao://secret/shop#DB_PASSWORD. The machine fetches it when the app deploys. ServerOS never sees the value. Anyone who can deploy can use any secret this sign-in can read, so give its policy only the secrets apps need.',
+            self::LoadBalancers => 'Distributes traffic for a scaled app across its machines with health checks, adding and removing origins as copies scale.',
+            self::Serverless => 'Deploys Next.js apps and static sites from a repository, built on one of your machines, with custom domains, live build logs and rollbacks.',
         });
     }
 

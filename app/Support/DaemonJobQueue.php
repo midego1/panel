@@ -26,16 +26,18 @@ use App\Support\GitHub\GitHubApp;
 use App\Support\Imports\Dokploy\DokployData;
 use App\Support\Integrations\GitLab\GitLabRepositories;
 use App\Support\Integrations\OpenBao\SecretReferences;
+use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Integrations\Sentry\SentryReleases;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
+use Throwable;
 
 class DaemonJobQueue
 {
     public const DEPLOY_TIMEOUT_SECS = 1800;
 
-    public const array NEEDS_PLAN = ['deploy', 'release', 'rollback', 'scale', 'service_exec', 'service_clone', 'database_query'];
+    public const array NEEDS_PLAN = ['deploy', 'release', 'rollback', 'scale', 'service_exec', 'agent_run', 'service_clone', 'database_query', 'serverless_build'];
 
     private const array READS = ['database_query', 'service_logs', 'service_inspect', 'discover', 'file_list', 'file_read', 'package_updates', 'disk_usage', 'docker_resources', 'image_packages', 'repo_inspect'];
 
@@ -113,7 +115,7 @@ class DaemonJobQueue
         }
 
         return match ($kind) {
-            'service_exec' => 'The console needs a plan. Choose one in Billing to run commands again.',
+            'service_exec', 'agent_run' => 'The console needs a plan. Choose one in Billing to run commands again.',
             'database_query' => 'The Database tab needs a plan. Choose one in Billing to run queries again.',
             default => 'Deploys need a plan. Choose one in Billing to deploy again. Everything that’s already running keeps running.',
         };
@@ -173,7 +175,7 @@ class DaemonJobQueue
         }
 
         try {
-            $this->send($record->machine, $record, $command, how: ['held' => true]);
+            self::recordSecretRead($record->machine, $record, $this->send($record->machine, $record, $command, how: ['held' => true]), ['held' => true]);
         } catch (RuntimeException) {
             // send() has marked it refused, with why.
         }
@@ -199,6 +201,10 @@ class DaemonJobQueue
         }
         if ($hold && $secretEnv !== []) {
             throw new RuntimeException('A job with secrets is sent straight away, never held.');
+        }
+        if (($reason = self::fieldRefusal($machine, $kind, $job)) !== null
+            || ($then !== null && ($reason = self::fieldRefusal($machine, $then['kind'], $then['job'])) !== null)) {
+            throw new RuntimeException($reason);
         }
         // Every deploy is checked here, whatever queued it: a tool, a workflow step, a retry.
         if ($kind === 'deploy') {
@@ -234,13 +240,13 @@ class DaemonJobQueue
             'held' => $hold,
         ]);
 
-        if (! $hold) {
-            $this->send($machine, $record, $command, $secretEnv);
-        }
+        $read = $hold ? null : $this->send($machine, $record, $command, $secretEnv);
         // A scheduled command is recorded once, when it's saved, not every run.
         if ($audit) {
             $this->recordActivity($machine, $user, $kind, $job, $service, $meta);
         }
+        // After the deploy's own line, so newest first the hand-off reads above "deployed".
+        self::recordSecretRead($machine, $record, $read, []);
 
         return $record;
     }
@@ -279,7 +285,7 @@ class DaemonJobQueue
             'deploy', 'release' => 'service.deploy',
             'rollback' => 'service.rollback',
             'service_action' => in_array($job['action'] ?? null, ['start', 'stop', 'restart', 'reload'], true) ? 'service.'.$job['action'] : null,
-            'service_exec' => 'console.command',
+            'service_exec', 'agent_run' => 'console.command',
             // A query is audited by what it asked; a listing of tables isn't.
             'database_query' => $meta === [] ? null : 'console.command',
             'adopt' => 'service.adopt',
@@ -340,8 +346,12 @@ class DaemonJobQueue
         if ($kind === 'image_update' && is_string($found['details']['image'] ?? null)) {
             $meta['image'] = $found['details']['image'];
         }
-        if ($kind === 'service_exec') {
+        if ($kind === 'service_exec' || $kind === 'agent_run') {
             $meta['command'] = mb_substr((string) ($job['command'] ?? ''), 0, 500);
+        }
+        if ($kind === 'agent_run') {
+            $meta['isolated'] = true;
+            $meta['allowed'] = array_values(array_filter((array) ($job['allow_hosts'] ?? []), 'is_string'));
         }
         if ($kind === 'service_remove' && ($job['delete_data'] ?? false)) {
             $meta['deleted_data'] = true;
@@ -431,6 +441,9 @@ class DaemonJobQueue
         if ($job->kind === 'deploy' && is_array($command['job'] ?? null)) {
             $command['job'] = AppScaling::forJob($job->machine, $command['job']);
         }
+        // What started the deploy before it still did: a push, a hook, a copy kept in step. Not a move's mark
+        // (Imports::trigger()): tidying takes a deploy with it for the move's own, and takes a failed one off with its data.
+        $trigger = str_starts_with((string) $job->trigger, 'import:') ? null : $job->trigger;
 
         $record = DaemonJob::query()->create([
             'id' => (string) Str::uuid(),
@@ -443,10 +456,12 @@ class DaemonJobQueue
             'state' => 'queued',
             'log' => [],
             'mcp_call_id' => self::callId(),
+            'trigger' => $trigger,
         ]);
 
-        $this->send($job->machine, $record, $command, how: ['retry' => true]);
-        $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, ['retry' => true]);
+        $read = $this->send($job->machine, $record, $command, how: ['retry' => true]);
+        $this->recordActivity($job->machine, $user, $job->kind, $command['job'] ?? [], $job->service, array_filter(['retry' => true, 'trigger' => $trigger]));
+        self::recordSecretRead($job->machine, $record, $read, ['retry' => true]);
 
         return $record;
     }
@@ -494,6 +509,15 @@ class DaemonJobQueue
      */
     private function withRepoToken(Machine $machine, array $command): array
     {
+        // A serverless build's checkout is cloned by the daemon with the token; the build never sees it.
+        if (($command['job']['type'] ?? null) === 'serverless_build' && is_string($command['job']['checkout']['repo'] ?? null)) {
+            $token = self::tokenFor($machine, $command['job']['checkout']['repo']);
+            if ($token !== null) {
+                $command['job']['checkout']['token'] = $token;
+            }
+
+            return $command;
+        }
         $repo = $command['job']['repo'] ?? null;
         if (! in_array($command['job']['type'] ?? null, ['deploy', 'repo_inspect'], true) || ! is_string($repo)) {
             return $command;
@@ -518,6 +542,17 @@ class DaemonJobQueue
         $command['job']['repo_token'] = $token;
 
         return $command;
+    }
+
+    /** A token for a private repository on the workspace's GitHub App or GitLab, if it has one. */
+    private static function tokenFor(Machine $machine, string $repo): ?string
+    {
+        if (preg_match('#^https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?$#', $repo, $m) === 1) {
+            return app(GitHubApp::class)->tokenFor($machine->workspace, $m[1], $m[2]);
+        }
+        $gitlab = app(GitLabRepositories::class)->find($machine->workspace, $repo);
+
+        return $gitlab === null ? null : $gitlab[0]->credential('token');
     }
 
     // Added as the job is sent, never stored, like the repository token: the
@@ -578,22 +613,38 @@ class DaemonJobQueue
     }
 
     /**
-     * Who was handed which secret, and when, once the gateway took the job:
+     * Who was handed which secret, and when, once the gateway took the job
+     * (or may have, without an answer: then `unconfirmed` says so):
      * OpenBao's own audit log has the other half, the machine unwrapping it.
+     * Nothing when `$read` is null (no secrets, or the send was deferred and
+     * records this itself once it goes).
      *
      * What started the deploy goes with it, since a push or a deploy hook
      * runs as the person who turned it on (or the workspace's owner).
      *
-     * @param  array<string, mixed>  $read
+     * A held deploy is sent when something else lets it go (the deploy
+     * before it finishing, or someone cancelling that deploy), so it's
+     * recorded apart from the request that happened to do it: the source,
+     * client, address and browser of a cancel don't belong to this entry.
+     *
+     * @param  array<string, mixed>|null  $read  as send() returns it, with `unconfirmed` when the gateway didn't answer
      * @param  array{retry?: true, held?: true}  $how
      */
-    private static function recordSecretRead(Machine $machine, DaemonJob $record, array $read, array $how): void
+    private static function recordSecretRead(Machine $machine, DaemonJob $record, ?array $read, array $how): void
     {
+        if ($read === null) {
+            return;
+        }
         $meta = array_filter([...$read, ...$how, 'trigger' => $record->trigger, 'job' => $record->id], fn (mixed $value) => $value !== null && $value !== '');
-        if ($record->user === null) {
-            Activity::system($machine->workspace_id, 'secret.read', $record->service, $machine, $meta);
-        } else {
-            Activity::record($machine->workspace_id, 'secret.read', $record->service, $machine, $record->user, $meta);
+        $write = fn () => $record->user === null
+            ? Activity::system($machine->workspace_id, 'secret.read', $record->service, $machine, $meta)
+            : Activity::record($machine->workspace_id, 'secret.read', $record->service, $machine, $record->user, $meta);
+        isset($how['held']) ? AuditContext::detached($write) : $write();
+        // A deploy that reported finished before its read was written was skipped by SecretRotation::deployed().
+        try {
+            SecretRotation::deployed($record->refresh());
+        } catch (Throwable $e) {
+            report($e);
         }
     }
 
@@ -621,7 +672,7 @@ class DaemonJobQueue
      * Why a machine isn't sent secrets. The gateway passes the daemon's
      * hello on, and one older than deploy_secrets drops it, so a missing
      * deploy_secrets can be either side. With the first daemon release that
-     * says it set (DAEMON_DEPLOY_SECRETS_SINCE), a daemon at or past it
+     * says it set (daemon.deploy_secrets_since), a daemon at or past it
      * points at the gateway. Otherwise the panel can't tell, and says both.
      */
     private static function whyNoSecrets(Machine $machine): string
@@ -673,6 +724,103 @@ class DaemonJobQueue
         $since = config('daemon.multi_server_since');
 
         return is_string($since) && $since !== '' && self::atLeast($machine, $since);
+    }
+
+    /** Whether the daemon can serve a scaled app's domains on secondary or edge machines. */
+    public static function canRunMultiEntry(Machine $machine): bool
+    {
+        $since = config('daemon.multi_entry_since');
+
+        return is_string($since) && $since !== '' && self::atLeast($machine, $since);
+    }
+
+    /** Whether the daemon can scale a named service inside a Compose app. */
+    public static function canScaleCompose(Machine $machine): bool
+    {
+        $since = config('daemon.compose_scaling_since');
+
+        return is_string($since) && $since !== '' && self::atLeast($machine, $since);
+    }
+
+    /** Whether the daemon mounts a volume read-only (`read_only` on a deploy's volumes). */
+    public static function canMountReadOnly(Machine $machine): bool
+    {
+        $since = config('daemon.read_only_volumes_since');
+
+        return is_string($since) && $since !== '' && self::atLeast($machine, $since);
+    }
+
+    /** Whether the daemon runs copies of an app whose read-write volumes are on shared storage (`shared_storage`). */
+    public static function canShareStorage(Machine $machine): bool
+    {
+        $since = config('daemon.shared_storage_since');
+
+        return is_string($since) && $since !== '' && self::atLeast($machine, $since);
+    }
+
+    /** Whether the daemon takes part in a coordinated rollout, `retire` with `rollback` included. */
+    public static function canCoordinateRollout(Machine $machine): bool
+    {
+        $since = config('daemon.coordinated_rollout_since');
+
+        return is_string($since) && $since !== '' && self::atLeast($machine, $since);
+    }
+
+    /**
+     * The gate, and both refusals, for each feature a job field carries: one
+     * for while no daemon release has it (updating can't help), one for a
+     * machine whose daemon is older than the release that does.
+     *
+     * @var array<string, array{0: string, 1: string, 2: string}>
+     */
+    private const array FIELD_FEATURES = [
+        'read_only_volumes' => ['daemon.read_only_volumes_since', 'Read-only volumes aren’t available yet: no ServerOS daemon release has them.', ':machine’s daemon can’t mount a volume read-only yet. It updates itself, or run “sudo serverosd update” on the server.'],
+        'shared_storage' => ['daemon.shared_storage_since', 'Copies on shared storage aren’t available yet: no ServerOS daemon release has them.', ':machine’s daemon can’t run copies on shared storage yet. It updates itself, or run “sudo serverosd update” on the server.'],
+        'coordinated_rollout' => ['daemon.coordinated_rollout_since', 'Staging a release on every machine first isn’t available yet: no ServerOS daemon release has it.', ':machine’s daemon can’t take a staged release back yet. It updates itself, or run “sudo serverosd update” on the server.'],
+        'multi_entry' => ['daemon.multi_entry_since', 'Serving an app from other machines isn’t available yet: no ServerOS daemon release has it.', ':machine’s daemon can’t serve another machine’s app yet. It updates itself, or run “sudo serverosd update” on the server.'],
+    ];
+
+    /**
+     * Why this machine can't use a feature a job field carries
+     * (FIELD_FEATURES), in the reader's language, or null when it can.
+     */
+    public static function featureRefusal(Machine $machine, string $feature): ?string
+    {
+        [$key, $unreleased, $outdated] = self::FIELD_FEATURES[$feature];
+        $since = config($key);
+        if (! is_string($since) || $since === '') {
+            return (string) __($unreleased);
+        }
+
+        return self::atLeast($machine, $since) ? null : (string) __($outdated, ['machine' => $machine->name]);
+    }
+
+    /**
+     * Why a job can't go to this machine because it carries a field its
+     * daemon doesn't have yet, or null. A daemon ignores a field it doesn't
+     * know, so the job would do something else than asked: a read-only
+     * volume mounted writable, a retire that stops the live release.
+     *
+     * @param  array<string, mixed>  $job
+     */
+    public static function fieldRefusal(Machine $machine, string $kind, array $job): ?string
+    {
+        $volumes = is_array($job['volumes'] ?? null) ? $job['volumes'] : [];
+        $feature = match (true) {
+            $kind === 'deploy' && self::hasReadOnlyVolume($volumes) => 'read_only_volumes',
+            in_array($kind, ['deploy', 'scale'], true) && ($job['shared_storage'] ?? false) === true => 'shared_storage',
+            $kind === 'retire' && ($job['rollback'] ?? false) === true => 'coordinated_rollout',
+            $kind === 'upstreams' && ($job['edge'] ?? false) === true => 'multi_entry',
+            default => null,
+        };
+
+        return $feature === null ? null : self::featureRefusal($machine, $feature);
+    }
+
+    /** @param  array<mixed>  $volumes  a deploy's volumes */
+    public static function hasReadOnlyVolume(array $volumes): bool
+    {
+        return collect($volumes)->contains(fn (mixed $v) => is_array($v) && ($v['read_only'] ?? false) === true);
     }
 
     /** Whether the daemon runs an app as several copies (the scale job). */
@@ -741,6 +889,18 @@ class DaemonJobQueue
     public static function canProjectData(Machine $machine): bool
     {
         return self::atLeast($machine, (string) config('daemon.project_data_since'));
+    }
+
+    /** Whether the daemon builds serverless apps in a throwaway container (serverless_build). */
+    public static function canBuildServerless(Machine $machine): bool
+    {
+        return self::atLeast($machine, (string) config('daemon.serverless_build_since'));
+    }
+
+    /** Whether the daemon runs each coding agent run in a fresh container of its own (agent_run). */
+    public static function canRunIsolatedAgents(Machine $machine): bool
+    {
+        return self::atLeast($machine, (string) config('daemon.agent_run_since'));
     }
 
     public static function canExecEnv(Machine $machine): bool
@@ -877,13 +1037,14 @@ class DaemonJobQueue
      * @param  array<string, mixed>  $command
      * @param  array<string, string>  $secretEnv
      * @param  array{retry?: true, held?: true}  $how  sent again, or after waiting for the deploy before it: for the activity log
+     * @return array<string, mixed>|null what the job was handed from OpenBao, for the caller to record (null when it was deferred, which records it), with `unconfirmed` when the gateway didn't answer
      */
-    private function send(Machine $machine, DaemonJob $record, array $command, array $secretEnv = [], array $how = []): void
+    private function send(Machine $machine, DaemonJob $record, array $command, array $secretEnv = [], array $how = []): ?array
     {
         if (self::$deferred !== null) {
-            self::$deferred[] = fn () => $this->send($machine, $record, $command, $secretEnv, $how);
+            self::$deferred[] = fn () => self::recordSecretRead($machine, $record, $this->send($machine, $record, $command, $secretEnv, $how), $how);
 
-            return;
+            return null;
         }
         if ($secretEnv !== []) {
             $command['job']['env'] = [...(array) ($command['job']['env'] ?? []), ...$secretEnv];
@@ -893,6 +1054,8 @@ class DaemonJobQueue
             $command['job'] = SettingNames::strip($command['job']);
         }
 
+        $read = null;
+        $unconfirmed = false;
         try {
             // Asked of every deploy however it's sent (queued, retried, or released after waiting), so none gives a domain to an app whose database is copying.
             if (($refused = DokployData::refusal($machine, $record->kind, is_array($command['job'] ?? null) ? $command['job'] : [])) !== null) {
@@ -904,17 +1067,27 @@ class DaemonJobQueue
             // withMaps again, so settings that were all references still go as an empty map.
             $this->gateway->dispatch($machine, $record->id, self::withMaps($command));
         } catch (RuntimeException $e) {
-            $record->forceFill([
+            // A job that may have been sent: it may be on the machine, so it stays queued, its read is written (saying
+            // so), and the machine's reports settle it; one that never reports is shown as stale and stops blocking deploys.
+            $unconfirmed = $e instanceof DispatchUnconfirmed;
+            // Otherwise only a job the machine never reported on is refused: one it reported on at all, even only as
+            // accepted, reached it, though the gateway's answer was lost.
+            $turnedDown = $unconfirmed ? 0 : DaemonJob::query()->whereKey($record->id)->where('state', 'queued')->whereNull('acknowledged_at')->update([
                 'state' => 'refused',
-                'error' => ['phase' => 'queue', 'message' => $e->getMessage()],
+                'error' => json_encode(['phase' => 'queue', 'message' => $e->getMessage()]),
                 'finished_at' => now(),
-            ])->save();
+            ]);
+            $record->refresh();
+            if ($turnedDown > 0) {
+                throw $e;
+            }
+            if ($unconfirmed) {
+                // Only if nothing wrote to the job since: a report saved meanwhile keeps its own log lines.
+                DaemonJob::query()->whereKey($record->id)->where('updated_at', $record->getRawOriginal('updated_at'))->update(['log' => json_encode([...($record->log ?? []), $e->getMessage()])]);
+            }
+        }
 
-            throw $e;
-        }
-        // Only a job the gateway took was handed its tokens.
-        if ($read !== null) {
-            self::recordSecretRead($machine, $record, $read, $how);
-        }
+        // Only a job the gateway took (or may have) was handed its tokens: the caller records it.
+        return $read !== null && $unconfirmed ? [...$read, 'unconfirmed' => true] : $read;
     }
 }

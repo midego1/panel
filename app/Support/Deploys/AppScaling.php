@@ -3,6 +3,7 @@
 namespace App\Support\Deploys;
 
 use App\Enums\Limit;
+use App\Models\AppElasticNode;
 use App\Models\AppRemote;
 use App\Models\AppScalingEvent;
 use App\Models\DaemonJob;
@@ -10,6 +11,7 @@ use App\Models\Machine;
 use App\Models\ServiceSample;
 use App\Models\User;
 use App\Support\DaemonJobQueue;
+use App\Support\Deploys\LoadBalancing\AppLoadBalancing;
 use App\Support\Projects\ProjectNetwork;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -42,6 +44,34 @@ final class AppScaling
     public const int MIN_TARGET = 20;
 
     public const int MAX_TARGET = 95;
+
+    public const int MIN_MEMORY_TARGET = 30;
+
+    public const int MAX_MEMORY_TARGET = 95;
+
+    public const int MIN_RPS_TARGET = 5;
+
+    public const int MAX_RPS_TARGET = 100000;
+
+    public const int MIN_P95_TARGET_MS = 50;
+
+    public const int MAX_P95_TARGET_MS = 30000;
+
+    public const int MIN_UP_COOLDOWN = 30;
+
+    public const int MAX_UP_COOLDOWN = 600;
+
+    public const int MIN_DOWN_COOLDOWN = 120;
+
+    public const int MAX_DOWN_COOLDOWN = 3600;
+
+    public const int MIN_STEP = 1;
+
+    public const int MAX_STEP = 10;
+
+    public const int DEFAULT_STEP = 4;
+
+    public const string COMPOSE_SERVICE_PATTERN = '/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$/';
 
     public const array MODES = ['off', 'manual', 'auto'];
 
@@ -81,15 +111,19 @@ final class AppScaling
         return Cache::lock('app-scaling:'.$machine->id.':'.$app, 60);
     }
 
-    /** @return array{mode: string, replicas: int, min: int, max: int, cpuTarget: int, userId: int|null, nodes: list<int>} */
+    /** @return array{mode: string, replicas: int, min: int, max: int, cpuTarget: int, memoryTarget: int|null, rpsTarget: int|null, p95TargetMs: int|null, upCooldownSecs: int, downCooldownSecs: int, maxStep: int, coordinatedRollout: bool, sharedStorage: bool, composeService: string|null, userId: int|null, nodes: list<int>} */
     public static function setting(Machine $machine, string $app): array
     {
         $s = $machine->app_settings[$app]['scaling'] ?? [];
         $s = is_array($s) ? $s : [];
         $int = fn (string $key, int $default) => is_numeric($s[$key] ?? null) ? (int) $s[$key] : $default;
+        $optInt = fn (string $key, int $lo, int $hi) => is_numeric($s[$key] ?? null) ? max($lo, min($hi, (int) $s[$key])) : null;
         // A limit lowered after the app was scaled brings it down to it.
         $most = $s === [] ? self::MAX : self::most($machine);
         $min = max(1, min($most, $int('min', 1)));
+        $composeService = is_string($s['compose_service'] ?? null) && preg_match(self::COMPOSE_SERVICE_PATTERN, $s['compose_service']) === 1
+            ? $s['compose_service']
+            : null;
 
         return [
             'mode' => in_array($s['mode'] ?? null, self::MODES, true) ? $s['mode'] : 'off',
@@ -97,6 +131,15 @@ final class AppScaling
             'min' => $min,
             'max' => max($min, min($most, $int('max', 4))),
             'cpuTarget' => max(self::MIN_TARGET, min(self::MAX_TARGET, $int('cpu_target', self::DEFAULT_TARGET))),
+            'memoryTarget' => $optInt('memory_target', self::MIN_MEMORY_TARGET, self::MAX_MEMORY_TARGET),
+            'rpsTarget' => $optInt('rps_target', self::MIN_RPS_TARGET, self::MAX_RPS_TARGET),
+            'p95TargetMs' => $optInt('p95_target_ms', self::MIN_P95_TARGET_MS, self::MAX_P95_TARGET_MS),
+            'upCooldownSecs' => max(self::MIN_UP_COOLDOWN, min(self::MAX_UP_COOLDOWN, $int('up_cooldown_secs', Autoscaler::UP_COOLDOWN))),
+            'downCooldownSecs' => max(self::MIN_DOWN_COOLDOWN, min(self::MAX_DOWN_COOLDOWN, $int('down_cooldown_secs', Autoscaler::DOWN_COOLDOWN))),
+            'maxStep' => max(self::MIN_STEP, min(self::MAX_STEP, $int('max_step', self::DEFAULT_STEP))),
+            'coordinatedRollout' => (bool) ($s['coordinated_rollout'] ?? false),
+            'sharedStorage' => (bool) ($s['shared_storage'] ?? false),
+            'composeService' => $composeService,
             'userId' => is_int($s['user_id'] ?? null) ? $s['user_id'] : null,
             // Other machines of its project copies may run on.
             'nodes' => array_values(array_unique(array_filter(is_array($s['nodes'] ?? null) ? $s['nodes'] : [], 'is_int'))),
@@ -198,19 +241,35 @@ final class AppScaling
      *
      * @param  array<string, mixed>|null  $spec
      */
-    public static function unsafeReason(Machine $machine, string $app, ?array $spec): ?ScalingReason
+    public static function unsafeReason(Machine $machine, string $app, ?array $spec, ?bool $sharedStorage = null, ?string $composeService = null): ?ScalingReason
     {
         if ($spec === null || ! AppDeploys::isApp($spec)) {
             return ScalingReason::of('Only apps ServerOS builds or runs from an image can run as several copies.');
         }
+        $saved = self::setting($machine, $app);
         if (filled($spec['compose_file'] ?? null)) {
-            return ScalingReason::of('This app runs from a Compose file. Set replicas there instead.');
+            if (! DaemonJobQueue::canScaleCompose($machine)) {
+                return ScalingReason::of('This app runs from a Compose file. Set replicas there instead.');
+            }
+            $targetService = $composeService ?? $saved['composeService'];
+            if ($targetService === null || $targetService === '') {
+                return ScalingReason::of('This app runs from a Compose file. Pick which stateless service in the stack to scale.');
+            }
+            if (self::isDatabaseName($targetService)) {
+                return ScalingReason::of(':service looks like a database service. Only stateless web or API services in a Compose stack can be scaled.', ['service' => $targetService]);
+            }
         }
         if (self::isDatabase($machine, $app, $spec)) {
             return ScalingReason::of('This app is a database. Copies of it would each keep their own data, so it runs as one.');
         }
         if (! empty($spec['volumes'])) {
-            return ScalingReason::of('This app keeps data in volumes, and copies would share it. Keep the data in a database or object storage instead.');
+            // Each counts only once the daemon has it: an older one mounts a
+            // read-only volume writable and ignores shared storage.
+            $allReadOnly = self::allVolumesReadOnly((array) $spec['volumes']) && DaemonJobQueue::canMountReadOnly($machine);
+            $shared = ($sharedStorage ?? $saved['sharedStorage']) && DaemonJobQueue::canShareStorage($machine);
+            if (! $allReadOnly && ! $shared) {
+                return ScalingReason::of('This app keeps data in volumes, and copies would share it. Keep the data in a database or object storage instead.');
+            }
         }
         if (AppSchedules::of($machine, $app) !== []) {
             return ScalingReason::of('This app runs scheduled commands, which have to run once. Move them to an app of their own first.');
@@ -224,6 +283,58 @@ final class AppScaling
         }
 
         return null;
+    }
+
+    /** @param  array<mixed>  $volumes */
+    public static function allVolumesReadOnly(array $volumes): bool
+    {
+        if ($volumes === []) {
+            return true;
+        }
+        foreach ($volumes as $volume) {
+            if (! is_array($volume) || ($volume['read_only'] ?? false) !== true) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Stateless services detected for a Compose app on this machine, excluding
+     * known database service names.
+     *
+     * @return list<string>
+     */
+    public static function composeServices(Machine $machine, string $app): array
+    {
+        $found = [];
+        foreach ((array) ($machine->inventory['services'] ?? []) as $service) {
+            if (! is_array($service)) {
+                continue;
+            }
+            $svc = self::composeServiceOf($service, $app);
+            if ($svc !== null && ! self::isDatabaseName($svc)) {
+                $found[$svc] = true;
+            }
+        }
+
+        $names = array_keys($found);
+        sort($names);
+
+        return $names;
+    }
+
+    public static function isDatabaseName(string $name): bool
+    {
+        $clean = strtolower(preg_replace('/[:@].*$/', '', substr((string) strrchr('/'.$name, '/'), 1)) ?? '');
+        foreach (self::DATABASES as $db) {
+            if ($clean === $db || str_starts_with($clean, $db.'-') || str_starts_with($clean, $db.'_') || str_ends_with($clean, '-'.$db) || str_ends_with($clean, '_'.$db)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -243,9 +354,9 @@ final class AppScaling
      *
      * @param  array<string, mixed>|null  $spec
      */
-    public static function unavailable(Machine $machine, string $app, ?array $spec): ?string
+    public static function unavailable(Machine $machine, string $app, ?array $spec, ?bool $sharedStorage = null, ?string $composeService = null): ?string
     {
-        return self::unavailableReason($machine, $app, $spec)?->translated();
+        return self::unavailableReason($machine, $app, $spec, $sharedStorage, $composeService)?->translated();
     }
 
     /**
@@ -253,13 +364,13 @@ final class AppScaling
      *
      * @param  array<string, mixed>|null  $spec
      */
-    public static function unavailableReason(Machine $machine, string $app, ?array $spec): ?ScalingReason
+    public static function unavailableReason(Machine $machine, string $app, ?array $spec, ?bool $sharedStorage = null, ?string $composeService = null): ?ScalingReason
     {
         if (! DaemonJobQueue::canScale($machine)) {
             return ScalingReason::of(':machine’s daemon is too old to run an app as several copies. It updates itself, or run “sudo serverosd update” on the server.', ['machine' => $machine->name]);
         }
 
-        return self::unsafeReason($machine, $app, $spec);
+        return self::unsafeReason($machine, $app, $spec, $sharedStorage, $composeService);
     }
 
     /** @param  array<string, mixed>  $spec */
@@ -430,18 +541,49 @@ final class AppScaling
     public static function containers(Machine $machine, string $app): array
     {
         $live = AppReleases::live($machine)[$app] ?? null;
+        // A Compose app's copies are its scaled service's containers, named by
+        // Compose (serveros-www-web-1), not by commit like a built app's.
+        $compose = self::setting($machine, $app)['composeService'];
         $keys = [];
         foreach ($machine->inventory['services'] ?? [] as $service) {
-            $release = is_array($service) ? AppReleases::parse($service['name'] ?? null) : null;
+            if (! is_array($service) || ($service['status'] ?? null) !== 'running' || ! is_string($service['key'] ?? null)) {
+                continue;
+            }
+            if ($compose !== null && self::composeServiceOf($service, $app) === $compose) {
+                $keys[] = $service['key'];
+
+                continue;
+            }
+            $release = AppReleases::parse($service['name'] ?? null);
             if ($release === null || $release['app'] !== $app || ($live !== null && $release['commit'] !== $live)) {
                 continue;
             }
-            if (($service['status'] ?? null) === 'running' && is_string($service['key'] ?? null)) {
-                $keys[] = $service['key'];
-            }
+            $keys[] = $service['key'];
         }
 
         return $keys;
+    }
+
+    /**
+     * Which service of the app's Compose stack a container runs, from the
+     * labels the daemon reports or, without them, its Compose name.
+     *
+     * @param  array<mixed>  $service
+     */
+    private static function composeServiceOf(array $service, string $app): ?string
+    {
+        $name = ltrim(is_string($service['name'] ?? null) ? $service['name'] : '', '/');
+        if (is_string($service['compose_service'] ?? null) && $service['compose_service'] !== '') {
+            $ours = ($service['compose_project'] ?? null) === $app || ($service['compose_project'] ?? null) === 'serveros-'.$app
+                || str_starts_with($name, 'serveros-'.$app.'-') || str_starts_with($name, $app.'-');
+
+            return $ours ? $service['compose_service'] : null;
+        }
+        if (preg_match('/^(?:serveros-)?'.preg_quote($app, '/').'-([a-zA-Z0-9][a-zA-Z0-9._-]{0,62})-\d+$/', $name, $m) === 1) {
+            return $m[1];
+        }
+
+        return null;
     }
 
     /**
@@ -472,8 +614,14 @@ final class AppScaling
         // Auto, or copies spread over machines: the daemon keeps as many as
         // run here when the deploy starts.
         $spread = $setting['nodes'] !== [] || AppNodes::rows($machine, $app)->isNotEmpty();
+        $extra = array_filter([
+            'compose_service' => $setting['composeService'],
+            'shared_storage' => $setting['sharedStorage'] ? true : null,
+        ], fn ($v) => $v !== null);
 
-        return $setting['mode'] === 'manual' && ! $spread ? [...$job, 'replicas' => $setting['replicas']] : $job;
+        return $setting['mode'] === 'manual' && ! $spread
+            ? [...$job, 'replicas' => $setting['replicas'], ...$extra]
+            : [...$job, ...$extra];
     }
 
     /**
@@ -498,6 +646,7 @@ final class AppScaling
         if ($user !== null && AppNodes::rows($machine, $app)->isNotEmpty()) {
             app(AppNodes::class)->forget($machine, $app, $user);
         }
+        app(AppLoadBalancing::class)->remove($machine, $app, $user);
         AppScalingEvent::query()->where('machine_id', $machine->id)->where('service', $app)->delete();
         $scaled = false;
         // A note that it was stopped by hand goes too.
@@ -523,6 +672,7 @@ final class AppScaling
         if ($user !== null && AppNodes::rows($machine, $app)->isNotEmpty()) {
             app(AppNodes::class)->forget($machine, $app, $user, tellEntry: false);
         }
+        app(AppLoadBalancing::class)->remove($machine, $app, $user);
         self::changeSettings($machine, $app, function (array $settings) {
             unset($settings['scaling'], $settings['stopped']);
 
@@ -583,12 +733,15 @@ final class AppScaling
      */
     public function restartHere(Machine $machine, string $app, int $from, int $to, User $user, ScalingReason|string $reason, ?array $metrics = null): DaemonJob
     {
-        $job = $this->queue->queue($machine, $user, 'scale', [
+        $setting = self::setting($machine, $app);
+        $job = $this->queue->queue($machine, $user, 'scale', array_filter([
             'type' => 'scale',
             'service' => $app,
             'replicas' => min(self::running($machine, $app), self::most($machine)),
             'drain_secs' => self::DRAIN_SECS,
-        ], $app, 600, trigger: self::TRIGGER, audit: false);
+            'compose_service' => $setting['composeService'],
+            'shared_storage' => $setting['sharedStorage'] ? true : null,
+        ], fn ($v) => $v !== null), $app, 600, trigger: self::TRIGGER, audit: false);
         self::record($machine, $app, 'up', $from, $to, $reason, $metrics, $job);
 
         return $job;
@@ -605,13 +758,19 @@ final class AppScaling
      */
     public function scale(Machine $machine, string $app, int $from, int $to, User $user, string $action, ScalingReason|string $reason, ?array $metrics = null, bool $auto = false): ?DaemonJob
     {
-        $spread = self::setting($machine, $app)['nodes'] !== [] || AppNodes::rows($machine, $app)->isNotEmpty();
+        $setting = self::setting($machine, $app);
+        $extra = array_filter([
+            'compose_service' => $setting['composeService'],
+            'shared_storage' => $setting['sharedStorage'] ? true : null,
+        ], fn ($v) => $v !== null);
+        $spread = $setting['nodes'] !== [] || AppNodes::rows($machine, $app)->isNotEmpty();
         if (! $spread) {
             $job = $this->queue->queue($machine, $user, 'scale', [
                 'type' => 'scale',
                 'service' => $app,
                 'replicas' => $to,
                 'drain_secs' => self::DRAIN_SECS,
+                ...$extra,
             ], $app, 600, trigger: $auto ? self::TRIGGER : null, audit: false);
             self::record($machine, $app, $action, $from, $to, $reason, $metrics, $job, $auto ? null : $user);
 
@@ -642,6 +801,7 @@ final class AppScaling
                 'service' => $app,
                 'replicas' => $plan['here'],
                 'drain_secs' => self::DRAIN_SECS,
+                ...$extra,
             ], $app, 600, trigger: $auto ? self::TRIGGER : null, audit: false);
             $where[] = ScalingReason::of(':count on :machine.', ['count' => $plan['here'], 'machine' => $machine->name]);
         }
@@ -707,7 +867,7 @@ final class AppScaling
      * running.
      *
      * @param  array<string, mixed>  $input
-     * @return array{setting: array{mode: string, replicas: int, min: int, max: int, cpuTarget: int, userId: int|null, nodes: list<int>}, job: DaemonJob|null}
+     * @return array{setting: array<string, mixed>, job: DaemonJob|null}
      *
      * @throws ValidationException
      */
@@ -729,7 +889,7 @@ final class AppScaling
 
     /**
      * @param  array<string, mixed>  $input
-     * @return array{setting: array{mode: string, replicas: int, min: int, max: int, cpuTarget: int, userId: int|null, nodes: list<int>}, job: DaemonJob|null}
+     * @return array{setting: array<string, mixed>, job: DaemonJob|null}
      *
      * @throws ValidationException
      */
@@ -743,6 +903,15 @@ final class AppScaling
             'min' => ['required_if:mode,auto', 'nullable', 'integer', 'between:1,'.$most],
             'max' => ['required_if:mode,auto', 'nullable', 'integer', 'between:1,'.$most, 'gte:min'],
             'cpu_target' => ['required_if:mode,auto', 'nullable', 'integer', 'between:'.self::MIN_TARGET.','.self::MAX_TARGET],
+            'memory_target' => ['sometimes', 'nullable', 'integer', 'between:'.self::MIN_MEMORY_TARGET.','.self::MAX_MEMORY_TARGET],
+            'rps_target' => ['sometimes', 'nullable', 'integer', 'between:'.self::MIN_RPS_TARGET.','.self::MAX_RPS_TARGET],
+            'p95_target_ms' => ['sometimes', 'nullable', 'integer', 'between:'.self::MIN_P95_TARGET_MS.','.self::MAX_P95_TARGET_MS],
+            'up_cooldown_secs' => ['sometimes', 'nullable', 'integer', 'between:'.self::MIN_UP_COOLDOWN.','.self::MAX_UP_COOLDOWN],
+            'down_cooldown_secs' => ['sometimes', 'nullable', 'integer', 'between:'.self::MIN_DOWN_COOLDOWN.','.self::MAX_DOWN_COOLDOWN],
+            'max_step' => ['sometimes', 'nullable', 'integer', 'between:'.self::MIN_STEP.','.self::MAX_STEP],
+            'coordinated_rollout' => ['sometimes', 'boolean'],
+            'shared_storage' => ['sometimes', 'boolean'],
+            'compose_service' => ['sometimes', 'nullable', 'string', 'max:63', 'regex:'.self::COMPOSE_SERVICE_PATTERN],
             'nodes' => ['sometimes', 'nullable', 'array', 'max:'.self::MAX],
             'nodes.*' => ['integer'],
         ], [
@@ -751,13 +920,29 @@ final class AppScaling
             'min.between' => __('Run between 1 and :max copies.', ['max' => $most]),
             'max.between' => __('Run between 1 and :max copies.', ['max' => $most]),
             'cpu_target.between' => __('Aim for between :min% and :max% CPU.', ['min' => self::MIN_TARGET, 'max' => self::MAX_TARGET]),
+            'memory_target.between' => __('Aim for between :min% and :max% memory.', ['min' => self::MIN_MEMORY_TARGET, 'max' => self::MAX_MEMORY_TARGET]),
+            'rps_target.between' => __('Aim for between :min and :max requests per second per copy.', ['min' => self::MIN_RPS_TARGET, 'max' => self::MAX_RPS_TARGET]),
+            'p95_target_ms.between' => __('Aim for between :min ms and :max ms p95 latency.', ['min' => self::MIN_P95_TARGET_MS, 'max' => self::MAX_P95_TARGET_MS]),
+            'compose_service.regex' => __('Pick a valid Compose service name.'),
         ])->validate();
 
         $spec = AppDeploys::spec($machine, $app);
         if ($spec === null) {
             $fail(__(':app has no deploy to scale yet.', ['app' => $app]));
         }
-        if ($data['mode'] !== 'off' && ($reason = self::unavailable($machine, $app, $spec)) !== null) {
+        $before = self::setting($machine, $app);
+        $sharedStorage = array_key_exists('shared_storage', $data) ? (bool) $data['shared_storage'] : $before['sharedStorage'];
+        $composeService = array_key_exists('compose_service', $data)
+            ? (is_string($data['compose_service']) && trim($data['compose_service']) !== '' ? trim($data['compose_service']) : null)
+            : $before['composeService'];
+        $coordinated = array_key_exists('coordinated_rollout', $data) ? (bool) $data['coordinated_rollout'] : $before['coordinatedRollout'];
+        if ($sharedStorage && ! $before['sharedStorage'] && ($reason = DaemonJobQueue::featureRefusal($machine, 'shared_storage')) !== null) {
+            $fail($reason, 'shared_storage');
+        }
+        if ($coordinated && ! $before['coordinatedRollout'] && ($reason = DaemonJobQueue::featureRefusal($machine, 'coordinated_rollout')) !== null) {
+            $fail($reason, 'coordinated_rollout');
+        }
+        if ($data['mode'] !== 'off' && ($reason = self::unavailable($machine, $app, $spec, $sharedStorage, $composeService)) !== null) {
             $fail($reason);
         }
 
@@ -770,9 +955,20 @@ final class AppScaling
             if (! DaemonJobQueue::canRunElsewhere($machine)) {
                 $fail(__(':machine’s daemon is too old to share :app’s requests with other machines. It updates itself, or run “sudo serverosd update” on the server.', ['machine' => $machine->name, 'app' => $app]), 'nodes');
             }
+            $elasticNodeIds = AppElasticNode::query()
+                ->where('machine_id', $machine->id)
+                ->where('service', $app)
+                ->whereIn('state', AppElasticNode::ACTIVE)
+                ->whereNotNull('node_machine_id')
+                ->pluck('node_machine_id')
+                ->map(fn ($v) => (int) $v)
+                ->all();
             foreach ($nodes as $id) {
                 $node = $usable->get($id);
                 if ($node === null) {
+                    if (in_array($id, $elasticNodeIds, true)) {
+                        continue;
+                    }
                     $fail(__('Pick machines of the app’s project whose private network is up.'), 'nodes');
                 }
                 match (AppNodes::clash($node, $app, $machine)) {
@@ -782,6 +978,9 @@ final class AppScaling
                 };
                 if (! DaemonJobQueue::canRunElsewhere($node)) {
                     $fail(__(':machine’s daemon is too old to run copies for another machine. It updates itself, or run “sudo serverosd update” on the server.', ['machine' => $node->name]), 'nodes');
+                }
+                if ($sharedStorage && ($reason = DaemonJobQueue::featureRefusal($node, 'shared_storage')) !== null) {
+                    $fail($reason, 'nodes');
                 }
             }
         }
@@ -829,53 +1028,125 @@ final class AppScaling
             }
         }
 
-        $old = $machine->app_settings;
-        $before = self::setting($machine, $app);
-        $settings = $machine->app_settings ?? [];
-        $settings[$app] = $settings[$app] ?? [];
-        $settings[$app]['scaling'] = array_filter([
+        $old = is_array($machine->app_settings[$app]['scaling'] ?? null) ? $machine->app_settings[$app]['scaling'] : null;
+        $memoryTarget = array_key_exists('memory_target', $data) ? ($data['memory_target'] === null ? null : (int) $data['memory_target']) : $before['memoryTarget'];
+        $rpsTarget = array_key_exists('rps_target', $data) ? ($data['rps_target'] === null ? null : (int) $data['rps_target']) : $before['rpsTarget'];
+        $p95TargetMs = array_key_exists('p95_target_ms', $data) ? ($data['p95_target_ms'] === null ? null : (int) $data['p95_target_ms']) : $before['p95TargetMs'];
+        $upCooldownSecs = array_key_exists('up_cooldown_secs', $data) && $data['up_cooldown_secs'] !== null ? (int) $data['up_cooldown_secs'] : $before['upCooldownSecs'];
+        $downCooldownSecs = array_key_exists('down_cooldown_secs', $data) && $data['down_cooldown_secs'] !== null ? (int) $data['down_cooldown_secs'] : $before['downCooldownSecs'];
+        $maxStep = array_key_exists('max_step', $data) && $data['max_step'] !== null ? (int) $data['max_step'] : $before['maxStep'];
+        $coordinatedRollout = array_key_exists('coordinated_rollout', $data) ? (bool) $data['coordinated_rollout'] : $before['coordinatedRollout'];
+
+        $scaling = array_filter([
             'mode' => $data['mode'],
             'replicas' => $data['mode'] === 'manual' ? (int) $data['replicas'] : null,
             'min' => $data['mode'] === 'auto' ? (int) $data['min'] : ($before['mode'] === 'auto' ? $before['min'] : null),
             'max' => $data['mode'] === 'auto' ? (int) $data['max'] : ($before['mode'] === 'auto' ? $before['max'] : null),
             'cpu_target' => $data['mode'] === 'auto' ? (int) $data['cpu_target'] : ($before['mode'] === 'auto' ? $before['cpuTarget'] : null),
+            'memory_target' => $data['mode'] === 'auto' ? $memoryTarget : null,
+            'rps_target' => $data['mode'] === 'auto' ? $rpsTarget : null,
+            'p95_target_ms' => $data['mode'] === 'auto' ? $p95TargetMs : null,
+            'up_cooldown_secs' => $upCooldownSecs !== Autoscaler::UP_COOLDOWN ? $upCooldownSecs : null,
+            'down_cooldown_secs' => $downCooldownSecs !== Autoscaler::DOWN_COOLDOWN ? $downCooldownSecs : null,
+            'max_step' => $maxStep !== self::DEFAULT_STEP ? $maxStep : null,
+            'coordinated_rollout' => $coordinatedRollout ? true : null,
+            'shared_storage' => $sharedStorage ? true : null,
+            'compose_service' => $composeService,
             // The autoscaler sends its jobs as whoever set it: auto-scaling,
             // and starting again copies that stopped.
             'user_id' => $data['mode'] !== 'off' ? $user->id : null,
             'nodes' => $nodes === [] ? null : $nodes,
         ], fn ($v) => $v !== null);
-        if ($data['mode'] === 'off') {
-            unset($settings[$app]['scaling']);
+        // Turning scaling off clears the load balancer setting before the
+        // row is removed. The load balancer lock is held from that write to
+        // the removal, or to the rollback when the scale request is refused,
+        // so no sync can hand the row and its billed resources to the
+        // default driver in between.
+        $lbLock = $data['mode'] === 'off' ? AppLoadBalancing::lock($machine, $app) : null;
+        try {
+            $lbLock?->block(20);
+        } catch (LockTimeoutException) {
+            $fail(__('Another load balancer update is already running. Try again in a moment.'));
         }
-        $machine->forceFill(['app_settings' => $settings])->save();
-        // New machines join the project's network.
-        if ($moved && ($project = AppNodes::project($machine, $app)) !== null) {
-            app(ProjectNetwork::class)->sync($project, $user);
-        }
+        try {
+            // Written under the machine row's lock, keeping the load balancer
+            // and cloud worker settings as they are in the database then: they
+            // have their own writers, which may have saved since this was read.
+            // $removed is what turning scaling off took away, for the rollback.
+            $removed = [];
+            self::changeSettings($machine, $app, function (array $settings) use ($scaling, $data, &$removed) {
+                if ($data['mode'] === 'off') {
+                    $current = is_array($settings['scaling'] ?? null) ? $settings['scaling'] : [];
+                    $removed = array_filter(['lb' => $current['lb'] ?? null, 'elastic' => $current['elastic'] ?? null], 'is_array');
+                    unset($settings['scaling']);
 
-        $job = null;
-        if ($want !== $running || $moved) {
-            $reason = match ($data['mode']) {
-                'off' => ScalingReason::of('Scaling was turned off, so the app runs as one copy again.'),
-                'manual' => $want === 1 ? ScalingReason::of('Set to 1 copy.') : ScalingReason::of('Set to :count copies.', ['count' => $want]),
-                default => $want === $running
-                    ? ScalingReason::of('The machines it runs on changed.')
-                    : ($want < $running
-                    ? ScalingReason::of('Auto-scaling was set to :min to :max copies, fewer than run now.', ['min' => (int) $data['min'], 'max' => (int) $data['max']])
-                    : ScalingReason::of('Auto-scaling was set to :min to :max copies, more than run now.', ['min' => (int) $data['min'], 'max' => (int) $data['max']])),
-            };
-            try {
-                $job = $this->scale($machine, $app, $running, $want, $user, 'manual', $reason);
-            } catch (RuntimeException $e) {
-                $machine->forceFill(['app_settings' => $old])->save();
-                $fail($e->getMessage());
+                    return $settings;
+                }
+                $current = is_array($settings['scaling'] ?? null) ? $settings['scaling'] : [];
+                $settings['scaling'] = array_filter([
+                    ...$scaling,
+                    'lb' => is_array($current['lb'] ?? null) ? $current['lb'] : null,
+                    'elastic' => is_array($current['elastic'] ?? null) ? $current['elastic'] : null,
+                ], fn ($v) => $v !== null);
+
+                return $settings;
+            });
+            // New machines join the project's network.
+            if ($moved && ($project = AppNodes::project($machine, $app)) !== null) {
+                app(ProjectNetwork::class)->sync($project, $user);
             }
-        } elseif ($before['mode'] !== $data['mode'] || $data['mode'] === 'auto') {
-            self::record($machine, $app, 'manual', $running, $running, match ($data['mode']) {
-                'off' => ScalingReason::of('Scaling was turned off.'),
-                'manual' => $want === 1 ? ScalingReason::of('Set to 1 copy.') : ScalingReason::of('Set to :count copies.', ['count' => $want]),
-                default => ScalingReason::of('Auto-scaling is on: :min to :max copies, aiming for :target% CPU a copy.', ['min' => (int) $data['min'], 'max' => (int) $data['max'], 'target' => (int) $data['cpu_target']]),
-            }, user: $user);
+
+            $job = null;
+            if ($want !== $running || $moved) {
+                $reason = match ($data['mode']) {
+                    'off' => ScalingReason::of('Scaling was turned off, so the app runs as one copy again.'),
+                    'manual' => $want === 1 ? ScalingReason::of('Set to 1 copy.') : ScalingReason::of('Set to :count copies.', ['count' => $want]),
+                    default => $want === $running
+                        ? ScalingReason::of('The machines it runs on changed.')
+                        : ($want < $running
+                        ? ScalingReason::of('Auto-scaling was set to :min to :max copies, fewer than run now.', ['min' => (int) $data['min'], 'max' => (int) $data['max']])
+                        : ScalingReason::of('Auto-scaling was set to :min to :max copies, more than run now.', ['min' => (int) $data['min'], 'max' => (int) $data['max']])),
+                };
+                try {
+                    $job = $this->scale($machine, $app, $running, $want, $user, 'manual', $reason);
+                } catch (RuntimeException $e) {
+                    // Back to the scaling it had. Load balancer and cloud worker
+                    // settings saved since win; those this save took away (turning
+                    // scaling off) come back as they were.
+                    self::changeSettings($machine, $app, function (array $settings) use ($old, $removed) {
+                        $current = is_array($settings['scaling'] ?? null) ? $settings['scaling'] : [];
+                        $restored = $old === null ? [] : $old;
+                        foreach (['lb', 'elastic'] as $key) {
+                            unset($restored[$key]);
+                            if (is_array($current[$key] ?? null)) {
+                                $restored[$key] = $current[$key];
+                            } elseif (isset($removed[$key])) {
+                                $restored[$key] = $removed[$key];
+                            }
+                        }
+                        if ($restored === []) {
+                            unset($settings['scaling']);
+                        } else {
+                            $settings['scaling'] = $restored;
+                        }
+
+                        return $settings;
+                    });
+                    $fail($e->getMessage());
+                }
+            } elseif ($before['mode'] !== $data['mode'] || $data['mode'] === 'auto') {
+                self::record($machine, $app, 'manual', $running, $running, match ($data['mode']) {
+                    'off' => ScalingReason::of('Scaling was turned off.'),
+                    'manual' => $want === 1 ? ScalingReason::of('Set to 1 copy.') : ScalingReason::of('Set to :count copies.', ['count' => $want]),
+                    default => ScalingReason::of('Auto-scaling is on: :min to :max copies, aiming for :target% CPU a copy.', ['min' => (int) $data['min'], 'max' => (int) $data['max'], 'target' => (int) $data['cpu_target']]),
+                }, user: $user);
+            }
+            // Only once the save stands: a rejected one keeps its load balancer.
+            if ($data['mode'] === 'off') {
+                app(AppLoadBalancing::class)->removeHeld($machine, $app, $user);
+            }
+        } finally {
+            $lbLock?->release();
         }
 
         return ['setting' => self::setting($machine, $app), 'job' => $job];
@@ -886,7 +1157,7 @@ final class AppScaling
      * on each, and why one can't be picked; also machines with copies, or
      * picked before, that can't be any more, so they can be unpicked.
      *
-     * @param  array{mode: string, replicas: int, min: int, max: int, cpuTarget: int, userId: int|null, nodes: list<int>}  $setting
+     * @param  array{nodes: list<int>}  $setting
      * @return array{inProject: bool, nodes: array<int, array<string, mixed>>}
      */
     private static function nodeProps(Machine $machine, string $app, array $setting): array
@@ -927,20 +1198,35 @@ final class AppScaling
         $keys = self::containers($machine, $app);
         $pending = self::pending($machine, $app);
         $setting = self::setting($machine, $app);
+        $groups = Autoscaler::groups($machine, $app);
+        $now = now()->getTimestamp();
+        $total = self::total($machine, $app);
+        $traffic = Autoscaler::traffic($machine, $app, $total, $now, $setting['downCooldownSecs']);
+        $volumes = is_array($spec['volumes'] ?? null) ? $spec['volumes'] : [];
 
         return [
             'setting' => [...$setting, 'userId' => null],
-            'running' => self::total($machine, $app),
+            'running' => $total,
             'here' => self::running($machine, $app),
             // Copies on other machines, once a daemon release runs them.
             ...(filled(config('daemon.multi_server_since')) ? self::nodeProps($machine, $app, $setting) : []),
+            'loadBalancer' => app(AppLoadBalancing::class)->props($machine, $app),
+            'elastic' => app(ElasticNodes::class)->props($machine, $app),
             'changing' => AppNodes::busy($machine, $app),
             'seen' => count($keys),
             'unavailable' => self::unavailable($machine, $app, $spec),
+            'hasVolumes' => $volumes !== [],
+            'readOnlyVolumes' => $volumes !== [] && self::allVolumesReadOnly($volumes),
+            'isCompose' => filled($spec['compose_file'] ?? null),
+            'canScaleCompose' => DaemonJobQueue::canScaleCompose($machine),
+            'composeServices' => filled($spec['compose_file'] ?? null) ? self::composeServices($machine, $app) : [],
             'pending' => $pending === null ? null : ['id' => $pending->id, 'replicas' => $pending->command['job']['replicas'] ?? null, 'state' => $pending->state],
             'fits' => self::fits($machine, $app, $keys),
             'perCopyMb' => self::perCopyMb($machine, $app, $keys),
-            'cpu' => Autoscaler::utilization($machine, $app, Autoscaler::groups($machine, $app), now()->getTimestamp() - 120),
+            'cpu' => Autoscaler::utilization($machine, $app, $groups, $now - 120),
+            'memory' => Autoscaler::memoryUtilization($machine, $app, $groups, $now - 120),
+            'rps' => $traffic['rps'],
+            'p95' => $traffic['p95'],
             'max' => self::most($machine),
             'events' => AppScalingEvent::query()->with(['job:id,state,error', 'user:id,name'])
                 ->where('machine_id', $machine->id)->where('service', $app)

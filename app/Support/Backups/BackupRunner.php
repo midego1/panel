@@ -203,8 +203,12 @@ class BackupRunner
             : 'Nothing ServerOS manages on it has data to back up. Deploy or adopt an app or database first.';
     }
 
-    /** @throws RuntimeException */
-    public function run(Machine $machine, User $user, string $trigger): int
+    /**
+     * @param  string|null  $only  back up just this service
+     *
+     * @throws RuntimeException
+     */
+    public function run(Machine $machine, User $user, string $trigger, ?string $only = null): int
     {
         if (($reason = $this->unavailable($machine)) !== null) {
             throw new RuntimeException($reason);
@@ -216,6 +220,9 @@ class BackupRunner
         $started = 0;
 
         foreach ($machine->backupableServices() as $service) {
+            if ($only !== null && $service['key'] !== $only) {
+                continue;
+            }
             $backup = $machine->backups()->create([
                 'backup_destination_id' => $destination->id,
                 'service' => $service['key'],
