@@ -132,6 +132,7 @@ test('tools are listed by what the connection and role allow', function () {
 });
 
 test('update_backup_settings sets how many backups the machine keeps, once its daemon can', function () {
+    config()->set('daemon.backup_keep_since', null);
     [$workspace, $machine, $key] = backupLogSetup();
     $machine->forceFill(['backup_destination_id' => backupLogS3($workspace)->id, 'backup_schedule' => 'daily', 'daemon_version' => '0.1.1-pre.53'])->save();
 

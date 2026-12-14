@@ -64,6 +64,18 @@ final class FakeOpenBao
     /** @var array<string, int> newest versions by metadata path (secret/metadata/shop) */
     public array $versions = [];
 
+    /** @var array<string, string> when each secret was made, by metadata path: a new one is a secret deleted and made again */
+    public array $created = [];
+
+    /** @var array<string, string> the newest version's deletion_time, by metadata path */
+    public array $deleted = [];
+
+    /** @var list<string> metadata paths whose newest version is destroyed */
+    public array $destroyed = [];
+
+    /** @var (\Closure(string): void)|null called as a version is read, with its metadata path: something that happens meanwhile */
+    public ?\Closure $whileReadingVersion = null;
+
     /** @var list<string> API paths the token's policy can't read */
     public array $unreadable = [];
 
@@ -116,6 +128,7 @@ final class FakeOpenBao
             'method' => $method,
             'host' => (string) ($url['host'] ?? ''),
             'path' => $path,
+            'query' => (string) ($url['query'] ?? ''),
             'token' => $token,
             'namespace' => $request->header('X-Vault-Namespace')[0] ?? null,
             'wrap' => $request->header('X-Vault-Wrap-TTL')[0] ?? null,
@@ -149,7 +162,13 @@ final class FakeOpenBao
     /** A secret's metadata: its newest version, never a value. */
     private function version(string $path): PromiseInterface
     {
-        return Http::response(['data' => ['current_version' => $this->versions[$path], 'versions' => []]]);
+        if ($this->whileReadingVersion !== null) {
+            ($this->whileReadingVersion)($path);
+        }
+
+        $newest = ['deletion_time' => $this->deleted[$path] ?? '', 'destroyed' => in_array($path, $this->destroyed, true)];
+
+        return Http::response(['data' => ['current_version' => $this->versions[$path], 'created_time' => $this->created[$path] ?? '', 'versions' => [(string) $this->versions[$path] => $newest]]]);
     }
 
     /** A read of a secret: its keys, or, asked for wrapped, only a single-use token for them. */

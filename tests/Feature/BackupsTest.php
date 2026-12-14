@@ -520,6 +520,8 @@ test('only the backups still kept on the machine can be restored', function () {
 });
 
 test('while no daemon release can keep another number, the page doesn’t offer one and a request says it can’t be chosen yet', function () {
+    // Set empty: no release named.
+    config()->set('daemon.backup_keep_since', null);
     [$workspace, $machine, $base] = backupWorkspace();
     $destination = s3Destination($workspace);
     $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => '0.1.1-pre.53'])->save();
@@ -558,6 +560,21 @@ test('once a daemon release can, a machine on an older daemon is told to update 
         ->assertSessionHasErrors(['keep' => 'game-box keeps the last 7 backups of each service. Update its daemon to choose a different number.']);
     expect($machine->fresh()->backup_keep)->toBe(7);
 });
+
+test('unless told otherwise, the panel takes v0.1.1-pre.59 as the first daemon release that keeps another number', function (string $version, bool $canChoose) {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => $version])->save();
+
+    $this->actingAs($workspace->owner)->get($base.'/backups')
+        ->assertInertia(fn (Assert $page) => $page->where('keepReleased', true)->where('machines.0.canChooseKeep', $canChoose)->etc());
+    $response = $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", ['destination_id' => $destination->id, 'schedule' => 'daily', 'keep' => 2]);
+    $canChoose ? $response->assertSessionHasNoErrors() : $response->assertSessionHasErrors(['keep' => 'game-box keeps the last 7 backups of each service. Update its daemon to choose a different number.']);
+    expect($machine->fresh()->backup_keep)->toBe($canChoose ? 2 : 7);
+})->with([
+    'the release before' => ['v0.1.1-pre.58', false],
+    'that release' => ['v0.1.1-pre.59', true],
+]);
 
 test('the oldest backup a machine keeps can’t be restored on a daemon whose pre-restore snapshot would remove it', function () {
     [$workspace, $machine, $base] = backupWorkspace();
