@@ -67,6 +67,7 @@ class IntegrationAccountController extends Controller
                 'logo' => $entry['logo'] ?? $provider->key(),
                 'label' => $integration->label,
                 'status' => $integration->status,
+                'attention' => $provider->attention($integration) !== null,
                 'summary' => $provider->summary($integration),
                 'facts' => $provider->facts($integration),
                 'lastCheckedAt' => $integration->last_checked_at?->toIso8601String(),

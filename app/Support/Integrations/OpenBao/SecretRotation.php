@@ -42,8 +42,13 @@ final class SecretRotation
         $references = array_filter((array) ($job->command['job']['env'] ?? []), fn (mixed $value) => is_string($value) && str_starts_with($value, SecretReferences::SCHEME));
         if ($references !== []) {
             $read = Activity::query()->where('workspace_id', $workspace)->where('action', 'secret.read')->where('meta->job', $job->id)->latest('id')->first();
-            $versions = self::versions($read?->meta['versions'] ?? null);
-            if ($read !== null && $versions !== []) {
+            // The read is written once the gateway took the job, so a quick deploy can report before it:
+            // DaemonJobQueue::send() calls this again once it's written.
+            if ($read === null) {
+                return;
+            }
+            $versions = self::versions($read->meta['versions'] ?? null);
+            if ($versions !== []) {
                 $from = $read->meta['integration'] ?? null;
                 $entry = ['machine' => $job->machine_id, 'service' => $job->service, 'job' => $job->id, 'versions' => $versions, 'newer' => []];
             }
@@ -51,16 +56,14 @@ final class SecretRotation
         $key = $job->machine_id.':'.$job->service;
         foreach ($accounts as $account) {
             $id = $account->id;
-            // Only an account that gets the app, or has it to forget, needs its row locked. Deciding
-            // that unlocked is safe: only another deploy of this app adds it. If that one's write
-            // lands after this read, the result is the same as handling this deploy first and the
-            // other second, an order a lock allows too, whichever of the two finished first. At
-            // worst the account keeps an older deploy's versions, so a check can say a secret
-            // changed for an app that no longer reads it, until its next deploy.
-            if (($entry === null || $id !== $from) && ! array_key_exists($key, self::apps($account))) {
-                continue;
-            }
-            self::change($id, function (array $apps) use ($id, $from, $entry, $key): array {
+            // Every account, with its row locked and read again: one that looked as if it had nothing to forget
+            // may get an older deploy's entry written any moment, and only this lock orders that write and this one.
+            self::change($id, function (array $apps) use ($id, $from, $entry, $key, $job): array {
+                // Under the lock: a deploy or rollback of the app that finished after this one owns the entry, and this
+                // deploy's own entry, written already, may hold changes a check saw since.
+                if (self::superseded($job) || ($apps[$key]['job'] ?? null) === $job->id) {
+                    return $apps;
+                }
                 if ($entry !== null && $id === $from) {
                     $apps[$key] = $entry;
                 } else {
@@ -70,6 +73,13 @@ final class SecretRotation
                 return $apps;
             });
         }
+    }
+
+    /** Whether a deploy or rollback of the same app finished after $job, so what's live isn't $job any more. */
+    private static function superseded(DaemonJob $job): bool
+    {
+        return DaemonJob::query()->where('machine_id', $job->machine_id)->where('service', $job->service)->whereIn('kind', ['deploy', 'rollback'])
+            ->where('state', 'succeeded')->whereKeyNot($job->id)->where('finished_at', '>', $job->fromDateTime($job->finished_at ?? now()))->exists();
     }
 
     /**
