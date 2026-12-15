@@ -158,10 +158,12 @@ final class SecretRotation
         $unreadable = [];
         $unknown = [];
         $waiting = 0;
+        $applied = false;
         // Applied only if no check that started later has been applied already (a manual secrets:check next to the
         // scheduled one). That orders checks by their start, not by when each secret was read: one that started later but
         // read a secret earlier can still put back an older state for it until the next check. It only drives notices.
-        self::change($integration->id, function (array $apps) use ($integration, $now, $sampled, &$changed, &$unreadable, &$unknown, &$waiting): array {
+        self::change($integration->id, function (array $apps) use ($integration, $now, $sampled, &$changed, &$unreadable, &$unknown, &$waiting, &$applied): array {
+            $applied = true;
             foreach ($apps as $key => $app) {
                 $machine = Machine::query()->where('workspace_id', $integration->workspace_id)->find($app['machine']);
                 if ($machine === null) {
@@ -229,6 +231,11 @@ final class SecretRotation
 
             return $apps;
         }, $asked);
+        // A check that started later was applied first: this one changed nothing, so it counts what that one kept.
+        if (! $applied) {
+            $kept = Integration::query()->find($integration->id);
+            $waiting = $kept === null ? 0 : count(self::waiting($kept));
+        }
 
         // `newer` is kept already, so a change one app can't say is reported, never left to stop the others'.
         foreach ($changed as [$machine, $app, $grown]) {

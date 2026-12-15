@@ -755,6 +755,27 @@ test('an older look at a secret applied after a newer one, by two checks at once
         ->and(Activity::query()->where('action', 'secret.changed')->count())->toBe(1);
 });
 
+test('a check applied after one that started later counts the apps that one kept', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+
+    // Before the first check writes, a second one reads version 4 and keeps it as newer.
+    $bao->whileReadingVersion = function () use ($bao) {
+        $bao->whileReadingVersion = null;
+        $bao->versions['secret/metadata/shop'] = 4;
+        test()->artisan('secrets:check')->assertSuccessful();
+    };
+
+    expect(SecretRotation::check($account->refresh()))->toBe(1)
+        ->and(SecretRotation::waiting($account->refresh()))->toHaveCount(1);
+});
+
 test('an older answer that a secret was deleted, applied after a newer one that it was undeleted, changes nothing', function () {
     $bao = secretsBao();
     $bao->versions = ['secret/metadata/shop' => 3];
