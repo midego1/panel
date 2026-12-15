@@ -11,6 +11,7 @@ use App\Support\Monitors\HostResolver;
 use App\Support\Updates\PanelBackupCipher;
 use App\Support\Updates\PanelBackups;
 use App\Support\Updates\PanelOffsite;
+use App\Support\Updates\WholeTar;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -193,9 +194,10 @@ test('a backup goes up encrypted, in parts once it’s big, and only this instal
     ];
     $offsite = new PanelOffsite(app(HostResolver::class), 64 * 1024);
 
-    $small = $offsite->send(SealedBackups::stream(SealedBackups::tar('small backup')), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261203-031700');
+    $tar = SealedBackups::tar('small backup');
+    $small = $offsite->send(SealedBackups::stream($tar), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261203-031700');
     expect($small['key'])->toBe('team/serveros-panel/install-1/20261203-031700.tar.enc')
-        ->and(SealedBackups::open($bucket->objects[$small['key']], $made['key']))->toBe(SealedBackups::tar('small backup'))
+        ->and(SealedBackups::open($bucket->objects[$small['key']], $made['key']))->toBe($tar)
         ->and($bucket->requests)->toBe(['PUT /team/serveros-panel/install-1/20261203-031700.tar.enc'])
         ->and($bucket->objects)->toHaveCount(6);
 
@@ -237,10 +239,32 @@ test('a backup that ends early is never sent, so it can’t replace a good one',
             ->toThrow(RuntimeException::class, 'The backup from the server ended early, so it wasn’t sent.');
     }
 
+    // Cut short inside a file's empty blocks: it ends like a whole tar, but the file isn't all there.
+    $cut = substr(SealedBackups::tar(random_bytes(2048).str_repeat("\0", 100 * 1024)), 0, 512 + 2048 + 64 * 1024);
+    expect(substr($cut, -1024))->toBe(str_repeat("\0", 1024))
+        ->and(fn () => $offsite->send(SealedBackups::stream($cut), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261203-031700'))
+        ->toThrow(RuntimeException::class, 'The backup from the server ended early, so it wasn’t sent.');
+
     expect($bucket->objects)->toBe([])
         ->and($bucket->uploads)->toBe([])
         ->and($bucket->requests)->toContain('DELETE /backups/serveros-panel/install-1/20261203-031700.tar.enc?uploadId=upload-0')
+        ->and(collect($bucket->requests)->filter(fn ($r) => str_starts_with($r, 'DELETE'))->count())->toBe(count(array_filter($bucket->requests, fn ($r) => str_ends_with($r, '?uploads='))))
         ->and(collect($bucket->requests)->filter(fn ($r) => $r === 'PUT /backups/serveros-panel/install-1/20261203-031700.tar.enc'))->toBeEmpty();
+});
+
+test('a tar is whole only once every file and then its end arrived', function () {
+    $tar = SealedBackups::tar($dump = random_bytes(2048).str_repeat("\0", 100 * 1024));
+    $whole = fn (string $bytes): bool => tap(new WholeTar, fn (WholeTar $check) => array_map($check->add(...), str_split($bytes, 1000)))->whole();
+
+    // The header says how much of database.dump follows, so its empty blocks never end the tar.
+    $end = 512 + (int) ceil(strlen($dump) / 512) * 512;
+    expect($whole($tar))->toBeTrue()
+        ->and($whole($tar.str_repeat("\0", 512)))->toBeTrue()
+        ->and(collect(range(0, $end + 512, 512))->contains(fn (int $at) => $whole(substr($tar, 0, $at))))->toBeFalse()
+        ->and($whole(substr($tar, 0, $end + 1024)))->toBeTrue()
+        ->and($whole(str_repeat("\0", 1024)))->toBeFalse()
+        ->and($whole($tar.'more'))->toBeFalse()
+        ->and($whole(str_repeat('not a tar', 512)))->toBeFalse();
 });
 
 test('a backup that doesn’t get there removes nothing, and a part that fails, however it fails, calls the upload off', function () {

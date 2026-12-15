@@ -26,9 +26,6 @@ final class PanelOffsite
 
     private const int TRIES = 3;
 
-    /** A tar ends with two empty 512-byte blocks. */
-    private const int TAR_END = 1024;
-
     public function __construct(private readonly HostResolver $resolver, private readonly int $partBytes = self::PART_BYTES) {}
 
     public static function folder(string $installId): string
@@ -37,8 +34,9 @@ final class PanelOffsite
     }
 
     /**
-     * Encrypts and uploads the backup. When the tar doesn't end the way a
-     * whole one does, nothing is sent: a short backup never looks whole.
+     * Encrypts and uploads the backup. When the tar isn't whole (a file or
+     * its end cut short, see WholeTar), its last piece is never encrypted or
+     * sent: a short backup never looks whole.
      *
      * @param  resource  $in  the backup, as a tar of database.dump, storage.tar.gz and env
      * @param  Settings  $settings
@@ -53,8 +51,7 @@ final class PanelOffsite
 
         $buffer = '';
         $bytes = 0;
-        $size = 0;
-        $tail = '';
+        $tar = new WholeTar;
         $uploadId = null;
         $etags = [];
         try {
@@ -68,10 +65,9 @@ final class PanelOffsite
                     $etags[$number] = $this->retry(fn () => $bucket->uploadPart($key, $uploadId, $number, substr($buffer, 0, $this->partBytes)));
                     $buffer = substr($buffer, $this->partBytes);
                 }
-            }, $public, function (string $chunk, bool $last) use (&$size, &$tail): void {
-                $size += strlen($chunk);
-                $tail = substr($tail.$chunk, -self::TAR_END);
-                if ($last && ($size < self::TAR_END || $size % 512 !== 0 || $tail !== str_repeat("\0", self::TAR_END))) {
+            }, $public, function (string $chunk, bool $last) use ($tar): void {
+                $tar->add($chunk);
+                if ($last && ! $tar->whole()) {
                     throw new RuntimeException('The backup from the server ended early, so it wasn’t sent.');
                 }
             });
