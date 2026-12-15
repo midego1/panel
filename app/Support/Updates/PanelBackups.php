@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use RuntimeException;
 
 /**
  * When the server backs the install up, and how many backups it keeps. The
@@ -127,10 +128,20 @@ final class PanelBackups
         return self::settings() + [
             'updater' => PanelUpdates::updaterSeen(),
             'offsite' => [
-                'key' => $offsite['public_key'] === null ? null : PanelBackupCipher::fingerprint($offsite['public_key']),
-                'pendingKey' => $offsite['pending_key'] === null ? null : PanelBackupCipher::fingerprint($offsite['pending_key']),
+                'key' => self::fingerprint($offsite['public_key']),
+                'pendingKey' => self::fingerprint($offsite['pending_key']),
             ],
         ];
+    }
+
+    /** A damaged key shows as no key, so the settings still open and a new one can be made. */
+    private static function fingerprint(?string $public): ?string
+    {
+        try {
+            return $public === null ? null : PanelBackupCipher::fingerprint($public);
+        } catch (RuntimeException) {
+            return null;
+        }
     }
 
     /**

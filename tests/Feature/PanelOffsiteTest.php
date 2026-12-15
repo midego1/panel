@@ -172,6 +172,14 @@ test('backups only go to a destination in a workspace the install’s admin owns
     expect(PanelBackups::offsite()['destination']?->is($theirs))->toBeTrue();
 });
 
+test('a damaged key shows as no key, and the settings still open', function () {
+    $workspace = Workspace::factory()->create();
+    DB::table('install_identity')->where('id', 1)->update(['backup_public_key' => 'damaged', 'backup_public_key_pending' => base64_encode('short')]);
+
+    $this->actingAs($workspace->owner)->get($workspace->url().'/settings/general')->assertOk()
+        ->assertInertia(fn (Assert $page) => $page->where('panelBackups.offsite.key', null)->where('panelBackups.offsite.pendingKey', null));
+});
+
 test('a backup goes up encrypted, in parts once it’s big, and only this install’s oldest are removed once it’s whole', function () {
     $bucket = FakeS3Bucket::fake();
     $made = PanelBackupCipher::makeKey();
