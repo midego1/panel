@@ -37,8 +37,10 @@ use App\Support\Logs\LogSkipRules;
 use App\Support\Machines\CloudflareTunnel;
 use App\Support\Machines\DaemonUpdateNotices;
 use App\Support\Machines\InventoryShape;
+use App\Support\Machines\MachineClones;
 use App\Support\Machines\MachineDisks;
 use App\Support\Machines\MachineMetadata;
+use App\Support\Machines\MachineMoves;
 use App\Support\Machines\MachineVitals;
 use App\Support\Machines\PackageUpdates;
 use App\Support\Machines\Readme\MachineReadmes;
@@ -132,6 +134,14 @@ class DaemonGatewayController extends Controller
 
         if (is_string($versionBefore) && $versionBefore !== $machine->daemon_version) {
             app(DaemonUpdateNotices::class)->updated($machine, $versionBefore, $machine->daemon_version);
+        }
+
+        // A machine back from restarting with another's copy takes that machine's row now,
+        // before it reports anything, so its reports land there.
+        try {
+            $machine = app(MachineMoves::class)->saidHello($machine);
+        } catch (Throwable $e) {
+            report($e);
         }
 
         $reported = array_filter(
@@ -393,10 +403,10 @@ class DaemonGatewayController extends Controller
                         $changes['proxy'] = $payload['result']['proxy'];
                     }
 
-                    if ($state === 'succeeded' && $job->kind === 'firewall_rule' && is_array($payload['result']['firewall'] ?? null)) {
+                    if ($state === 'succeeded' && $job->kind === 'firewall_rule' && ($firewall = InventoryShape::firewall($payload['result']['firewall'] ?? null)) !== null) {
                         $inventory = $changes['inventory'] ?? $machine->inventory;
                         if (is_array($inventory)) {
-                            $changes['inventory'] = [...$inventory, 'firewall' => $payload['result']['firewall']];
+                            $changes['inventory'] = [...$inventory, 'firewall' => $firewall];
                         }
                     }
 
@@ -692,6 +702,14 @@ class DaemonGatewayController extends Controller
             }
             if (in_array($job->kind, ['service_exec', 'adopt', 'unadopt'], true)) {
                 app(DokployData::class)->jobFinished($job);
+            }
+            // A move moves on, and its trouble never stops what follows either.
+            if (in_array($job->kind, ['backup_receiver', 'deploy', 'backup_to', 'restore', 'service_action', 'service_remove', 'firewall_rule', 'tunnel', ...MachineClones::KINDS], true)) {
+                try {
+                    app(MachineMoves::class)->jobFinished($job);
+                } catch (Throwable $e) {
+                    report($e);
+                }
             }
             PointCloudflareDomains::afterJob($job);
             app(SentryReleases::class)->jobFinished($job);
