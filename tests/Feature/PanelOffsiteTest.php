@@ -68,7 +68,15 @@ test('only the install’s admin can make or confirm a recovery key', function (
     expect(PanelBackups::offsite())->public_key->toBeNull()->pending_key->toBeNull();
 });
 
+/** Whether any saved session holds $needle. The database driver keeps each one base64-encoded. */
+function sessionsHold(string $needle): bool
+{
+    return DB::table('sessions')->pluck('payload')->contains(fn ($payload) => str_contains((string) base64_decode((string) $payload), $needle));
+}
+
 test('a new recovery key is used only once it’s pasted back, and is never kept', function () {
+    // Tests keep sessions in memory; here they're saved, so the check below can find a key in one.
+    config(['session.driver' => 'database']);
     $workspace = Workspace::factory()->create();
 
     $response = $this->actingAs($workspace->owner)->postJson(settingsPage($workspace).'/key')
@@ -92,7 +100,8 @@ test('a new recovery key is used only once it’s pasted back, and is never kept
         ->assertOk()->assertJsonPath('fingerprint', PanelBackupCipher::fingerprint($pending));
     expect(PanelBackups::offsite())->public_key->toBe($pending)->pending_key->toBeNull()
         ->and(json_encode(DB::table('install_identity')->get()))->not->toContain($secret)
-        ->and(json_encode(DB::table('sessions')->get()))->not->toContain($secret)
+        ->and(DB::table('sessions')->count())->toBeGreaterThan(0)
+        ->and(sessionsHold($secret))->toBeFalse()
         ->and(json_encode(Activity::query()->get()))->not->toContain($secret)
         ->and(SealedBackups::open(SealedBackups::lock('the backup', $pending), $key))->toBe('the backup');
     $this->actingAs($workspace->owner)->postJson(settingsPage($workspace).'/key/confirm', ['key' => $key])
@@ -115,6 +124,13 @@ test('a new recovery key is used only once it’s pasted back, and is never kept
         "{$workspace->owner->name} made a recovery key for the backups of ServerOS (not used until it’s confirmed)",
         "{$workspace->owner->name} switched to a new recovery key for the backups of ServerOS",
     ]);
+
+    // The sessions check does find a key that ends up in one.
+    $session = app('session')->forgetDrivers()->driver('database');
+    $session->start();
+    $session->put('pasted', $next);
+    $session->save();
+    expect(sessionsHold(substr($next, strlen('serveros-backup-key-1-'))))->toBeTrue();
 });
 
 test('a key is only switched to while it’s still the one pending, and only from JSON', function () {
