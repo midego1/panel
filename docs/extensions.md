@@ -111,9 +111,9 @@ $extensions->addSharedProps(fn (Request $request) => [
 ]);
 ```
 
-They come after the panel's own shared props, so they never move or replace one. Give a closure as a value to work it out only when it's sent.
+They come after the panel's own shared props, so they never move or replace one. Give a closure as a value to work it out only when it's sent. When two packages share the same prop, the later one's value is used; if both give closures and the later one's comes to null, the earlier one's stays.
 
-One shared prop the panel reads itself: `workspaceNotice` (`{text, action, href, image?}` or null; `image` is a background URL). When a package sends one, the bar at the top of the workspace shows it, in the brand colour with a link out, ahead of any billing notice.
+One shared prop the panel reads itself: `workspaceNotice` (`{text, action, href, image?, tone?, newTab?, dismiss?}` or null; `image` is a background URL). When a package sends one, the bar at the top of the workspace shows it with a link out, ahead of any billing notice. `tone` is `brand` (the default, the brand colour) or `calm` (the plain panel colour); `newTab: true` opens the link in a new tab; `dismiss: {key, days}` adds a close button that hides it for that many days, remembered in the browser under `key` (so every workspace on the same address shares it).
 
 ## What a token can be for: OAuth audiences
 
@@ -151,11 +151,12 @@ An event no package describes shows its name.
 
 The panel dispatches Laravel events where a package needs to act on something core does. Listen with `Event::listen` from the provider:
 
-| Event                          | When                                                                                                                                                                      |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `App\Events\DeployQueued`      | A deploy was handed to a machine's daemon, with the domains it asked for. Listeners run before the deploy call returns.                                                   |
-| `App\Events\WorkspaceCreated`  | A workspace was made for its owner (signing up, from the switcher, or by an admin). Listeners run before `CreateWorkspace` returns it.                                    |
-| `App\Events\EmailUnsubscribed` | Someone asked to stop getting email at an address, with the link in an email (`Unsubscribes::add`), the address normalised. Listeners run before the page says it's done. |
+| Event                          | When                                                                                                                                                                                                                                                    |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `App\Events\DeployQueued`      | A deploy was handed to a machine's daemon, with the domains it asked for. Listeners run before the deploy call returns.                                                                                                                                 |
+| `App\Events\WorkspaceCreated`  | A workspace was made for its owner (signing up, from the switcher, or by an admin). Listeners run before `CreateWorkspace` returns it.                                                                                                                  |
+| `App\Events\EmailUnsubscribed` | Someone asked to stop getting email at an address, with the link in an email (`Unsubscribes::add`), the address normalised. Listeners run before the page says it's done.                                                                               |
+| `App\Events\MachinesSwapped`   | A move of a whole machine swapped the hardware two machine rows describe: each now has the other's daemon, address and provider. Listeners run in the transaction that swaps them, so a package's own links to the hardware (a cloud server) follow it. |
 
 ## The upgrade link
 
@@ -257,17 +258,25 @@ $extensions->addMemberProps(fn (Workspace $workspace, array $userIds) => [/* id 
 
 The page shows them through an `<ExtensionSlot name="..." :parts="slotParts">` (`resources/js/components/ExtensionSlot.vue`): every package component in `resources/js/slots/{name}/*.vue` renders there, in file name order, with the slot's attributes as props. Read the page's props, including the ones you added, with `usePage()`. The page finds the parts itself, with an eager `import.meta.glob` of `vendor/serveroshq/*/resources/js/slots/{page}/**/*.vue`, so they're in the page's own chunk and render with it. Slots so far:
 
-| Page                          | Slot                                               | Gets                                                                |
-| ----------------------------- | -------------------------------------------------- | ------------------------------------------------------------------- |
-| `workspace/settings/Members`  | `workspace/settings/Members/after-invitations`     | `workspaceName`, `roleOptions` (the roles people can be given here) |
-| `workspace/settings/Security` | `workspace/settings/Security/after-google-sign-in` | `workspaceName`                                                     |
-| `settings/Appearance`         | `settings/Appearance/end`                          | nothing                                                             |
-| `auth/Login`                  | `auth/Login/notices`                               | nothing                                                             |
-| `auth/Login`                  | `auth/Login/sign-in-options`                       | `lastUsed`                                                          |
+| Page                            | Slot                                               | Gets                                                                |
+| ------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------- |
+| `workspace/settings/Members`    | `workspace/settings/Members/after-invitations`     | `workspaceName`, `roleOptions` (the roles people can be given here) |
+| `workspace/settings/Security`   | `workspace/settings/Security/after-google-sign-in` | `workspaceName`                                                     |
+| `settings/Appearance`           | `settings/Appearance/end`                          | nothing                                                             |
+| `workspace/settings/Appearance` | `workspace/settings/Appearance/end`                | nothing                                                             |
+| `auth/Login`                    | `auth/Login/notices`                               | nothing                                                             |
+| `auth/Login`                    | `auth/Login/sign-in-options`                       | `lastUsed`                                                          |
 
 The Connect a machine dialog (`resources/js/components/workspace/ConnectMachineButton.vue`) has `workspace/ConnectMachine/footer`, at the bottom of the dialog. It gets nothing.
 
-The sign-in layout (`resources/js/layouts/auth/AuthPanelLayout.vue`) has one too, `layouts/AuthPanelLayout/art`: what a package puts there shows beside the form on every sign-in page. With nothing in it, the form sits in the middle of the page.
+The places that ask for a first server have one each too, and none of them gets anything:
+
+| Where                                                                | Slot                       | Shows                                                       |
+| -------------------------------------------------------------------- | -------------------------- | ----------------------------------------------------------- |
+| The welcome steps' connect step (`welcome/Welcome`)                  | `welcome/Welcome/connect`  | Under the command and its progress, until a server connects |
+| Home with no machines (`resources/js/components/home/HomeEmpty.vue`) | `workspace/Home/empty`     | Under the buttons                                           |
+| The start card on that Home (`HomeStartCard.vue`)                    | `workspace/Home/start`     | Under the card's buttons                                    |
+| Machines with none yet (`workspace/Machines`)                        | `workspace/Machines/empty` | Under the Connect button                                    |
 
 Add a slot to a page, and a `pagePropsFor` call to its controller, when a package needs one. Give the page `defineOptions({ inheritAttrs: false })`, so props it doesn't declare don't land on its root element.
 
