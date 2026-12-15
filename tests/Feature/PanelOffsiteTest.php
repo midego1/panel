@@ -155,6 +155,23 @@ test('a key is only switched to while it’s still the one pending, and only fro
     expect(PanelBackups::offsite()['pending_key'])->toBe($first);
 });
 
+test('backups only go to a destination in a workspace the install’s admin owns', function () {
+    $own = Workspace::factory()->create();
+    $other = Workspace::factory()->create();
+    $choose = fn (BackupDestination $destination) => DB::table('install_identity')->where('id', 1)->update(['backup_destination_id' => $destination->id]);
+
+    $choose($theirs = offsiteDestination($other, 'Theirs'));
+    expect(PanelBackups::offsite())->destination->toBeNull()->chosen->toBe($theirs->id)->missing->toBeTrue();
+
+    $choose($ours = offsiteDestination($own, 'Ours'));
+    expect(PanelBackups::offsite()['destination']?->is($ours))->toBeTrue();
+
+    // Another workspace's owner made an admin: theirs is the admin's own too.
+    $other->owner->forceFill(['is_admin' => true])->save();
+    $choose($theirs);
+    expect(PanelBackups::offsite()['destination']?->is($theirs))->toBeTrue();
+});
+
 test('a backup goes up encrypted, in parts once it’s big, and only this install’s oldest are removed once it’s whole', function () {
     $bucket = FakeS3Bucket::fake();
     $made = PanelBackupCipher::makeKey();
