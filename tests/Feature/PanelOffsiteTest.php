@@ -267,6 +267,23 @@ test('a tar is whole only once every file and then its end arrived', function ()
         ->and($whole(str_repeat('not a tar', 512)))->toBeFalse();
 });
 
+test('finishing an upload is tried again, so the parts already sent aren’t wasted', function () {
+    $bucket = FakeS3Bucket::fake();
+    $made = PanelBackupCipher::makeKey();
+    $offsite = new PanelOffsite(app(HostResolver::class), 64 * 1024);
+    $finish = 'POST /backups/serveros-panel/install-1/20261203-031700.tar.enc?uploadId=upload-0';
+    // S3 can answer 200 with an error in the body: here the first time only.
+    $bucket->fail = fn () => end($bucket->requests) === $finish && count(array_keys($bucket->requests, $finish)) === 1 ? Http::response('<Error><Code>InternalError</Code></Error>') : null;
+
+    $data = SealedBackups::tar(random_bytes(200 * 1024));
+    $sent = $offsite->send(SealedBackups::stream($data), offsiteDestination(Workspace::factory()->create())->settings, $made['public'], PanelOffsite::folder('install-1'), '20261203-031700');
+    $puts = collect($bucket->requests)->filter(fn ($r) => str_starts_with($r, 'PUT'));
+    expect(SealedBackups::open($bucket->objects[$sent['key']], $made['key']))->toBe($data)
+        ->and(array_keys($bucket->requests, $finish))->toHaveCount(2)
+        ->and(collect($bucket->requests)->filter(fn ($r) => str_starts_with($r, 'DELETE')))->toBeEmpty()
+        ->and($puts->count())->toBe($puts->unique()->count());
+});
+
 test('a backup that doesn’t get there removes nothing, and a part that fails, however it fails, calls the upload off', function () {
     $bucket = FakeS3Bucket::fake();
     $made = PanelBackupCipher::makeKey();

@@ -77,7 +77,10 @@ final class PanelOffsite
             } else {
                 $number = count($etags) + 1;
                 $etags[$number] = $this->retry(fn () => $bucket->uploadPart($key, $uploadId, $number, $buffer));
-                $bucket->finishUpload($key, $uploadId, $etags);
+                // Tried again like each part, so a passing error here doesn't waste the parts sent.
+                $this->retry(function () use ($bucket, $key, $uploadId, $etags): void {
+                    $bucket->finishUpload($key, $uploadId, $etags);
+                });
             }
         } catch (Throwable $e) {
             if ($uploadId !== null) {
