@@ -157,6 +157,7 @@ export function useAppearance(): UseAppearanceReturn {
             update.url(),
             { mode: value },
             {
+                only: ['auth'],
                 preserveScroll: true,
                 preserveState: true,
                 onError: () =>

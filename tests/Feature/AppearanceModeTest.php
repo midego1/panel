@@ -114,13 +114,30 @@ test('the appearance switch saves the same value, and every page starts in the s
     $this->actingAs($owner)->put('/settings/appearance/mode', ['mode' => 'dark'])->assertSessionHasNoErrors();
     expect($owner->fresh()->appearance)->toBe('dark');
 
-    // This browser last picked light, but the account says dark.
+    // The switch asks for auth only, so changing the mode doesn't reload the rest of the page.
+    $settings = $workspace->url().'/settings/appearance';
+    $version = (string) $this->actingAs($owner)->get($settings)->viewData('page')['version'];
+    $reload = $this->actingAs($owner)->from($settings)->followingRedirects()
+        ->withHeaders(['X-Inertia' => 'true', 'X-Inertia-Version' => $version, 'X-Inertia-Partial-Component' => 'workspace/settings/Appearance', 'X-Inertia-Partial-Data' => 'auth'])
+        ->put('/settings/appearance/mode', ['mode' => 'dark'])->assertOk();
+    expect($reload->json('props.auth.user.appearance'))->toBe('dark')
+        ->and($reload->json('props.workspaceTheme'))->toBeNull()
+        ->and($reload->json('props.workspaces'))->toBeNull();
+    $this->flushHeaders();
+
+    // This browser last picked light, but the account says dark: the page starts dark, and the
+    // browser's own choice is set to dark before the app reads it, so light never shows.
     $this->actingAs($owner)->withUnencryptedCookie('appearance', 'light')->get($workspace->url().'/machines')
         ->assertSee('<html lang="en" class="dark"', false)
+        ->assertSee("const appearance = 'dark'", false)
+        ->assertSee("localStorage.setItem('appearance', appearance)", false)
         ->assertInertia(fn (Assert $page) => $page->where('auth.user.appearance', 'dark'));
 
+    // With nothing saved on the account, the browser keeps its own choice.
     $someone = User::factory()->create();
-    $this->actingAs($someone)->withUnencryptedCookie('appearance', 'dark')->get('/settings/appearance')->assertSee('class="dark"', false);
+    $this->actingAs($someone)->withUnencryptedCookie('appearance', 'dark')->get('/settings/appearance')
+        ->assertSee('class="dark"', false)
+        ->assertDontSee("localStorage.setItem('appearance', appearance)", false);
     $this->actingAs($someone)->withUnencryptedCookie('appearance', 'nonsense')->get('/settings/appearance')->assertSee("const appearance = 'system'", false);
 });
 

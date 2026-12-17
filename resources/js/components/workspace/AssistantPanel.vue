@@ -536,7 +536,7 @@ const focusRing =
                         <div class="min-w-0 grow">
                             <p class="flex min-w-0 items-baseline gap-1.5">
                                 <span
-                                    class="shrink-0"
+                                    class="max-w-full shrink-0 truncate"
                                     :class="
                                         item.state === 'running'
                                             ? 'assistant-thinking'
@@ -546,7 +546,7 @@ const focusRing =
                                 >
                                 <span
                                     v-if="item.detail"
-                                    class="truncate text-(--ds-text-faint)"
+                                    class="min-w-0 shrink-[999] truncate text-(--ds-text-faint)"
                                     >{{ item.detail }}</span
                                 >
                             </p>
@@ -568,7 +568,8 @@ const focusRing =
                                 item.summary &&
                                 item.summary !== 'Done'
                             "
-                            class="shrink-0 text-[12px]/5 text-(--ds-text-faint)"
+                            class="min-w-0 grow-[999] basis-0 truncate text-right text-[12px]/5 text-(--ds-text-faint)"
+                            :title="item.summary"
                             >{{ item.summary }}</span
                         >
                         <Link
