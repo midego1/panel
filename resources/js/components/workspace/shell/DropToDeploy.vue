@@ -13,6 +13,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import DeployServiceDialog from '@/components/workspace/DeployServiceDialog.vue';
+import { carriesFiles, dragDepth, overAssistant } from '@/lib/fileDrag';
 import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
 import machinesRoutes from '@/routes/workspace/machines';
@@ -41,7 +42,7 @@ const usable = (machine: RailMachine): boolean =>
     machine.state === 'online' || machine.state === 'restart';
 
 const dragging = ref(false);
-let depth = 0;
+const depth = dragDepth();
 
 const files = ref<PickedFile[] | null>(null);
 const picking = ref(false);
@@ -69,10 +70,6 @@ const STATE_LABEL: Record<RailState, string> = {
     waiting: trans('Not connected yet'),
 };
 
-function carriesFiles(event: DragEvent): boolean {
-    return Array.from(event.dataTransfer?.types ?? []).includes('Files');
-}
-
 // Another dialog (like Deploy service, which takes drops itself) keeps its own drops.
 function dialogOpen(): boolean {
     return (
@@ -80,30 +77,42 @@ function dialogOpen(): boolean {
     );
 }
 
+// The Ask AI panel takes its own drops (as attachments), so nothing here sees a drag inside it.
+// Its enters and leaves are skipped as a pair, and one that slips through (the drag started
+// over the panel, say) ends the overlay instead of leaving it up.
+function leaveForAssistant(event: DragEvent): boolean {
+    if (!overAssistant(event.target)) return false;
+    depth.reset();
+    dragging.value = false;
+
+    return true;
+}
+
 function onEnter(event: DragEvent): void {
-    if (!canManage.value || !carriesFiles(event)) return;
+    if (!canManage.value || !carriesFiles(event.dataTransfer?.types)) return;
+    if (leaveForAssistant(event)) return;
     if (!dragging.value && dialogOpen()) return;
-    depth++;
+    depth.enter();
     dragging.value = true;
 }
 
 function onOver(event: DragEvent): void {
     if (!dragging.value) return;
+    if (leaveForAssistant(event)) return;
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
 }
 
-function onLeave(): void {
-    if (!dragging.value) return;
-    depth = Math.max(0, depth - 1);
-    if (depth === 0) dragging.value = false;
+function onLeave(event: DragEvent): void {
+    if (!dragging.value || overAssistant(event.target)) return;
+    if (!depth.leave()) dragging.value = false;
 }
 
 async function onDrop(event: DragEvent): Promise<void> {
     if (!dragging.value) return;
-    depth = 0;
+    depth.reset();
     dragging.value = false;
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || overAssistant(event.target)) return;
     event.preventDefault();
 
     const picked = await fromDrop(event.dataTransfer);

@@ -1,0 +1,45 @@
+// Drags that carry files from the desktop, and who they belong to: the page deploys what is
+// dropped on it, the Ask AI panel attaches it. The panel marks itself with ASSISTANT_DROP.
+
+export const ASSISTANT_DROP = 'data-assistant-drop';
+
+export function carriesFiles(
+    types: Iterable<string> | null | undefined,
+): boolean {
+    return Array.from(types ?? []).includes('Files');
+}
+
+type Closest = { closest?: (selector: string) => unknown };
+
+// Is this drag event inside the Ask AI panel (the sidebar or its mobile sheet)?
+export function overAssistant(target: EventTarget | Closest | null): boolean {
+    const element = target as Closest | null;
+
+    return typeof element?.closest === 'function'
+        ? element.closest(`[${ASSISTANT_DROP}]`) !== null
+        : false;
+}
+
+// dragenter and dragleave fire for every element the pointer crosses, and the enter of the next
+// element comes before the leave of the last one. So a drag is over a zone while enters outnumber leaves.
+export function dragDepth() {
+    let depth = 0;
+
+    return {
+        enter(): void {
+            depth++;
+        },
+        // Returns whether the drag is still over the zone.
+        leave(): boolean {
+            depth = Math.max(0, depth - 1);
+
+            return depth > 0;
+        },
+        reset(): void {
+            depth = 0;
+        },
+        get active(): boolean {
+            return depth > 0;
+        },
+    };
+}

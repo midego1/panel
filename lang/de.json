@@ -2907,6 +2907,7 @@
     "Drop a folder or a .zip here, or paste a GitHub link in search.": "Legen Sie hier einen Ordner oder eine .zip ab, oder fügen Sie einen GitHub-Link in die Suche ein.",
     "Drop files here": "Dateien hier ablegen",
     "Drop from old releases": "Aus alten Releases entfernen",
+    "Drop images to attach": "Bilder zum Anhängen hierher ziehen",
     "Drop it here or click to choose. Up to 1 GB; node_modules, build folders and .env files are left out.": "Legen Sie die Datei hier ab oder klicken Sie zum Auswählen. Bis zu 1 GB; node_modules, Build-Ordner und .env-Dateien werden ausgelassen.",
     "Drop to deploy": "Zum Deployen ablegen",
     "Droplet limit": "Droplet-Limit",

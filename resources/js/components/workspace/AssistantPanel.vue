@@ -21,6 +21,7 @@ import {
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
 import type { AssistantStep } from '@/composables/useAssistant';
 import { useAssistant } from '@/composables/useAssistant';
+import { useFileDrop } from '@/composables/useFileDrop';
 import AssistantModelPicker from '@/components/workspace/AssistantModelPicker.vue';
 import { imageForAi } from '@/lib/imageForAi';
 import { renderMarkdown } from '@/lib/markdown';
@@ -46,7 +47,6 @@ const filePicker = useTemplateRef<HTMLInputElement>('filePicker');
 const MAX_IMAGES = 4;
 const attachments = ref<string[]>([]);
 const attachNote = ref<string | null>(null);
-const dropping = ref(false);
 const scroller = useTemplateRef<HTMLElement>('scroller');
 const copied = ref<number | null>(null);
 
@@ -137,10 +137,14 @@ function onPaste(event: ClipboardEvent) {
     void attach(files);
 }
 
-function onDrop(event: DragEvent) {
-    dropping.value = false;
-    void attach(Array.from(event.dataTransfer?.files ?? []));
-}
+// Dropped anywhere on the panel; the page's deploy drop leaves this panel alone.
+const {
+    over: dropping,
+    onDragenter,
+    onDragover,
+    onDragleave,
+    onDrop,
+} = useFileDrop((files) => void attach(files));
 
 function onKeydown(event: KeyboardEvent) {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -245,6 +249,11 @@ const focusRing =
     <section
         class="relative isolate flex h-full min-h-0 flex-col overflow-hidden font-ui text-(--ds-text)"
         :aria-label="$t('Ask AI')"
+        data-assistant-drop
+        @dragenter="onDragenter"
+        @dragover="onDragover"
+        @dragleave="onDragleave"
+        @drop="onDrop"
     >
         <div
             class="assistant-glow pointer-events-none absolute inset-0 -z-10"
@@ -638,9 +647,6 @@ const focusRing =
         <form
             class="mx-auto w-full max-w-[744px] shrink-0 px-3 pt-1 pb-3"
             @submit.prevent="ask()"
-            @dragover.prevent="dropping = true"
-            @dragleave="dropping = false"
-            @drop.prevent="onDrop"
         >
             <div
                 v-if="attachments.length"
@@ -678,9 +684,16 @@ const focusRing =
                 {{ attachNote }}
             </p>
             <div
-                class="assistant-input flex items-end gap-2 rounded-[10px] py-1 pr-1 pl-3"
+                class="assistant-input relative flex items-end gap-2 rounded-[10px] py-1 pr-1 pl-3"
                 :class="{ 'outline-2 outline-(--ds-ring)': dropping }"
             >
+                <span
+                    v-if="dropping"
+                    class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[10px] bg-(--ds-frame) text-[13px]/5 font-medium text-(--ds-text)"
+                    aria-hidden="true"
+                >
+                    {{ $t('Drop images to attach') }}
+                </span>
                 <label for="assistant-input" class="sr-only">{{
                     $t('Ask or tell Ask AI what to do')
                 }}</label>
