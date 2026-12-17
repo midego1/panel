@@ -242,7 +242,7 @@ for (const [name, id] of Object.entries(ICONS)) {
 // For markup built as a string (the copy button on answer code blocks).
 const copy = set.icons[`${ICONS.Copy}-bold-duotone`];
 if (!copy) throw new Error('No Solar copy icon');
-lines.push(`export const SolarCopyBody = ${JSON.stringify(copy.body)};`);
+lines.push(`export const copyIconBody = ${JSON.stringify(copy.body)};`);
 writeFileSync(
     new URL('../resources/js/lib/solarIcons.ts', import.meta.url),
     lines.join('\n') + '\n',
