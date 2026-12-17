@@ -4,6 +4,7 @@ import {
     carriesFiles,
     dragDepth,
     overAssistant,
+    overlayInset,
 } from '../../resources/js/lib/fileDrag.ts';
 
 await test('only drags that carry files count', () => {
@@ -58,4 +59,25 @@ await test('a drop resets the count', () => {
     depth.enter();
     depth.reset();
     assert.equal(depth.active, false);
+});
+
+await test('the deploy overlay stops where the open Ask AI panel starts', () => {
+    assert.equal(
+        overlayInset({ left: 980, width: 408, inert: false }, 1440),
+        460,
+    );
+    assert.equal(
+        overlayInset({ left: 672, width: 716, inert: false }, 1440),
+        768,
+    );
+});
+
+await test('the deploy overlay covers the whole page with no open panel', () => {
+    assert.equal(overlayInset(null, 1440), 0);
+    assert.equal(overlayInset({ left: 1380, width: 8, inert: true }, 1440), 0);
+    assert.equal(overlayInset({ left: 1440, width: 0, inert: false }, 1440), 0);
+    assert.equal(
+        overlayInset({ left: 1500, width: 100, inert: false }, 1440),
+        0,
+    );
 });

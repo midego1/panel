@@ -43,3 +43,14 @@ export function dragDepth() {
         },
     };
 }
+
+// How far in from the right edge of the window the deploy overlay stops, so it leaves the open Ask AI
+// panel alone. A closed (inert) or collapsed panel leaves it covering the whole page.
+export function overlayInset(
+    panel: { left: number; width: number; inert: boolean } | null,
+    viewportWidth: number,
+): number {
+    if (!panel || panel.inert || panel.width <= 0) return 0;
+
+    return Math.max(0, Math.round(viewportWidth - panel.left));
+}
