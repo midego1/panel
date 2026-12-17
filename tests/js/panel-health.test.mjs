@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+    AWAY_AFTER,
+    BACK_AFTER,
+    SLOW_AFTER_MS,
+    WATCH_MS,
+    createPanelWatch,
+    formatElapsed,
+    isAwayStatus,
+    isProxyStatus,
+    pingPanel,
+} from '../../resources/js/lib/panelHealth.ts';
+
+// A panel that answers from a script of true (OK) and false (away).
+function harness(answers = []) {
+    const clock = { at: 1_000_000 };
+    const seen = { recovered: 0, states: [] };
+    const queue = [...answers];
+    const watch = createPanelWatch({
+        probe: async () => (queue.length ? queue.shift() : true),
+        onRecovered: () => seen.recovered++,
+        onChange: (state) => seen.states.push(state.phase),
+        now: () => clock.at,
+    });
+    const rounds = async (n, step = 3_000) => {
+        for (let i = 0; i < n; i++) {
+            clock.at += step;
+            await watch.tick();
+        }
+    };
+
+    return { watch, clock, seen, queue, rounds };
+}
+
+await test('only a plain OK counts as the panel answering', async () => {
+    const answer =
+        (status, ok = status < 400) =>
+        async () => ({ ok, status });
+    assert.equal(await pingPanel(answer(200), 50), true);
+    assert.equal(await pingPanel(answer(503), 50), false);
+    assert.equal(await pingPanel(answer(530), 50), false);
+    assert.equal(await pingPanel(answer(0, false), 50), false);
+    assert.equal(
+        await pingPanel(async () => {
+            throw new TypeError('Failed to fetch');
+        }, 50),
+        false,
+    );
+});
+
+await test('a health check that hangs gives up at the timeout', async () => {
+    const hang = (_url, { signal }) =>
+        new Promise((_resolve, reject) =>
+            signal.addEventListener('abort', () =>
+                reject(new DOMException('Aborted', 'AbortError')),
+            ),
+        );
+    assert.equal(await pingPanel(hang, 20), false);
+});
+
+await test('the health check is never cached and sends no cookies', async () => {
+    let options;
+    await pingPanel(async (_url, init) => {
+        options = init;
+
+        return { ok: true };
+    }, 50);
+    assert.equal(options.cache, 'no-store');
+    assert.equal(options.credentials, 'omit');
+});
+
+await test('proxy and tunnel statuses count as the panel being away', () => {
+    for (const status of [502, 503, 504, 520, 522, 524, 530]) {
+        assert.equal(isAwayStatus(status), true, String(status));
+    }
+    for (const status of [200, 302, 401, 403, 404, 419, 422, 500, 501]) {
+        assert.equal(isAwayStatus(status), false, String(status));
+    }
+});
+
+await test('only a proxy’s own statuses keep the error page off the screen', () => {
+    for (const status of [502, 504, 520, 530]) {
+        assert.equal(isProxyStatus(status), true, String(status));
+    }
+    for (const status of [200, 500, 503]) {
+        assert.equal(isProxyStatus(status), false, String(status));
+    }
+});
+
+await test('nothing is shown while the panel keeps answering', async () => {
+    const { watch, rounds, seen } = harness();
+    watch.suspect();
+    await rounds(1);
+    assert.equal(watch.state().phase, 'idle');
+    assert.equal(watch.active(), false);
+    assert.equal(seen.recovered, 0);
+});
+
+await test('one missed answer is not a restart', async () => {
+    const { watch, rounds } = harness([false, true]);
+    watch.suspect();
+    await rounds(2);
+    assert.equal(watch.state().phase, 'idle');
+});
+
+await test('missing answers in a row show the screen, answers in a row reload', async () => {
+    const { watch, rounds, seen } = harness([false, false, false, true, true]);
+    watch.suspect();
+    await rounds(AWAY_AFTER);
+    assert.equal(watch.state().phase, 'away');
+    assert.ok(watch.state().since !== null);
+    await rounds(1);
+    assert.equal(seen.recovered, 0);
+    await rounds(BACK_AFTER);
+    assert.equal(watch.state().phase, 'back');
+    assert.equal(seen.recovered, 1);
+    assert.equal(watch.active(), false);
+});
+
+await test('a single answer between misses does not reload', async () => {
+    const { watch, rounds, seen } = harness([
+        false,
+        false,
+        true,
+        false,
+        true,
+        true,
+    ]);
+    watch.suspect();
+    await rounds(5);
+    assert.equal(seen.recovered, 0);
+    assert.equal(watch.state().phase, 'away');
+    await rounds(1);
+    assert.equal(seen.recovered, 1);
+});
+
+await test('a restart that was started is watched for a while, then dropped', async () => {
+    const { watch, rounds, clock } = harness();
+    watch.arm();
+    await rounds(3);
+    assert.equal(watch.state().phase, 'watching');
+    clock.at += WATCH_MS;
+    await watch.tick();
+    assert.equal(watch.state().phase, 'idle');
+});
+
+await test('a restart that was started shows the screen once the panel goes away', async () => {
+    const { watch, rounds } = harness([true, true, false, false]);
+    watch.arm();
+    await rounds(3);
+    assert.equal(watch.state().phase, 'watching');
+    await rounds(1);
+    assert.equal(watch.state().phase, 'away');
+});
+
+await test('the hint shows after ten minutes and polling carries on', async () => {
+    const { watch, rounds, clock, queue } = harness([false, false]);
+    watch.suspect();
+    await rounds(2);
+    assert.equal(watch.state().slow, false);
+    clock.at += SLOW_AFTER_MS - 1_000;
+    assert.equal(watch.state().slow, false);
+    clock.at += 1_000;
+    assert.equal(watch.state().slow, true);
+    queue.push(false, false);
+    await rounds(2);
+    assert.equal(watch.state().phase, 'away');
+    assert.equal(watch.active(), true);
+});
+
+await test('"Try again" reloads at once when the panel answers, and says so when it does not', async () => {
+    const { watch, queue, seen } = harness([false, false]);
+    watch.suspect();
+    await watch.tick();
+    await watch.tick();
+    assert.equal(watch.state().phase, 'away');
+
+    queue.push(false);
+    await watch.retry();
+    assert.equal(watch.state().retryFailed, true);
+    assert.equal(watch.state().checking, false);
+    assert.equal(seen.recovered, 0);
+
+    queue.push(true);
+    await watch.retry();
+    assert.equal(seen.recovered, 1);
+    assert.equal(watch.state().phase, 'back');
+});
+
+await test('it does not ask again while an ask is still out', async () => {
+    let asked = 0;
+    let release;
+    const watch = createPanelWatch({
+        probe: () => {
+            asked++;
+
+            return new Promise((resolve) => (release = resolve));
+        },
+        onRecovered: () => {},
+    });
+    watch.suspect();
+    const first = watch.tick();
+    await watch.tick();
+    assert.equal(asked, 1);
+    release(true);
+    await first;
+});
+
+await test('the time away reads as minutes and seconds', () => {
+    assert.equal(formatElapsed(0), '0:00');
+    assert.equal(formatElapsed(42_900), '0:42');
+    assert.equal(formatElapsed(65_000), '1:05');
+    assert.equal(formatElapsed(12 * 60_000 + 5_000), '12:05');
+    assert.equal(formatElapsed(3_723_000), '1:02:03');
+    assert.equal(formatElapsed(-5), '0:00');
+});

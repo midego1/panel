@@ -24,6 +24,7 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
+import { watchForRestart } from '@/composables/usePanelRestart';
 import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
 import serverRoutes from '@/routes/workspace/machines/server';
@@ -77,6 +78,7 @@ async function confirm(): Promise<void> {
 
         return;
     }
+    watchForRestart();
     toast.success(result.data.message);
     if (result.data.operation) {
         follow(result.data.operation);
