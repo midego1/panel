@@ -6,6 +6,7 @@ import {
     SLOW_AFTER_MS,
     SUSPECT_AWAY_MS,
     WATCH_MS,
+    createKeptError,
     createPanelWatch,
     formatElapsed,
     isAwayStatus,
@@ -335,4 +336,66 @@ await test('nothing is passed on while the browser is offline', async () => {
     seen.offline = true;
     await rounds(2);
     assert.deepEqual(seen.probes, []);
+});
+
+// The wiring the composable does: an error page kept shut on a 502, the watch,
+// and one toast. `answers` is what the health route says, in order.
+function wired(answers) {
+    const clock = { at: 1_000_000 };
+    const toasts = [];
+    const kept = createKeptError(() => toasts.push('could not reach'));
+    const queue = [...answers];
+    const watch = createPanelWatch({
+        probe: async () => (queue.length ? queue.shift() : true),
+        onProbe: (answered) => kept.answered(answered),
+        onChange: (state) => kept.phase(state.phase),
+        onRecovered: () => {},
+        now: () => clock.at,
+    });
+    const tick = async () => {
+        clock.at += 3_000;
+        await watch.tick();
+    };
+
+    return { watch, kept, toasts, tick };
+}
+
+await test('a lone 502 that kept the error shut says it at the first answer, with no restart armed', async () => {
+    const { watch, kept, toasts, tick } = wired([true, true]);
+    watch.suspect();
+    kept.keep();
+    await tick();
+    assert.deepEqual(toasts, ['could not reach']);
+    assert.equal(watch.state().phase, 'idle');
+    await tick();
+    assert.deepEqual(toasts, ['could not reach']);
+});
+
+await test('the same, inside an armed restart window: said at the first answer, not when the window ends', async () => {
+    const { watch, kept, toasts, tick } = wired([true]);
+    watch.arm();
+    kept.keep();
+    await tick();
+    assert.deepEqual(toasts, ['could not reach']);
+    assert.equal(watch.state().phase, 'watching');
+});
+
+await test('a kept error is not said when the panel turns out to be away', async () => {
+    const { watch, kept, toasts, tick } = wired([false, false, true, true]);
+    watch.arm();
+    kept.keep();
+    for (let i = 0; i < 4; i++) await tick();
+    assert.deepEqual(toasts, []);
+    assert.equal(watch.state().phase, 'back');
+});
+
+await test('an error is said once per time it was kept, not for every answer', async () => {
+    const { watch, kept, toasts, tick } = wired([true, true, true]);
+    watch.arm();
+    kept.keep();
+    await tick();
+    await tick();
+    kept.keep();
+    await tick();
+    assert.equal(toasts.length, 2);
 });

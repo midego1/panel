@@ -231,8 +231,10 @@ export function createPanelWatch({
             busy = true;
             try {
                 const answered = await probe();
-                record(answered);
+                // Before it's counted: counting can end the watch, and whoever
+                // listens should hear this answer while it still counts.
                 onProbe(answered);
+                record(answered);
             } finally {
                 busy = false;
             }
@@ -254,6 +256,34 @@ export function createPanelWatch({
         },
         active: () => phase === 'watching' || phase === 'away',
         state,
+    };
+}
+
+/**
+ * An error page kept from opening on the guess that the panel is away. If the
+ * panel answers the health route first, the error is said after all (`say`),
+ * once. If it turns out to be away or back, the restarting screen has taken
+ * the error's place and there is nothing to say.
+ */
+export function createKeptError(say: () => void): {
+    keep(): void;
+    kept(): boolean;
+    answered(answered: boolean): void;
+    phase(phase: WatchPhase): void;
+} {
+    let kept = false;
+
+    return {
+        keep: () => (kept = true),
+        kept: () => kept,
+        answered(answered) {
+            if (!answered || !kept) return;
+            kept = false;
+            say();
+        },
+        phase(phase) {
+            if (phase === 'away' || phase === 'back') kept = false;
+        },
     };
 }
 

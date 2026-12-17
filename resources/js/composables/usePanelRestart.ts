@@ -5,6 +5,7 @@ import { ref } from 'vue';
 import { isNetworkError } from '@/lib/errors';
 import {
     POLL_MS,
+    createKeptError,
     createPanelWatch,
     hidesErrorPage,
     isAwayStatus,
@@ -23,28 +24,24 @@ const state = ref<WatchState>({
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 let leaving = false;
-// An error page was kept from opening on the guess that the panel is away.
-let hidden = false;
+// An error page kept from opening on the guess that the panel is away.
+const keptError = createKeptError(() =>
+    toast.error(
+        trans('Couldn’t reach the panel. Check your connection and try again.'),
+        { id: 'network' },
+    ),
+);
 
 const watch = createPanelWatch({
     probe: () => pingPanel(),
     offline: () => navigator.onLine === false,
     onChange: (next) => {
         state.value = next;
-        if (next.phase !== 'watching') hidden = false;
+        keptError.phase(next.phase);
     },
     // The panel answers, so it never went away: the error that was kept back
     // still has to be said, now and not when the watch ends.
-    onProbe: (answered) => {
-        if (!answered || !hidden) return;
-        hidden = false;
-        toast.error(
-            trans(
-                'Couldn’t reach the panel. Check your connection and try again.',
-            ),
-            { id: 'network' },
-        );
-    },
+    onProbe: (answered) => keptError.answered(answered),
     onRecovered: () => window.location.reload(),
 });
 
@@ -104,7 +101,7 @@ export function initializePanelRestart(): void {
 
         // A proxy's error page for a panel that's away would open in Inertia's
         // error dialog. The restarting screen takes its place, so it stays shut.
-        hidden = true;
+        keptError.keep();
 
         return false;
     });
