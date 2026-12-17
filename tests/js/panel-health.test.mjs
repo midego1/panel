@@ -50,11 +50,29 @@ function harness(answers = []) {
 
 await test('only a plain OK counts as the panel answering', async () => {
     const answer =
-        (status, ok = status < 400) =>
-        async () => ({ ok, status });
+        (status, ok = status < 400, body = { ok: true }) =>
+        async () => ({ ok, status, json: async () => body });
     assert.equal(await pingPanel(answer(200), 50), true);
     assert.equal(await pingPanel(answer(503), 50), false);
     assert.equal(await pingPanel(answer(530), 50), false);
+    // A proxy's sign-in or maintenance page can answer 200 too: not the panel.
+    assert.equal(
+        await pingPanel(
+            async () => ({
+                ok: true,
+                status: 200,
+                json: async () => {
+                    throw new SyntaxError('Unexpected token <');
+                },
+            }),
+            50,
+        ),
+        false,
+    );
+    assert.equal(await pingPanel(answer(200, true, { ok: false }), 50), false);
+    assert.equal(await pingPanel(answer(200, true, {}), 50), false);
+    assert.equal(await pingPanel(answer(200, true, null), 50), false);
+    assert.equal(await pingPanel(answer(200, true, 'ok'), 50), false);
     assert.equal(await pingPanel(answer(0, false), 50), false);
     assert.equal(
         await pingPanel(async () => {
@@ -79,7 +97,7 @@ await test('the health check is never cached and keeps the page’s cookies', as
     await pingPanel(async (_url, init) => {
         options = init;
 
-        return { ok: true };
+        return { ok: true, json: async () => ({ ok: true }) };
     }, 50);
     assert.equal(options.cache, 'no-store');
     // Behind a proxy that signs people in with a cookie, a probe without it is turned away.

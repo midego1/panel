@@ -58,7 +58,11 @@ export function reloadHref(href: string): string {
     return href.split('#')[0];
 }
 
-/** One ask of the health route: true only for a plain OK, within the timeout. */
+/**
+ * One ask of the health route: true only for the panel's own `{"ok": true}`,
+ * within the timeout. A 200 that isn't that, such as a proxy's sign-in or
+ * maintenance page, is not the panel.
+ */
 export async function pingPanel(
     fetcher: typeof fetch = (...args) => fetch(...args),
     timeoutMs: number = TIMEOUT_MS,
@@ -70,11 +74,19 @@ export async function pingPanel(
         const response = await fetcher(path, {
             cache: 'no-store',
             credentials: 'same-origin',
-            headers: { Accept: 'text/html' },
+            headers: { Accept: 'application/json' },
             signal: controller.signal,
         });
 
-        return response.ok;
+        if (!response.ok) return false;
+
+        const body: unknown = await response.json();
+
+        return (
+            typeof body === 'object' &&
+            body !== null &&
+            (body as { ok?: unknown }).ok === true
+        );
     } catch {
         return false;
     } finally {
