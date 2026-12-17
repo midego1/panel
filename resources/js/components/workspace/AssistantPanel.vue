@@ -546,7 +546,7 @@ const focusRing =
                                 >
                                 <span
                                     v-if="item.detail"
-                                    class="min-w-0 shrink-[999] truncate text-(--ds-text-faint)"
+                                    class="truncate text-(--ds-text-faint)"
                                     >{{ item.detail }}</span
                                 >
                             </p>
@@ -568,7 +568,7 @@ const focusRing =
                                 item.summary &&
                                 item.summary !== 'Done'
                             "
-                            class="min-w-0 grow-[999] basis-0 truncate text-right text-[12px]/5 text-(--ds-text-faint)"
+                            class="max-w-2/5 min-w-0 shrink-0 truncate text-right text-[12px]/5 text-(--ds-text-faint)"
                             :title="item.summary"
                             >{{ item.summary }}</span
                         >

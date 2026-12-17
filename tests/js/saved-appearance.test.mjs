@@ -10,10 +10,17 @@ import {
 globalThis.window = {};
 globalThis.document = new EventTarget();
 
-let clock = Date.parse('2026-12-17T10:00:00.000000Z');
-const page = (appearance, at = (clock += 1000)) => ({
+// Every save of the mode bumps the account's appearance_version.
+let saves = 0;
+const page = (appearance, version = ++saves, id = 1) => ({
     auth: {
-        user: { id: 1, appearance, updated_at: new Date(at).toISOString() },
+        user: {
+            id,
+            appearance,
+            appearance_version: version,
+            // Saves within one second share a timestamp, so the version decides.
+            updated_at: '2026-12-17T10:00:00.000000Z',
+        },
     },
 });
 
@@ -76,4 +83,43 @@ await test('a page from history or the prefetch cache, saved before the newest o
     visit('navigate', before);
     visit('success', before);
     assert.deepEqual(applied, ['light']);
+});
+
+await test('a cached page from the same second as a newer save still loses to it', () => {
+    let browser = 'light';
+    const applied = [];
+    const first = page('dark');
+    const second = page('light');
+    followSavedAppearance(
+        second,
+        () => browser,
+        (mode) => {
+            applied.push(mode);
+            browser = mode;
+        },
+    );
+
+    visit('navigate', first);
+    assert.deepEqual(applied, []);
+
+    // The same account at the same version, as a partial reload brings it: still followed.
+    visit('success', page('light', second.auth.user.appearance_version));
+    assert.deepEqual(applied, []);
+});
+
+await test('another account signing in follows its own saves, even with a lower count', () => {
+    let browser = 'light';
+    const applied = [];
+    followSavedAppearance(
+        page('light', 9, 1),
+        () => browser,
+        (mode) => {
+            applied.push(mode);
+            browser = mode;
+        },
+    );
+
+    visit('success', { auth: { user: null } });
+    visit('success', page('dark', 2, 2));
+    assert.deepEqual(applied, ['dark']);
 });

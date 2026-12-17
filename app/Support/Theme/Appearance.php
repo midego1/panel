@@ -23,7 +23,8 @@ final class Appearance
 
     public static function save(User $user, string $mode): void
     {
-        $user->forceFill(['appearance' => $mode])->save();
+        // One atomic update, so two saves never share a version.
+        $user->increment('appearance_version', 1, ['appearance' => $mode]);
     }
 
     /** The mode a theme is made for (--theme-appearance), which the dashboard uses whatever the person picked. */

@@ -52,6 +52,10 @@ test('set_appearance_mode saves each mode for the person calling it, and nobody 
     }
     expect(mcpCall($workspace, $key, 'set_appearance_mode', ['mode' => 'system'])['data']['note'])->toContain('follows their device');
 
+    // Every save counts, so the dashboard can tell a newer mode from a page cached the same second.
+    expect($viewer->fresh()->appearance_version)->toBe(5)
+        ->and($other->fresh()->appearance_version)->toBe(0);
+
     expect($other->fresh()->appearance)->toBe('light')
         ->and($workspace->owner->fresh()->appearance)->toBeNull()
         ->and($workspace->fresh()->theme_css)->toBe('html:root { --ds-accent: #1621d1; }');
@@ -121,6 +125,7 @@ test('the appearance switch saves the same value, and every page starts in the s
         ->withHeaders(['X-Inertia' => 'true', 'X-Inertia-Version' => $version, 'X-Inertia-Partial-Component' => 'workspace/settings/Appearance', 'X-Inertia-Partial-Data' => 'auth'])
         ->put('/settings/appearance/mode', ['mode' => 'dark'])->assertOk();
     expect($reload->json('props.auth.user.appearance'))->toBe('dark')
+        ->and($reload->json('props.auth.user.appearance_version'))->toBe(2)
         ->and($reload->json('props.workspaceTheme'))->toBeNull()
         ->and($reload->json('props.workspaces'))->toBeNull();
     $this->flushHeaders();

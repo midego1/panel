@@ -14,12 +14,22 @@ export function savedAppearance(
         : null;
 }
 
-/** When the account was last saved, as the page saw it. */
-function savedAt(props: Record<string, unknown>): number {
-    const at = (props.auth as { user?: { updated_at?: unknown } } | undefined)
-        ?.user?.updated_at;
+/** Whose account the page shows, and how many times its mode had been saved then. */
+function savedVersion(props: Record<string, unknown>): {
+    user: unknown;
+    version: number;
+} {
+    const user = (
+        props.auth as
+            | { user?: { id?: unknown; appearance_version?: unknown } | null }
+            | undefined
+    )?.user;
+    const version = user?.appearance_version;
 
-    return typeof at === 'string' ? Date.parse(at) || 0 : 0;
+    return {
+        user: user?.id ?? null,
+        version: typeof version === 'number' ? version : 0,
+    };
 }
 
 /**
@@ -32,17 +42,22 @@ export function followSavedAppearance(
     current: () => Appearance | null,
     apply: (mode: Appearance) => void,
 ): void {
-    let newest = 0;
+    let newest = { user: null as unknown, version: 0 };
 
     const sync = (props: Record<string, unknown>) => {
         // A page from history or the prefetch cache shows the account as it was then.
-        const at = savedAt(props);
+        // The version counts saves, so it tells them apart even within one second.
+        const seen = savedVersion(props);
 
-        if (at < newest) {
+        if (seen.user === null) {
             return;
         }
 
-        newest = at;
+        if (seen.user === newest.user && seen.version < newest.version) {
+            return;
+        }
+
+        newest = seen;
 
         const saved = savedAppearance(props);
 
