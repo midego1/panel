@@ -7,24 +7,20 @@ import {
 } from '../../resources/js/lib/codeCopy.ts';
 import { plainDashes } from '../../resources/js/lib/markdown.ts';
 
-const labels = {
-    copy: 'Copy code',
-    copied: 'Copied',
-    icon: '<path d="M1 1"/>',
-};
+const labels = { copy: 'Copy code', copied: 'Copied' };
 const html =
     '<p>a</p><pre><code>one\n</code></pre><p>b</p><pre><code>two\n</code></pre>';
 
-await test('every code block gets its own button, wrapped with the block', () => {
+await test('every code block gets its own button right after it', () => {
     const out = addCopyButtons(html, '3', labels);
 
     assert.equal(out.match(/<button/g)?.length, 2);
     assert.equal(out.match(/<div class="code-block">/g)?.length, 2);
-    assert.equal(out.match(/<\/pre><\/div>/g)?.length, 2);
+    assert.equal(out.match(/<\/button><\/div>/g)?.length, 2);
     assert.ok(out.includes('data-code-copy="3:0"'));
     assert.ok(out.includes('data-code-copy="3:1"'));
     assert.ok(out.includes('aria-label="Copy code" title="Copy code"'));
-    assert.ok(out.includes('<pre><code>one\n</code></pre></div>'));
+    assert.ok(out.includes('<pre><code>one\n</code></pre><button'));
 });
 
 await test('an answer without code is left alone', () => {
@@ -55,7 +51,7 @@ await test('showCopied swaps the label and state on the button in place', () => 
     assert.equal(attributes.get('aria-label'), 'Copy code');
     assert.ok(!attributes.has('data-copied'));
     assert.ok(!button.innerHTML.includes('M20 6 9 17'));
-    assert.ok(button.innerHTML.includes('M1 1'));
+    assert.ok(button.innerHTML.includes('rect'));
 });
 
 await test('the raw text loses only the newline that ends the fence', () => {

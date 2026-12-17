@@ -15,7 +15,6 @@ import {
 } from '@lucide/vue';
 import {
     SolarCopy as Copy,
-    copyIconBody,
     SolarSquare as Square,
     SolarSquarePen as SquarePen,
 } from '@/lib/solarIcons';
@@ -184,7 +183,6 @@ function codeLabels() {
     return {
         copy: trans('Copy code'),
         copied: trans('Copied'),
-        icon: copyIconBody,
     };
 }
 

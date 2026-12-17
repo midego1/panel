@@ -2641,26 +2641,16 @@ html:has(.marketing-page)::-webkit-scrollbar-thumb:active {
         font-size: 12px;
     }
 
-    & .code-block {
-        position: relative;
-
-        & > pre {
-            padding-top: 34px;
-        }
-    }
-
+    /* The copy action under a code block looks like the one under the answer. */
     & .code-copy {
-        position: absolute;
-        top: 5px;
-        right: 5px;
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 24px;
-        height: 24px;
+        width: 28px;
+        height: 28px;
+        margin: 4px 0 0 -6px;
         border-radius: 6px;
-        background: var(--ds-code, var(--ds-hover));
-        color: var(--ds-text-muted);
+        color: var(--ds-text-faint);
         cursor: pointer;
 
         &:hover {
