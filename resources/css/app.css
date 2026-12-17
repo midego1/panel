@@ -2645,14 +2645,14 @@ html:has(.marketing-page)::-webkit-scrollbar-thumb:active {
         position: relative;
 
         & > pre {
-            padding-right: 36px;
+            padding-top: 34px;
         }
     }
 
     & .code-copy {
         position: absolute;
-        top: 6px;
-        right: 6px;
+        top: 5px;
+        right: 5px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -2660,7 +2660,7 @@ html:has(.marketing-page)::-webkit-scrollbar-thumb:active {
         height: 24px;
         border-radius: 6px;
         background: var(--ds-code, var(--ds-hover));
-        color: var(--ds-text-faint);
+        color: var(--ds-text-muted);
         cursor: pointer;
 
         &:hover {
