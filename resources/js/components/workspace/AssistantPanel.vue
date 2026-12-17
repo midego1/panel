@@ -241,6 +241,10 @@ function focus() {
 
 defineExpose({ focus });
 
+// The header controls are plain icons: a soft background only on hover.
+const headerButton =
+    'flex size-8 cursor-pointer items-center justify-center rounded-[7px] text-(--ds-text-muted) transition-colors hover:bg-(--ds-hover) hover:text-(--ds-text) active:bg-(--ds-active)';
+
 const focusRing =
     'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--ds-ring)';
 </script>
@@ -264,11 +268,14 @@ const focusRing =
                 class="size-4 shrink-0 object-contain invert dark:invert-0"
             />
             <h2 class="grow text-[14px]/5 font-medium">{{ $t('Ask AI') }}</h2>
-            <div class="assistant-input flex gap-0.5 rounded-[9px] p-px">
+            <div class="flex items-center gap-0.5">
                 <button
                     type="button"
-                    class="assistant-key flex size-7 cursor-pointer items-center justify-center rounded-[7px]"
-                    :class="[focusRing, follow ? 'text-(--ds-text)!' : '']"
+                    :class="[
+                        headerButton,
+                        focusRing,
+                        follow ? 'text-(--ds-text)!' : '',
+                    ]"
                     :title="
                         follow
                             ? $t(
@@ -286,8 +293,7 @@ const focusRing =
                 <button
                     v-if="!empty"
                     type="button"
-                    class="assistant-key flex size-7 cursor-pointer items-center justify-center rounded-[7px]"
-                    :class="focusRing"
+                    :class="[headerButton, focusRing]"
                     :title="$t('New chat')"
                     :aria-label="$t('New chat')"
                     @click="(clear(), focus())"
@@ -296,8 +302,7 @@ const focusRing =
                 </button>
                 <button
                     type="button"
-                    class="assistant-key hidden size-7 cursor-pointer items-center justify-center rounded-[7px] lg:flex"
-                    :class="focusRing"
+                    :class="[headerButton, focusRing, 'max-lg:hidden']"
                     :title="expanded ? $t('Shrink') : $t('Expand')"
                     :aria-label="
                         expanded ? $t('Shrink panel') : $t('Expand panel')
@@ -318,8 +323,7 @@ const focusRing =
                 </button>
                 <button
                     type="button"
-                    class="assistant-key flex size-7 cursor-pointer items-center justify-center rounded-[7px]"
-                    :class="focusRing"
+                    :class="[headerButton, focusRing]"
                     :title="$t('Close')"
                     :aria-label="$t('Close')"
                     @click="emit('close')"
@@ -468,12 +472,12 @@ const focusRing =
                             <button
                                 type="button"
                                 :data-agent-approve="item.id"
-                                class="flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] px-3 text-[12px]/4 font-medium text-white transition-[scale,filter] active:scale-[0.97] disabled:cursor-default disabled:opacity-50"
+                                class="flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] px-3 text-[12px]/4 font-medium transition-[scale,background-color] active:scale-[0.97] disabled:cursor-default disabled:opacity-50"
                                 :class="[
                                     focusRing,
                                     item.approval.destructive
-                                        ? 'bg-[#b42318] hover:brightness-110 dark:bg-[#d92d20]'
-                                        : 'bg-(--ds-primary-bg) text-(--ds-primary-text) hover:brightness-110',
+                                        ? 'bg-(--ds-red) text-white hover:bg-[color-mix(in_srgb,var(--ds-red)_88%,black)] dark:bg-[color-mix(in_srgb,var(--ds-red)_75%,black)] dark:hover:bg-[color-mix(in_srgb,var(--ds-red)_65%,black)]'
+                                        : 'bg-(--ds-primary-bg) text-(--ds-primary-text) hover:bg-(--ds-primary-bg-hover)',
                                 ]"
                                 :disabled="streaming"
                                 @click="decide(item, true)"
@@ -540,7 +544,7 @@ const focusRing =
                         <div class="min-w-0 grow">
                             <p class="flex min-w-0 items-baseline gap-1.5">
                                 <span
-                                    class="min-w-0 truncate"
+                                    class="line-clamp-2 min-w-0"
                                     :title="item.title"
                                     :class="
                                         item.state === 'running'

@@ -2566,10 +2566,6 @@ html:has(.marketing-page)::-webkit-scrollbar-thumb:active {
     }
 }
 
-.dark .assistant-prose pre {
-    --code-edge: rgb(255 255 255 / 0.14);
-}
-
 /* Soft edges where the message list scrolls under the header and composer. */
 .assistant-scroll {
     mask-image: linear-gradient(
@@ -2668,7 +2664,7 @@ html:has(.marketing-page)::-webkit-scrollbar-thumb:active {
 
     & pre {
         --code-bg: var(--ds-code, var(--ds-hover));
-        --code-edge: rgb(0 0 0 / 0.1);
+        --code-edge: color-mix(in srgb, var(--ds-text) 12%, transparent);
         max-width: 100%;
         overflow-x: auto;
         overflow-wrap: normal;
