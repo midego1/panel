@@ -2662,6 +2662,33 @@ html:has(.marketing-page)::-webkit-scrollbar-thumb:active {
         font-size: 12px;
     }
 
+    /* The copy action under a code block looks like the one under the answer. */
+    & .code-copy {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        margin: 4px 0 0 auto;
+        border-radius: 6px;
+        color: var(--ds-text-muted);
+        cursor: pointer;
+
+        &:hover {
+            background: var(--ds-hover);
+            color: var(--ds-text);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--ds-ring);
+            outline-offset: 2px;
+        }
+
+        &[data-copied] {
+            color: var(--ds-green);
+        }
+    }
+
     & pre {
         --code-bg: var(--ds-code, var(--ds-hover));
         --code-edge: color-mix(in srgb, var(--ds-text) 12%, transparent);
