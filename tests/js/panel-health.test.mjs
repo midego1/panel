@@ -9,6 +9,7 @@ import {
     createPanelWatch,
     formatElapsed,
     isAwayStatus,
+    reloadHref,
     hidesErrorPage,
     pingPanel,
 } from '../../resources/js/lib/panelHealth.ts';
@@ -16,7 +17,13 @@ import {
 // A panel that answers from a script of true (OK) and false (away).
 function harness(answers = []) {
     const clock = { at: 1_000_000 };
-    const seen = { recovered: 0, states: [], offline: false, asked: 0 };
+    const seen = {
+        recovered: 0,
+        states: [],
+        offline: false,
+        asked: 0,
+        probes: [],
+    };
     const queue = [...answers];
     const watch = createPanelWatch({
         probe: async () => {
@@ -25,6 +32,7 @@ function harness(answers = []) {
             return queue.length ? queue.shift() : true;
         },
         offline: () => seen.offline,
+        onProbe: (answered) => seen.probes.push(answered),
         onRecovered: () => seen.recovered++,
         onChange: (state) => seen.states.push(state.phase),
         now: () => clock.at,
@@ -291,4 +299,40 @@ await test('misses either side of a long sleep do not add up', async () => {
     clock.at += 10 * 60_000;
     await watch.tick();
     assert.equal(watch.state().phase, 'watching');
+});
+
+await test('Reload goes to the page itself, without a #fragment that would only jump to it', () => {
+    assert.equal(
+        reloadHref('https://panel.example.com/acme/settings/general#updates'),
+        'https://panel.example.com/acme/settings/general',
+    );
+    assert.equal(
+        reloadHref('https://panel.example.com/acme/updates?view=packages#main'),
+        'https://panel.example.com/acme/updates?view=packages',
+    );
+    assert.equal(
+        reloadHref('https://panel.example.com/acme/updates'),
+        'https://panel.example.com/acme/updates',
+    );
+    assert.equal(
+        reloadHref('https://panel.example.com/acme/updates#'),
+        'https://panel.example.com/acme/updates',
+    );
+});
+
+await test('each answer is passed on once it is counted, so a kept-back error can be said at the first one', async () => {
+    const { watch, rounds, seen } = harness([false, true, true]);
+    watch.arm();
+    await rounds(3);
+    assert.deepEqual(seen.probes, [false, true, true]);
+    // Still inside the watch window: the screen did not show, and the answer came at once.
+    assert.equal(watch.state().phase, 'watching');
+});
+
+await test('nothing is passed on while the browser is offline', async () => {
+    const { watch, rounds, seen } = harness();
+    watch.arm();
+    seen.offline = true;
+    await rounds(2);
+    assert.deepEqual(seen.probes, []);
 });

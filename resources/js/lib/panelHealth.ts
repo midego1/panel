@@ -50,6 +50,14 @@ export function hidesErrorPage(status: number): boolean {
     return status === 502 || (status >= 520 && status <= 530 && status !== 524);
 }
 
+/**
+ * Where "Reload" goes: this page without its #fragment. With one, a link to the
+ * same address only jumps to the fragment and the page isn't loaded again.
+ */
+export function reloadHref(href: string): string {
+    return href.split('#')[0];
+}
+
 /** One ask of the health route: true only for a plain OK, within the timeout. */
 export async function pingPanel(
     fetcher: typeof fetch = (...args) => fetch(...args),
@@ -110,6 +118,8 @@ type Options = {
     now?: () => number;
     /** True while the browser itself has no network: nothing is asked, nothing counts as a miss. */
     offline?: () => boolean;
+    /** After each ask, once it's counted: whether the panel answered. */
+    onProbe?: (answered: boolean) => void;
 };
 
 export function createPanelWatch({
@@ -118,6 +128,7 @@ export function createPanelWatch({
     onChange = () => {},
     now = Date.now,
     offline = () => false,
+    onProbe = () => {},
 }: Options): PanelWatch {
     let phase: WatchPhase = 'idle';
     let since: number | null = null;
@@ -219,7 +230,9 @@ export function createPanelWatch({
             lastAsk = now();
             busy = true;
             try {
-                record(await probe());
+                const answered = await probe();
+                record(answered);
+                onProbe(answered);
             } finally {
                 busy = false;
             }

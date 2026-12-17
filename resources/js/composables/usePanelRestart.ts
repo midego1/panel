@@ -30,19 +30,20 @@ const watch = createPanelWatch({
     probe: () => pingPanel(),
     offline: () => navigator.onLine === false,
     onChange: (next) => {
-        const before = state.value.phase;
         state.value = next;
-        // The panel never went away after all: the error that was kept back
-        // still has to be said.
-        if (hidden && next.phase === 'idle' && before === 'watching') {
-            toast.error(
-                trans(
-                    'Couldn’t reach the panel. Check your connection and try again.',
-                ),
-                { id: 'network' },
-            );
-        }
         if (next.phase !== 'watching') hidden = false;
+    },
+    // The panel answers, so it never went away: the error that was kept back
+    // still has to be said, now and not when the watch ends.
+    onProbe: (answered) => {
+        if (!answered || !hidden) return;
+        hidden = false;
+        toast.error(
+            trans(
+                'Couldn’t reach the panel. Check your connection and try again.',
+            ),
+            { id: 'network' },
+        );
     },
     onRecovered: () => window.location.reload(),
 });

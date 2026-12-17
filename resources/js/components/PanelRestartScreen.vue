@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import serverosMark from '@/components/dash/assets/serveros-mark.svg?raw';
 import { usePanelRestart } from '@/composables/usePanelRestart';
 import { appButtonClasses } from '@/lib/appButton';
-import { formatElapsed } from '@/lib/panelHealth';
+import { formatElapsed, reloadHref } from '@/lib/panelHealth';
 
 // Shown over everything while the panel is away for a restart. It's a modal
 // dialog, so it sits in the browser's top layer (above even the error dialog
@@ -22,7 +22,7 @@ const elapsed = computed(() =>
 );
 
 // Where the page is now, not where it was first opened: Inertia moves on without a reload.
-const here = ref(window.location.href);
+const here = ref(reloadHref(window.location.href));
 const root = ref<HTMLDialogElement | null>(null);
 let ticker: ReturnType<typeof setInterval> | undefined;
 
@@ -32,13 +32,17 @@ watch(
         clearInterval(ticker);
         if (!on) return;
         now.value = Date.now();
-        here.value = window.location.href;
+        here.value = reloadHref(window.location.href);
         ticker = setInterval(() => (now.value = Date.now()), 1000);
         await nextTick();
         if (root.value && !root.value.open) root.value.showModal();
     },
     { immediate: true },
 );
+
+function reload(): void {
+    window.location.reload();
+}
 
 // Chrome lets a second Esc close a modal dialog whatever @cancel does.
 function reopen(): void {
@@ -135,6 +139,7 @@ onBeforeUnmount(() => clearInterval(ticker));
             <!-- A plain link: it still works when the checks can't tell the panel is back. -->
             <a
                 :href="here"
+                @click.prevent="reload"
                 :class="appButtonClasses('quiet', state.slow ? 'md' : 'sm')"
                 data-test="restart-reload"
             >
