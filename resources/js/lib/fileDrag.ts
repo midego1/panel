@@ -9,6 +9,25 @@ export function carriesFiles(
     return Array.from(types ?? []).includes('Files');
 }
 
+type DragItem = { kind: string; type: string };
+
+// Is every file in this drag known not to be an image? Browsers tell a file's type while it
+// is still being dragged, but not always (a folder has none). An unknown type counts as maybe an image.
+export function onlyNonImages(
+    items: ArrayLike<DragItem> | null | undefined,
+): boolean {
+    const files = Array.from(items ?? []).filter(
+        (item) => item.kind === 'file',
+    );
+
+    return (
+        files.length > 0 &&
+        files.every(
+            (item) => item.type !== '' && !item.type.startsWith('image/'),
+        )
+    );
+}
+
 type Closest = { closest?: (selector: string) => unknown };
 
 // Is this drag event inside the Ask AI panel (the sidebar or its mobile sheet)?

@@ -5266,6 +5266,7 @@
     "Only for you; everyone chooses their own.": "仅对你生效；每个人自行选择。",
     "Only https git addresses can be moved for now.": "目前只能移动 https 开头的 git 地址。",
     "Only if you use namespaces. Leave it empty for the root namespace.": "仅在你使用命名空间时填写。留空则使用根命名空间。",
+    "Only images can be attached here.": "这里只能添加图片。",
     "Only its apps": "仅其应用",
     "Only members of :name can see this page.": "只有 :name 的成员可以看到此页面。",
     "Only members of this workspace, signed in": "仅此工作区成员，需登录",

@@ -5266,6 +5266,7 @@
     "Only for you; everyone chooses their own.": "Gilt nur für Sie; jede Person wählt ihre eigene Einstellung.",
     "Only https git addresses can be moved for now.": "Vorerst lassen sich nur https-Git-Adressen verschieben.",
     "Only if you use namespaces. Leave it empty for the root namespace.": "Nur wenn Sie Namespaces verwenden. Lassen Sie es für den Root-Namespace leer.",
+    "Only images can be attached here.": "Hier lassen sich nur Bilder anhängen.",
     "Only its apps": "Nur ihre Apps",
     "Only members of :name can see this page.": "Nur Mitglieder von :name können diese Seite sehen.",
     "Only members of this workspace, signed in": "Nur angemeldete Mitglieder dieses Workspaces",

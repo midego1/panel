@@ -5266,6 +5266,7 @@
     "Only for you; everyone chooses their own.": "सिर्फ़ आपके लिए; हर कोई अपना चुनता है।",
     "Only https git addresses can be moved for now.": "अभी सिर्फ़ https git पते ले जाए जा सकते हैं।",
     "Only if you use namespaces. Leave it empty for the root namespace.": "सिर्फ़ तब जब आप namespaces इस्तेमाल करते हैं। root namespace के लिए इसे खाली छोड़ें।",
+    "Only images can be attached here.": "यहाँ केवल छवियाँ जोड़ी जा सकती हैं।",
     "Only its apps": "सिर्फ़ उसके ऐप",
     "Only members of :name can see this page.": "यह पेज सिर्फ़ :name के सदस्य देख सकते हैं।",
     "Only members of this workspace, signed in": "सिर्फ़ इस वर्कस्पेस के सदस्य, साइन इन करके",

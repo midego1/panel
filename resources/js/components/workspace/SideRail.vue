@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // The column beside a page's main content (Usage, links, backups, ...). On wide
 // screens it stays in view while the main column scrolls, and scrolls by itself
-// when it is taller than the window. On narrow screens it stacks below.
+// when it is taller than the window. The layout sets --rail-offset to the space
+// above and below the scrolling area. On narrow screens it stacks below.
 defineOptions({ inheritAttrs: false });
 </script>
 
@@ -11,7 +12,7 @@ defineOptions({ inheritAttrs: false });
     >
         <aside
             v-bind="$attrs"
-            class="flex flex-col gap-[22px] p-5 xl:sticky xl:top-0 xl:max-h-[calc(100dvh-7rem)] xl:overflow-y-auto"
+            class="flex flex-col gap-[22px] p-5 xl:sticky xl:top-0 xl:max-h-[calc(100dvh-var(--rail-offset,7rem))] xl:overflow-y-auto"
         >
             <slot />
         </aside>

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
     carriesFiles,
     dragDepth,
+    onlyNonImages,
     overAssistant,
     overlayInset,
 } from '../../resources/js/lib/fileDrag.ts';
@@ -80,4 +81,28 @@ await test('the deploy overlay covers the whole page with no open panel', () => 
         overlayInset({ left: 1500, width: 100, inert: false }, 1440),
         0,
     );
+});
+
+await test('a drag of files that are all known not to be images is refused', () => {
+    const file = (type) => ({ kind: 'file', type });
+
+    assert.equal(onlyNonImages([file('application/zip')]), true);
+    assert.equal(
+        onlyNonImages([file('application/zip'), file('text/plain')]),
+        true,
+    );
+    assert.equal(onlyNonImages([file('image/png')]), false);
+    assert.equal(
+        onlyNonImages([file('application/zip'), file('image/webp')]),
+        false,
+    );
+    // A folder, or a file the browser can't name, might still be an image: let it in.
+    assert.equal(onlyNonImages([file('')]), false);
+    assert.equal(onlyNonImages([file('application/zip'), file('')]), false);
+    assert.equal(
+        onlyNonImages([{ kind: 'string', type: 'text/plain' }]),
+        false,
+    );
+    assert.equal(onlyNonImages([]), false);
+    assert.equal(onlyNonImages(null), false);
 });

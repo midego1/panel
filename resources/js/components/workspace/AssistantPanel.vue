@@ -119,7 +119,10 @@ function ask(text = draft.value) {
 // Reference images: picked, pasted or dropped, shrunk to what a model reads.
 async function attach(files: Iterable<File>) {
     attachNote.value = null;
-    for (const file of files) {
+    const dropped = Array.from(files);
+    if (dropped.length > 0 && !dropped.some((f) => f.type.startsWith('image/')))
+        attachNote.value = trans('Only images can be attached here.');
+    for (const file of dropped) {
         if (!file.type.startsWith('image/')) continue;
         if (attachments.value.length >= MAX_IMAGES) {
             attachNote.value = trans('Up to :count images a message.', {
@@ -153,11 +156,12 @@ function onPaste(event: ClipboardEvent) {
 // Dropped anywhere on the panel; the page's deploy drop leaves this panel alone.
 const {
     over: dropping,
+    refused: dropRefused,
     onDragenter,
     onDragover,
     onDragleave,
     onDrop,
-} = useFileDrop((files) => void attach(files));
+} = useFileDrop((files) => void attach(files), { imagesOnly: true });
 
 function onKeydown(event: KeyboardEvent) {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -692,7 +696,7 @@ const focusRing =
                         >
                             <button
                                 type="button"
-                                class="flex size-7 cursor-pointer items-center justify-center rounded-md text-(--ds-text-muted) hover:bg-(--ds-hover) hover:text-(--ds-text)"
+                                class="flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[12px]/4 text-(--ds-text-muted) hover:bg-(--ds-hover) hover:text-(--ds-text)"
                                 :class="focusRing"
                                 :aria-label="
                                     copied === index
@@ -714,6 +718,11 @@ const focusRing =
                                     class="mi-copy size-3.5"
                                     :stroke-width="1.75"
                                 />
+                                {{
+                                    copied === index
+                                        ? $t('Copied')
+                                        : $t('Copy answer')
+                                }}
                             </button>
                         </div>
                     </template>
@@ -775,7 +784,11 @@ const focusRing =
                     class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[10px] bg-(--ds-frame) text-[13px]/5 font-medium text-(--ds-text)"
                     aria-hidden="true"
                 >
-                    {{ $t('Drop images to attach') }}
+                    {{
+                        dropRefused
+                            ? $t('Only images can be attached here.')
+                            : $t('Drop images to attach')
+                    }}
                 </span>
                 <label for="assistant-input" class="sr-only">{{
                     $t('Ask or tell Ask AI what to do')
