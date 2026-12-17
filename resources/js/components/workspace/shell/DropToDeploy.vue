@@ -13,6 +13,12 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import DeployServiceDialog from '@/components/workspace/DeployServiceDialog.vue';
+import {
+    carriesFiles,
+    dragDepth,
+    overAssistant,
+    overlayInset,
+} from '@/lib/fileDrag';
 import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
 import machinesRoutes from '@/routes/workspace/machines';
@@ -41,7 +47,42 @@ const usable = (machine: RailMachine): boolean =>
     machine.state === 'online' || machine.state === 'restart';
 
 const dragging = ref(false);
-let depth = 0;
+const depth = dragDepth();
+
+// With Ask AI open the overlay covers only the page to its left, so the panel stays readable and
+// keeps its own drop state. `inset` is how far in from the right edge of the window the overlay stops;
+// it is read from the open panel itself, so it follows the panel being resized or expanded.
+const inset = ref(0);
+let panel: HTMLElement | null = null;
+const panelWatcher =
+    typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(() => measurePanel());
+
+function measurePanel(): void {
+    const box = panel?.getBoundingClientRect();
+    inset.value = overlayInset(
+        panel && box
+            ? { left: box.left, width: box.width, inert: panel.inert }
+            : null,
+        document.documentElement.clientWidth,
+    );
+}
+
+function watchPanel(): void {
+    panel = document.getElementById('assistant-panel');
+    if (panel) panelWatcher?.observe(panel);
+    measurePanel();
+    window.addEventListener('resize', measurePanel);
+}
+
+function unwatchPanel(): void {
+    panelWatcher?.disconnect();
+    window.removeEventListener('resize', measurePanel);
+    panel = null;
+}
+
+watch(dragging, (isDragging) => (isDragging ? watchPanel() : unwatchPanel()));
 
 const files = ref<PickedFile[] | null>(null);
 const picking = ref(false);
@@ -69,10 +110,6 @@ const STATE_LABEL: Record<RailState, string> = {
     waiting: trans('Not connected yet'),
 };
 
-function carriesFiles(event: DragEvent): boolean {
-    return Array.from(event.dataTransfer?.types ?? []).includes('Files');
-}
-
 // Another dialog (like Deploy service, which takes drops itself) keeps its own drops.
 function dialogOpen(): boolean {
     return (
@@ -80,30 +117,42 @@ function dialogOpen(): boolean {
     );
 }
 
+// The Ask AI panel takes its own drops (as attachments), so nothing here sees a drag inside it.
+// Its enters and leaves are skipped as a pair, and one that slips through (the drag started
+// over the panel, say) ends the overlay instead of leaving it up.
+function leaveForAssistant(event: DragEvent): boolean {
+    if (!overAssistant(event.target)) return false;
+    depth.reset();
+    dragging.value = false;
+
+    return true;
+}
+
 function onEnter(event: DragEvent): void {
-    if (!canManage.value || !carriesFiles(event)) return;
+    if (!canManage.value || !carriesFiles(event.dataTransfer?.types)) return;
+    if (leaveForAssistant(event)) return;
     if (!dragging.value && dialogOpen()) return;
-    depth++;
+    depth.enter();
     dragging.value = true;
 }
 
 function onOver(event: DragEvent): void {
     if (!dragging.value) return;
+    if (leaveForAssistant(event)) return;
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
 }
 
-function onLeave(): void {
-    if (!dragging.value) return;
-    depth = Math.max(0, depth - 1);
-    if (depth === 0) dragging.value = false;
+function onLeave(event: DragEvent): void {
+    if (!dragging.value || overAssistant(event.target)) return;
+    if (!depth.leave()) dragging.value = false;
 }
 
 async function onDrop(event: DragEvent): Promise<void> {
     if (!dragging.value) return;
-    depth = 0;
+    depth.reset();
     dragging.value = false;
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || overAssistant(event.target)) return;
     event.preventDefault();
 
     const picked = await fromDrop(event.dataTransfer);
@@ -161,6 +210,7 @@ onMounted(() => {
     window.addEventListener('drop', onDrop);
 });
 onBeforeUnmount(() => {
+    unwatchPanel();
     window.removeEventListener('dragenter', onEnter);
     window.removeEventListener('dragover', onOver);
     window.removeEventListener('dragleave', onLeave);
@@ -177,7 +227,8 @@ onBeforeUnmount(() => {
     >
         <div
             v-if="dragging"
-            class="pointer-events-none fixed inset-0 z-[70] flex items-center justify-center bg-black/35 p-6 backdrop-blur-[2px]"
+            class="pointer-events-none fixed inset-y-0 left-0 z-[70] flex items-center justify-center bg-black/35 p-6 backdrop-blur-[2px]"
+            :style="{ right: `${inset}px` }"
             aria-hidden="true"
         >
             <div
