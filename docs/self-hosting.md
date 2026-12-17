@@ -349,7 +349,7 @@ To manage the app in `.env` instead, set `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GI
 
 ## What your install sends
 
-Once a day, at a minute picked from its install id, your install sends serveros.com an anonymous ping, so we know how many installs there are and which versions they run. It's a small JSON POST to `https://serveros.com/api/installs/ping`, and this is all of it:
+Once a day, at a minute picked from its install id, your install sends serveros.com an anonymous ping, so we know how many installs there are, which versions they run and which one-click apps get used. It's a small JSON POST to `https://serveros.com/api/installs/ping`, and this is all of it:
 
 | Field             | What it is                                                                                                                                      |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -361,6 +361,9 @@ Once a day, at a minute picked from its install id, your install sends serveros.
 | `users`           | How many people have an account.                                                                                                                |
 | `machines`        | How many machines are connected.                                                                                                                |
 | `active_machines` | How many of them were seen in the last 7 days.                                                                                                  |
+| `apps`            | How often each app from ServerOS's one-click catalog was deployed, like `{"postgres": 3}`. Apps you add yourself are never counted.             |
+
+The `apps` totals also show the people who make those apps how often they're used.
 
 Nothing else: no names, emails, domains, hostnames, IP addresses or workspace names. serveros.com doesn't keep the address the ping comes from, or its headers. If it can't be sent, nothing happens: it gives up after a few seconds, writes a line to the log and tries again the next day.
 
@@ -380,30 +383,38 @@ SERVEROS_TELEMETRY=false
 
 On a plain server, add the same line to the panel's `.env` (and run `php artisan config:cache` again if you cache the config). With it off, nothing is sent, and `install:ping` won't send it either. If you activate a license key, serveros.com's license server still knows that key is in use, since activating and the daily license check-in go there too.
 
-Three other requests aren't part of the ping, and `SERVEROS_TELEMETRY=false` doesn't stop them, since updates depend on them. None sends anything about your install:
+Other requests aren't part of the ping, and `SERVEROS_TELEMETRY=false` doesn't stop them, since updates depend on them. None sends anything about your install:
 
-- Every hour the panel asks `https://api.github.com/repos/serveroshq/panel/releases/latest` for the newest ServerOS release, so Settings › General can say when there's one to update to. `SERVEROS_UPDATE_FEED_URL` points it somewhere else; set it empty to stop it.
+- Every hour the panel asks `https://api.github.com/repos/serveroshq/panel/releases` for recent ServerOS releases, so Settings › General can say when there's one to update to. `SERVEROS_UPDATE_FEED_URL` points it somewhere else; set it empty to stop it.
 - Every hour the panel connects to its own address over HTTPS to read when its certificate expires, for Settings › General. With fewer than 14 days left it adds a warning to Activity once a day. Behind a Cloudflare Tunnel it skips this, since Cloudflare serves the certificate.
-
+- When machine enrollment is enabled, the panel also checks the gateway every hour, even behind a tunnel. Activity warns once a day if the gateway is unreachable, its certificate covers another name or it has fewer than 14 days left. Compose connects to `host.docker.internal` by default. For a remote gateway, set `DAEMON_GATEWAY_PROBE_HOST=` in `.env` to use the advertised host, or set it to a different address. The panel always checks the certificate against the advertised name.
 - Every hour the panel asks `https://serveros.com/api/daemon/releases/latest` for the newest daemon release, so it can offer your machines updates. It's a plain GET with the channel and CPU type in the query. `DAEMON_RELEASE_FEED_URL` points it somewhere else; set it empty to stop it. Releases already copied stay until removed (see [Connecting machines](#connecting-machines)).
 - Your machines download the daemon from `https://releases.serveros.com` when they connect and when they update. `DAEMON_RELEASES_URL` changes where from (see [Connecting machines](#connecting-machines) for the hosts a machine will update from).
 
 ## Upgrading
 
 ```sh
-serveros-panel upgrade
+serveros-panel upgrade latest
 ```
 
-That backs up first, pulls the newest image, and restarts on it. The database migrations run as the panel starts. `serveros-panel upgrade 1.2.0` moves to a version of your choosing (it's kept in `.env` as `SERVEROS_IMAGE`, so a later `serveros-panel upgrade` stays on it until you choose another).
+That backs up first, pulls the newest image, and restarts on it. The database migrations run as the panel starts. `serveros-panel upgrade 1.2.0` moves to a version of your choosing. Either one is kept in `.env` as `SERVEROS_IMAGE`, so a plain `serveros-panel upgrade` stays on it until you choose another. An update or rollback from the panel pins the version it installs the same way.
 
 An image you built yourself can't be pulled. Build it under the new tag first, then run `serveros-panel upgrade` with that version: it says the pull failed and uses the image on the server. With no image by that name, or only the one already running, it stops and leaves `.env` as it was.
 
-You can also update from the panel. When a new release is out, Settings › General and the home page say so, with an Update button. The button shows for the install's first account, in the workspaces it owns; to let someone else update, run `serveros-panel artisan admin:grant sam@example.com`. Once you click it, the server starts the update within a minute. It runs `serveros-panel upgrade` for you, so it backs up first, and the panel is unavailable for a minute or two while it restarts. Once it's back, the workspace's machines are sent the newest daemon, unless their machine policy updates them by itself already.
+You can also update from the panel. When a new release is out, Settings › General and the home page say so, with an Update button. The button shows for the install's first account, in the workspaces it owns; to let someone else update, run `serveros-panel artisan admin:grant sam@example.com`. By default, the server starts the update within a minute. It runs `serveros-panel upgrade <version>` for you, so it backs up first, and the panel is unavailable for a minute or two while it restarts. Once it's back, the workspace's machines are sent the newest daemon, unless their machine policy updates them by itself already.
+
+To plan the restart, choose **Later** in Settings › General and enter a time in your local time zone up to 30 days ahead. This works for updates and confirmed rollbacks. The updater picks it up on its first check at or after that time. You can **Cancel** it here until the updater starts. Only one request can wait at a time. If the panel version changes before then, the request fails and you need to choose a version again.
+
+In Settings › General, Updates defaults to the newest stable release. You can choose another newer version from the last check. The updater pins the chosen image in `SERVEROS_IMAGE`, even if you tracked `latest`. Use the panel to choose another version later. A custom feed that returns only one release still works, but offers no history. If you deploy the image yourself, update the host script too. Older scripts ignore the chosen version on installs tracking `latest`.
+
+If the check includes your version and the one before it, you can also choose **Roll back** and confirm. Only the preceding stable release is offered, even when you're up to date. This changes the image and leaves newer database migrations in place, so the older panel may fail to start. Keep a copy of the backup from **before the original update** outside the backups directory so retention cannot remove it. The backup made just before rolling back already includes those migrations.
+
+If you need the earlier data, run `serveros-panel restore <backup>` manually on the server with that earlier backup. This recreates the database and restores storage from the backup. You lose changes made since then. The panel never restores data automatically.
 
 The button needs the updater, which the install's cron runs every minute (`/etc/cron.d/serveros-panel`, logging to `/var/log/serveros-panel-update.log`). An install from before the updater gets it the night after its next `serveros-panel upgrade`, or right away with:
 
 ```sh
-serveros-panel upgrade && serveros-panel schedule
+serveros-panel upgrade latest && serveros-panel schedule
 ```
 
 Running the install command again brings it up to date too, keeping your settings, but without the backup first.
@@ -489,6 +500,12 @@ serveros-panel restart
 ```
 
 ## When something's wrong
+
+Open Settings › General › Panel health as an install admin. The panel warns admins in Activity once a day for each problem. It checks the volume holding the storage folder hourly and warns at 90% used.
+
+The scheduler checks in every minute and queues a small job to check the worker. The queue worker checks the scheduler every five minutes. If the scheduler misses three minutes, the worker or anyone opening General as an install admin triggers a warning. Check `serveros-panel logs scheduler`. The panel waits for the scheduler to resume before assessing the queue. The hourly check warns after 45 minutes without a completed heartbeat job, allowing time for long jobs. Check `serveros-panel logs queue`.
+
+Run `serveros-panel artisan panel:check-health` to check manually.
 
 - **The browser says the certificate is wrong, or the page won't load.** Check both DNS records point at the server, and that ports 80 and 443 are open: Let's Encrypt checks the name from the internet before it gives a certificate. `serveros-panel logs web` says what it tried.
 - **Machines won't connect.** Port 8443 must be open, and `serveros-panel logs gateway` should show the gateway listening. The install command only works for 15 minutes: make a new one if it's older.

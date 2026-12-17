@@ -22,7 +22,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia as Assert;
 
-const PANEL_RELEASES = 'https://api.github.com/repos/serveroshq/panel/releases/latest';
+const PANEL_RELEASES = 'https://api.github.com/repos/serveroshq/panel/releases?per_page=100';
 
 beforeEach(function () {
     $this->versionFile = tempnam(sys_get_temp_dir(), 'serveros-version');
@@ -154,6 +154,22 @@ test('checking finds a newer release on GitHub, and an unreachable GitHub keeps 
     expect(PanelUpdates::available())->toBeNull();
 });
 
+test('a page of prereleases keeps the last stable release and version choices', function () {
+    $previous = PanelUpdates::check();
+
+    Http::swap(new Factory);
+    Http::fake([PANEL_RELEASES => Http::response([
+        ['tag_name' => 'v1.5.0', 'prerelease' => true],
+    ])]);
+    PanelUpdates::check();
+
+    expect(PanelUpdates::lastCheck())->toMatchArray([
+        'reached' => true,
+        'release' => $previous['release'],
+        'versions' => ['1.4.0'],
+    ]);
+});
+
 test('releases named for their day come after the numbered ones, and a second one that day after the first', function () {
     selfHostedPanel();
     file_put_contents($this->versionFile, "4.1.0\n");
@@ -208,6 +224,20 @@ test('an update can only start once the server runs the updater, and one at a ti
     expect(PanelUpdate::query()->sole())->toMatchArray(['version' => '1.4.0', 'from_version' => '1.3.2', 'status' => 'requested', 'workspace_id' => $workspace->id, 'requested_by' => $workspace->owner->id])
         ->and(ActivityLine::sentence(Activity::query()->where('action', 'panel.update')->sole()))->toContain('started updating ServerOS to 1.4.0');
 });
+
+test('the updater refuses a request that became a rollback before it was claimed', function (int $hours) {
+    selfHostedPanel();
+    $workspace = Workspace::factory()->create();
+    PanelUpdates::check();
+    updaterRuns();
+    $update = PanelUpdates::request($workspace, $workspace->owner, runAt: $hours ? now()->addHours($hours) : null);
+    $this->travel($hours)->hours();
+    file_put_contents($this->versionFile, "1.5.0\n");
+
+    expect(PanelUpdates::claim())->toBeNull()
+        ->and($update->refresh()->status)->toBe(PanelUpdate::FAILED)
+        ->and($update->error)->toBe('The panel changed version since this was asked for. Choose a version again.');
+})->with([0, 24]);
 
 test('the updater claims the update, and once the panel is back on it the workspace’s machines get the newest daemon', function () {
     selfHostedPanel();
@@ -297,4 +327,190 @@ test('the install’s first account sees an update on the home dashboard until o
 
     $this->actingAs($workspace->owner)->post(panelSettingsUrl($workspace, 'panel-update'))->assertSessionHasNoErrors();
     $this->actingAs($workspace->owner)->get($home)->assertInertia(fn (Assert $page) => $page->where('panelUpdate', null));
+});
+
+test('only recent stable releases can be selected and the host claims the exact choice', function () {
+    selfHostedPanel();
+    $workspace = Workspace::factory()->create();
+    updaterRuns();
+    file_put_contents($this->versionFile, '4.1.0');
+    Http::swap(new Factory);
+    Http::fake([PANEL_RELEASES => Http::response([
+        ['tag_name' => 'v2026.12.15'],
+        ['tag_name' => 'v4.1.0'],
+        ['tag_name' => '2026.12.15.1'],
+        ['tag_name' => 'v2026.12.16', 'draft' => true],
+        ['tag_name' => 'v2026.12.17', 'prerelease' => true],
+        ['tag_name' => "v2026.12.18\n"],
+        ['tag_name' => 'v2026.12.15'],
+    ])]);
+    PanelUpdates::check();
+    panelReleases('', reachable: false);
+    PanelUpdates::check();
+    $url = panelSettingsUrl($workspace, 'panel-update');
+    $this->actingAs($workspace->owner)->getJson($url)
+        ->assertJsonPath('latest.version', '2026.12.15.1')
+        ->assertJsonPath('upgrades', ['2026.12.15.1', '2026.12.15'])
+        ->assertJsonPath('reached', false);
+
+    foreach (['4.1.0', '2026.12.16', '2026.12.17', '2026.12.99', 'latest', '1.2.3;exit'] as $version) {
+        $this->post($url, ['version' => $version, 'confirm_rollback' => true])->assertSessionHasErrors('update');
+    }
+    $this->post($url, ['version' => ['2026.12.15']])->assertSessionHasErrors('version');
+    expect(PanelUpdate::count())->toBe(0);
+    $this->post($url, ['version' => '2026.12.15'])->assertSessionHasNoErrors();
+    $update = PanelUpdate::sole();
+    $this->artisan('panel:update-claim')->expectsOutput("{$update->id} 2026.12.15")->assertSuccessful();
+    file_put_contents($this->versionFile, '2026.12.15.1');
+    $this->artisan('panel:update-finished', ['update' => $update->id])->assertSuccessful();
+    expect($update->fresh()->status)->toBe('failed');
+});
+
+test('on the latest version only the previous release can be rolled back to, with confirmation', function (bool $later) {
+    selfHostedPanel();
+    $workspace = Workspace::factory()->create();
+    updaterRuns();
+    file_put_contents($this->versionFile, '2026.12.15.1');
+    Http::swap(new Factory);
+    Http::fake([PANEL_RELEASES => Http::response([
+        ['tag_name' => 'v4.1.0'],
+        ['tag_name' => 'v2026.12.15'],
+        ['tag_name' => 'v2026.12.15.1'],
+    ])]);
+    PanelUpdates::check();
+    $url = panelSettingsUrl($workspace, 'panel-update');
+    $choice = ['version' => '2026.12.15', 'confirm_rollback' => true];
+    if ($later) {
+        $choice['run_at'] = now()->addHour()->toISOString();
+    }
+    $admin = User::factory()->create();
+    $workspace->members()->attach($admin, ['role' => 'admin']);
+    $this->actingAs($admin)->post($url, $choice)->assertNotFound();
+    $this->actingAs($workspace->owner)->getJson($url)
+        ->assertJsonPath('available', false)
+        ->assertJsonPath('rollback', '2026.12.15');
+    $this->post($url)->assertSessionHasErrors('update');
+    $this->post($url, ['confirm_rollback' => false] + $choice)->assertSessionHasErrors('update');
+    $this->post($url, ['version' => '4.1.0', 'confirm_rollback' => true])->assertSessionHasErrors('update');
+    expect(PanelUpdate::count())->toBe(0);
+    $this->post($url, $choice)->assertSessionHasNoErrors();
+    $update = PanelUpdate::sole();
+    if ($later) {
+        expect(PanelUpdates::claim())->toBeNull();
+        $this->travel(1)->hour();
+    }
+    $this->artisan('panel:update-claim')->expectsOutput("{$update->id} 2026.12.15")->assertSuccessful();
+})->with([false, true]);
+
+test('a scheduled update waits until its UTC start and blocks other requests', function () {
+    selfHostedPanel();
+    $workspace = Workspace::factory()->create();
+    PanelUpdates::check();
+    updaterRuns();
+    $url = panelSettingsUrl($workspace, 'panel-update');
+    $due = now()->addDay()->startOfMinute();
+    $this->actingAs($workspace->owner)->post($url, ['run_at' => $due->copy()->setTimezone('Asia/Kolkata')->toIso8601String()])
+        ->assertSessionHasNoErrors();
+    $update = PanelUpdate::sole();
+    expect($update->run_at->equalTo($due))->toBeTrue()
+        ->and(PanelUpdates::notice())->toBeNull();
+    $this->post($url)->assertSessionHasErrors('update');
+
+    $this->travelTo($due->copy()->subSecond());
+    expect(PanelUpdates::claim())->toBeNull();
+    $this->getJson($url)->assertJsonPath('update.status', 'requested')->assertJsonPath('update.runAt', $due->toIso8601String());
+
+    $this->travelTo($due);
+    $this->artisan('panel:update-claim')->expectsOutput("{$update->id} 1.4.0")->assertSuccessful();
+    $this->post("{$url}/{$update->id}/cancel")->assertSessionHasErrors('update');
+    expect($update->refresh()->status)->toBe(PanelUpdate::RUNNING);
+});
+
+test('an invalid, past or distant start never queues an immediate update', function () {
+    selfHostedPanel();
+    $workspace = Workspace::factory()->create();
+    PanelUpdates::check();
+    updaterRuns();
+    foreach (['invalid', now()->subMinute()->toISOString(), now()->addDays(31)->toISOString()] as $time) {
+        $this->actingAs($workspace->owner)->post(panelSettingsUrl($workspace, 'panel-update'), ['run_at' => $time])
+            ->assertSessionHasErrors('run_at');
+    }
+    expect(PanelUpdate::count())->toBe(0);
+});
+
+test('only an install admin can cancel a waiting schedule and release its slot', function () {
+    selfHostedPanel();
+    $workspace = Workspace::factory()->create();
+    $member = User::factory()->create();
+    $workspace->members()->attach($member, ['role' => 'admin']);
+    PanelUpdates::check();
+    updaterRuns();
+    $update = PanelUpdates::request($workspace, $workspace->owner, runAt: now()->addHour());
+    $url = panelSettingsUrl($workspace, "panel-update/{$update->id}/cancel");
+    $this->actingAs($member)->post($url)->assertNotFound();
+    expect($update->refresh()->status)->toBe(PanelUpdate::REQUESTED);
+    $this->actingAs($workspace->owner)->post($url)->assertSessionHasNoErrors();
+    expect($update->refresh()->status)->toBe(PanelUpdate::CANCELLED);
+    $this->travel(1)->hour();
+    expect(PanelUpdates::claim())->toBeNull();
+    $immediate = PanelUpdates::request($workspace, $workspace->owner);
+    expect($immediate->run_at)->toBeNull()
+        ->and(PanelUpdates::cancel($immediate))->toBeFalse()
+        ->and(PanelUpdates::claim()?->id)->toBe($immediate->id);
+});
+
+test('only one install-wide request can be submitted and validation releases the lock', function () {
+    selfHostedPanel();
+    $workspace = Workspace::factory()->create();
+    $other = Workspace::factory()->create();
+    PanelUpdates::check();
+    updaterRuns();
+
+    $submit = fn () => PanelUpdates::request($other, $other->owner);
+    PanelUpdate::creating(function (PanelUpdate $pending) use ($submit, $workspace) {
+        if ($pending->workspace_id !== $workspace->id) {
+            return;
+        }
+        expect($submit)->toThrow(RuntimeException::class, 'An update is already on its way.');
+    });
+
+    $update = PanelUpdates::request($workspace, $workspace->owner, runAt: now()->addHour());
+    expect($submit)->toThrow(RuntimeException::class, 'An update is already on its way.');
+    expect(PanelUpdate::sole()->id)->toBe($update->id);
+    expect(PanelUpdates::cancel($update))->toBeTrue();
+    expect($submit()->workspace_id)->toBe($other->id);
+});
+
+test('expiry respects a cancellation made after selection', function () {
+    selfHostedPanel();
+    $workspace = Workspace::factory()->create();
+    PanelUpdates::check();
+    updaterRuns();
+    $update = PanelUpdates::request($workspace, $workspace->owner, runAt: now()->addHour());
+    $this->travel(91)->minutes();
+
+    PanelUpdate::retrieved(function (PanelUpdate $selected) {
+        if ($selected->status === PanelUpdate::REQUESTED) {
+            PanelUpdates::cancel($selected);
+        }
+    });
+    PanelUpdates::expireStale();
+
+    expect($update->refresh()->status)->toBe(PanelUpdate::CANCELLED)
+        ->and($update->error)->toBeNull()
+        ->and(Activity::where('action', 'panel.update_failed')->count())->toBe(0);
+});
+
+test('a missed schedule expires thirty minutes after its start', function () {
+    selfHostedPanel();
+    $workspace = Workspace::factory()->create();
+    PanelUpdates::check();
+    updaterRuns();
+    $update = PanelUpdates::request($workspace, $workspace->owner, runAt: now()->addHour());
+    $this->travel(89)->minutes();
+    PanelUpdates::expireStale();
+    expect($update->refresh()->status)->toBe(PanelUpdate::REQUESTED);
+    $this->travel(2)->minutes();
+    expect(PanelUpdates::claim())->toBeNull()
+        ->and($update->refresh()->status)->toBe(PanelUpdate::FAILED);
 });

@@ -9,12 +9,18 @@ use App\Models\Workspace;
 use App\Support\DaemonUpdates;
 use App\Support\InstallPing;
 use App\Support\Machines\MachinePolicies;
+use DateTimeInterface;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
+/**
+ * @phpstan-type Release array{version: string, url: string|null, publishedAt: string|null}
+ * @phpstan-type Check array{release: Release|null, versions: list<string>, checkedAt: int, reached: bool}
+ */
 final class PanelUpdates
 {
     public const LATEST = 'panel-updates:latest';
@@ -30,19 +36,23 @@ final class PanelUpdates
         return InstallPing::version();
     }
 
-    /** @return array{release: array{version: string, url: string|null, publishedAt: string|null}|null, checkedAt: int, reached: bool} */
+    /** @return Check */
     public static function check(): array
     {
-        $check = ['release' => self::fetch(), 'checkedAt' => now()->getTimestamp(), 'reached' => true];
-        if ($check['release'] === false) {
-            $check = ['release' => self::lastCheck()['release'] ?? null, 'checkedAt' => $check['checkedAt'], 'reached' => false];
-        }
+        $releases = self::fetch();
+        $previous = is_array($releases) ? null : self::lastCheck();
+        $check = [
+            'release' => $releases[0] ?? $previous['release'] ?? null,
+            'versions' => is_array($releases) ? array_column($releases, 'version') : ($previous['versions'] ?? []),
+            'checkedAt' => now()->getTimestamp(),
+            'reached' => $releases !== false,
+        ];
         Cache::forever(self::LATEST, $check);
 
         return $check;
     }
 
-    /** @return array{release: array{version: string, url: string|null, publishedAt: string|null}|null, checkedAt: int, reached: bool}|null */
+    /** @return Check|null */
     public static function lastCheck(): ?array
     {
         $check = Cache::get(self::LATEST);
@@ -50,9 +60,12 @@ final class PanelUpdates
             return null;
         }
         $release = $check['release'] ?? null;
+        // Checks cached before the picker only have the latest release.
+        $versions = $check['versions'] ?? [$release['version'] ?? null];
 
         return [
-            'release' => is_array($release) && is_string($release['version'] ?? null) ? [
+            'versions' => is_array($versions) ? array_values(array_filter($versions, self::validVersion(...))) : [],
+            'release' => is_array($release) && self::validVersion($release['version'] ?? null) ? [
                 'version' => $release['version'],
                 'url' => is_string($release['url'] ?? null) ? $release['url'] : null,
                 'publishedAt' => is_string($release['publishedAt'] ?? null) ? $release['publishedAt'] : null,
@@ -62,7 +75,27 @@ final class PanelUpdates
         ];
     }
 
-    /** @return array{version: string, url: string|null, publishedAt: string|null}|null */
+    /**
+     * @param  list<string>  $versions
+     * @return array{upgrades: list<string>, rollback: string|null}
+     */
+    private static function choices(array $versions): array
+    {
+        $current = self::current();
+        if ($current === 'dev') {
+            return ['upgrades' => [], 'rollback' => null];
+        }
+
+        // The feed is newest first. Only offer a step back from a known release.
+        $index = array_search($current, $versions, true);
+
+        return [
+            'upgrades' => array_values(array_filter($versions, fn (string $version) => DaemonUpdates::newer($version, $current))),
+            'rollback' => $index === false ? null : ($versions[$index + 1] ?? null),
+        ];
+    }
+
+    /** @return Release|null */
     public static function available(): ?array
     {
         $current = self::current();
@@ -90,7 +123,14 @@ final class PanelUpdates
     }
 
     /** @throws RuntimeException */
-    public static function request(Workspace $workspace, User $user): PanelUpdate
+    public static function request(Workspace $workspace, User $user, ?string $version = null, bool $confirmRollback = false, ?DateTimeInterface $runAt = null): PanelUpdate
+    {
+        return Cache::lock('panel-updates:request', 30)->get(
+            fn () => self::createRequest($workspace, $user, $version, $confirmRollback, $runAt)
+        ) ?: throw new RuntimeException(__('An update is already on its way.'));
+    }
+
+    private static function createRequest(Workspace $workspace, User $user, ?string $version, bool $confirmRollback, ?DateTimeInterface $runAt): PanelUpdate
     {
         self::expireStale();
         if (PanelUpdate::query()->whereIn('status', [PanelUpdate::REQUESTED, PanelUpdate::RUNNING])->exists()) {
@@ -99,14 +139,30 @@ final class PanelUpdates
         if (! (bool) config('serveros.install.docker') || ! self::updaterSeen()) {
             throw new RuntimeException(__('The server isn’t running the updater, so this install can’t update from here yet.'));
         }
-        $release = self::available() ?? throw new RuntimeException(__('This install already runs the newest ServerOS.'));
+        $choices = self::choices(self::lastCheck()['versions'] ?? []);
+        $version ??= $choices['upgrades'][0] ?? throw new RuntimeException(__('This install already runs the newest ServerOS.'));
+        if ($version === $choices['rollback']) {
+            if (! $confirmRollback) {
+                throw new RuntimeException(__('Confirm the rollback first.'));
+            }
+        } elseif (! in_array($version, $choices['upgrades'], true)) {
+            throw new RuntimeException(__('Choose an available version.'));
+        }
 
         return PanelUpdate::query()->create([
-            'version' => $release['version'],
+            'version' => $version,
             'from_version' => self::current(),
             'workspace_id' => $workspace->id,
             'requested_by' => $user->id,
+            'run_at' => $runAt,
         ]);
+    }
+
+    public static function cancel(PanelUpdate $update): bool
+    {
+        return PanelUpdate::query()->whereKey($update->id)
+            ->where('status', PanelUpdate::REQUESTED)->whereNotNull('run_at')
+            ->update(['status' => PanelUpdate::CANCELLED, 'finished_at' => now()]) === 1;
     }
 
     public static function claim(): ?PanelUpdate
@@ -114,20 +170,31 @@ final class PanelUpdates
         Cache::forever(self::UPDATER_SEEN, now()->getTimestamp());
         self::expireStale();
 
-        $update = PanelUpdate::query()->where('status', PanelUpdate::REQUESTED)->oldest('id')->first();
+        $update = PanelUpdate::query()->where('status', PanelUpdate::REQUESTED)
+            ->where(fn ($query) => $query->whereNull('run_at')->orWhere('run_at', '<=', now()))
+            ->oldest('id')->first();
         if ($update === null) {
             return null;
         }
         $claimed = PanelUpdate::query()->whereKey($update->id)->where('status', PanelUpdate::REQUESTED)
             ->update(['status' => PanelUpdate::RUNNING, 'started_at' => now(), 'updated_at' => now()]);
 
-        return $claimed === 1 ? $update->refresh() : null;
+        if ($claimed !== 1) {
+            return null;
+        }
+        if ($update->from_version !== self::current()) {
+            self::failed($update, __('The panel changed version since this was asked for. Choose a version again.'));
+
+            return null;
+        }
+
+        return $update->refresh();
     }
 
     public function finish(PanelUpdate $update): int
     {
         $running = self::current();
-        if ($running === 'dev' || DaemonUpdates::newer($update->version, $running)) {
+        if ($running !== $update->version) {
             self::failed($update, __('The panel came back on :running, not :version. The image for :version may not be out yet, so try again in a few minutes.', ['running' => $running, 'version' => $update->version]));
 
             return 0;
@@ -162,18 +229,43 @@ final class PanelUpdates
     public static function failed(PanelUpdate $update, string $error): void
     {
         $update->fail($error);
+        self::recordFailure($update, $update->error);
+    }
+
+    private static function recordFailure(PanelUpdate $update, ?string $error): void
+    {
         if ($update->workspace_id !== null) {
-            Activity::system($update->workspace_id, 'panel.update_failed', 'ServerOS', meta: ['version' => $update->version, 'error' => $update->error]);
+            Activity::system($update->workspace_id, 'panel.update_failed', 'ServerOS', meta: ['version' => $update->version, 'error' => $error]);
         }
     }
 
     public static function expireStale(): void
     {
         $stale = now()->subMinutes(self::STALE_MINUTES);
-        PanelUpdate::query()->where('status', PanelUpdate::REQUESTED)->where('created_at', '<', $stale)->get()
-            ->each(fn (PanelUpdate $update) => self::failed($update, __('The server didn’t pick the update up. Check the updater runs there with serveros-panel schedule.')));
-        PanelUpdate::query()->where('status', PanelUpdate::RUNNING)->where('started_at', '<', $stale)->get()
-            ->each(fn (PanelUpdate $update) => self::failed($update, __('The update didn’t finish. See /var/log/serveros-panel-update.log on the server.')));
+        self::expire(
+            PanelUpdate::query()->where('status', PanelUpdate::REQUESTED)->whereRaw('COALESCE(run_at, created_at) < ?', [$stale]),
+            __('The server didn’t pick the update up. Check the updater runs there with serveros-panel schedule.'),
+        );
+        self::expire(
+            PanelUpdate::query()->where('status', PanelUpdate::RUNNING)->where('started_at', '<', $stale),
+            __('The update didn’t finish. See /var/log/serveros-panel-update.log on the server.'),
+        );
+    }
+
+    /** @param Builder<PanelUpdate> $stale */
+    private static function expire(Builder $stale, string $error): void
+    {
+        $error = mb_substr($error, 0, 500);
+        foreach ($stale->get() as $update) {
+            $changed = (clone $stale)->whereKey($update->id)->update([
+                'status' => PanelUpdate::FAILED,
+                'error' => $error,
+                'finished_at' => now(),
+            ]);
+            if ($changed === 1) {
+                self::recordFailure($update, $error);
+            }
+        }
     }
 
     /** @return array<string, mixed> */
@@ -184,6 +276,7 @@ final class PanelUpdates
         $last = PanelUpdate::query()->with('requester')->latest('id')->first();
 
         return [
+            ...self::choices($check['versions'] ?? []),
             'current' => self::current(),
             'docker' => (bool) config('serveros.install.docker'),
             'latest' => $check['release'] ?? null,
@@ -198,18 +291,24 @@ final class PanelUpdates
                 'status' => $last->status,
                 'error' => $last->error,
                 'by' => $last->requester?->name,
+                'runAt' => $last->run_at?->toIso8601String(),
                 'requestedAt' => $last->created_at->toIso8601String(),
                 'finishedAt' => $last->finished_at?->toIso8601String(),
             ],
         ];
     }
 
-    /** @return array{version: string, url: string|null, publishedAt: string|null}|null|false */
+    private static function validVersion(mixed $version): bool
+    {
+        return is_string($version) && strlen($version) <= 40 && preg_match('/^\d+\.\d+\.\d+(?:\.\d+)?$/D', $version) === 1;
+    }
+
+    /** @return list<Release>|false|null */
     private static function fetch(): array|false|null
     {
         $feed = (string) config('serveros.updates.feed_url');
         if (! filter_var($feed, FILTER_VALIDATE_URL)) {
-            return null;
+            return [];
         }
         try {
             $response = Http::timeout(10)->connectTimeout(5)->acceptJson()
@@ -219,20 +318,38 @@ final class PanelUpdates
             return false;
         }
         if (! $response->successful()) {
-            return $response->status() === 404 ? null : false;
+            return $response->status() === 404 ? [] : false;
         }
 
-        $tag = $response->json('tag_name');
-        if (! is_string($tag) || preg_match('/^v?\d+\.\d+\.\d+(\.\d+)?(-[0-9A-Za-z.]+)?$/', $tag) !== 1 || $response->json('draft') === true || $response->json('prerelease') === true) {
+        $data = $response->json();
+        if (! is_array($data)) {
+            return false;
+        }
+        // A custom feed can still return a single GitHub release.
+        $releases = [];
+        foreach (array_is_list($data) ? $data : [$data] as $item) {
+            $tag = $item['tag_name'] ?? null;
+            if (! is_string($tag) || ! empty($item['draft']) || ! empty($item['prerelease'])) {
+                continue;
+            }
+            $version = str_starts_with($tag, 'v') ? substr($tag, 1) : $tag;
+            if (! self::validVersion($version)) {
+                continue;
+            }
+            $url = $item['html_url'] ?? null;
+            $published = $item['published_at'] ?? null;
+            $releases[$version] = [
+                'version' => $version,
+                'url' => is_string($url) && str_starts_with($url, 'https://') ? $url : null,
+                'publishedAt' => is_string($published) ? $published : null,
+            ];
+        }
+        // A page of prereleases can push the last stable release out of view.
+        if ($releases === [] && array_is_list($data)) {
             return null;
         }
-        $url = $response->json('html_url');
-        $published = $response->json('published_at');
+        uksort($releases, fn (string $a, string $b): int => version_compare($b, $a));
 
-        return [
-            'version' => ltrim($tag, 'v'),
-            'url' => is_string($url) && str_starts_with($url, 'https://') ? $url : null,
-            'publishedAt' => is_string($published) ? $published : null,
-        ];
+        return array_values($releases);
     }
 }

@@ -68,10 +68,7 @@ class Activity extends Model
         }
     }
 
-    /**
-     * @param  array<string, mixed>  $meta
-     * @return self|null the entry, or null when it couldn't be written
-     */
+    /** @param  array<string, mixed>  $meta */
     public static function system(Workspace|int $workspace, string $action, ?string $subject = null, ?Machine $machine = null, array $meta = []): ?self
     {
         $entry = self::write($workspace, $action, $subject, $machine, null, $meta);

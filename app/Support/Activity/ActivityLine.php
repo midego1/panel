@@ -8,6 +8,7 @@ use App\Support\Audit\AuditContext;
 use App\Support\Deploys\AppNodes;
 use App\Support\Deploys\DeployHooks;
 use App\Support\Deploys\DeployOnPush;
+use App\Support\Imports\Platform;
 use App\Support\Monitors\MonitorAlerts;
 use Closure;
 use Illuminate\Support\Carbon;
@@ -164,7 +165,7 @@ final class ActivityLine
             'machine.environment' => $set('moved', isset($meta['to']) ? $t('to :name', ['name' => $t(ucfirst($meta['to']))]) : null),
             'machine.offline' => $set('stopped reporting', null, 'bad'),
             'machine.online' => $set('is reporting again', isset($meta['seconds']) ? $t('after :duration', ['duration' => MonitorAlerts::duration((int) $meta['seconds'])]) : null, 'good'),
-            'machine.disk_full' => $set('is running out of disk', isset($meta['percent']) ? $t(':percent% full', ['percent' => $meta['percent']]) : null, 'warn'),
+            'machine.disk_full', 'panel.disk_full' => $set('is running out of disk', isset($meta['percent']) ? $t(':percent% full', ['percent' => $meta['percent']]) : null, 'warn'),
             'service.down' => $set('stopped unexpectedly', null, 'bad'),
             'service.up' => $set('is running again', isset($meta['seconds']) ? $t('after :duration', ['duration' => MonitorAlerts::duration((int) $meta['seconds'])]) : null, 'good'),
             'service.crash_loop' => $set('keeps restarting', isset($meta['restarts']) ? $t(':count restarts', ['count' => $meta['restarts']]) : null, 'bad'),
@@ -234,13 +235,21 @@ final class ActivityLine
             'workspace.license_add' => $set('added the ServerOS Business license for', null, 'good'),
             'workspace.license_remove' => $set('removed the ServerOS Business license for', null, 'warn'),
             'workspace.delete' => $set('deleted the workspace', null, 'bad'),
-            'panel.update' => $set('started updating ServerOS to', null),
+            'panel.update' => $set(isset($meta['run_at']) ? 'scheduled an update to ServerOS' : 'started updating ServerOS to', null),
+            'panel.update_cancelled' => $set('cancelled the update to ServerOS', null),
             'panel.backups' => $set('changed the backup schedule of'),
             'panel.backup_key_made' => $set('made a recovery key for the backups of', '(not used until it’s confirmed)'),
             'panel.backup_key' => $set($meta['replaced'] ?? false ? 'switched to a new recovery key for the backups of' : 'confirmed a recovery key for the backups of', null, $meta['replaced'] ?? false ? 'warn' : 'neutral'),
             'panel.updated' => $set('is on', $t(':to, updated from :from', ['to' => $meta['to'] ?? '', 'from' => $meta['from'] ?? '']), 'good'),
             'panel.mail_test' => ($meta['failed'] ?? false) ? $set('couldn’t send a test email to', null, 'bad') : $set('sent a test email to'),
             'panel.update_failed' => $set('couldn’t update', $t('to :version', ['version' => $meta['version'] ?? '']), 'bad'),
+            'panel.scheduler_stopped' => $set('has no recent scheduler heartbeat', null, 'bad'),
+            'panel.worker_stopped' => $set('has no recent queue worker heartbeat', null, 'bad'),
+            'panel.gateway_certificate_mismatch' => $set('answers with a certificate for another name', null, 'bad'),
+            'panel.gateway_unreachable' => $set('is unreachable from the panel', null, 'bad'),
+            'panel.gateway_certificate_expiring' => ($meta['expired'] ?? false)
+                ? $set('has an expired gateway certificate', null, 'bad')
+                : $set('has a gateway certificate that expires', $t('in :days days', ['days' => $meta['days'] ?? 0]), 'warn'),
             'panel.certificate_expiring' => ($meta['expired'] ?? false)
                 ? $set('has an expired HTTPS certificate', null, 'bad')
                 : $set('has an HTTPS certificate that expires', $t('in :days days', ['days' => $meta['days'] ?? 0]), 'warn'),
@@ -254,17 +263,25 @@ final class ActivityLine
             'machine_policy.update' => $set('changed the machine policy', isset($meta['machines']) ? $t((int) $meta['machines'] === 1 ? '1 machine follows it' : ':count machines follow it', ['count' => (string) $meta['machines']]) : null),
             'machine_policy.default' => $set('made the default machine policy'),
             'machine_policy.reorder' => $set('changed which machine policy comes first'),
-            'import.create' => $set(($meta['source'] ?? null) === 'file' ? 'started an import from the Dokploy export' : 'started an import from Dokploy at'),
+            'import.create' => $set(match (true) {
+                ($meta['source'] ?? null) === 'file' => 'started an import from the Dokploy export',
+                ($meta['platform'] ?? null) === Platform::COOLIFY => 'started an import from Coolify at',
+                default => 'started an import from Dokploy at',
+            }),
             'import.update' => isset($meta['machine'])
                 ? $set('chose the machine for the import from', $t('(:name)', ['name' => $meta['machine']]))
                 : $set('cleared the machine for the import from'),
-            'import.read' => $set(($meta['source'] ?? null) === 'file' ? 'read the import again from the Dokploy export' : 'read the import again from Dokploy at'),
+            'import.read' => $set(match (true) {
+                ($meta['source'] ?? null) === 'file' => 'read the import again from the Dokploy export',
+                ($meta['platform'] ?? null) === Platform::COOLIFY => 'read the import again from Coolify at',
+                default => 'read the import again from Dokploy at',
+            }),
             'import.delete' => $set('discarded the import from', null, 'warn'),
             'import.move' => $set('started moving the services from'),
-            'import.service' => $set('started moving', isset($meta['as']) ? $t('from Dokploy, as :name in :project', ['name' => $meta['as'], 'project' => $meta['project'] ?? '']) : null),
-            'import.failed' => $set('couldn’t move', $t('from Dokploy'), 'bad'),
+            'import.service' => $set('started moving', isset($meta['as']) ? $t('from :platform, as :name in :project', ['name' => $meta['as'], 'project' => $meta['project'] ?? '', 'platform' => Platform::name($meta['platform'] ?? null)]) : null),
+            'import.failed' => $set('couldn’t move', $t('from :platform', ['platform' => Platform::name($meta['platform'] ?? null)]), 'bad'),
             'import.copy' => $set('started copying the databases’ data from'),
-            'import.data' => $set('copied the data of', $t('from Dokploy').(is_string($meta['note'] ?? null) ? ' ('.$meta['note'].')' : '')),
+            'import.data' => $set('copied the data of', $t('from :platform', ['platform' => Platform::name($meta['platform'] ?? null)]).(is_string($meta['note'] ?? null) ? ' ('.$meta['note'].')' : '')),
             'tag.create' => $set('created the tag'),
             'tag.update' => isset($meta['from'])
                 ? $set('renamed a tag to', $t('(was :name)', ['name' => $meta['from']]))
@@ -684,7 +701,7 @@ final class ActivityLine
             $out['detail'] = $t(($meta['reason'] ?? null) === 'left' ? 'They left the workspace.' : 'Their access expired.');
         }
 
-        if (! $a->byPerson() && in_array($a->action, ['machine.offline', 'machine.online', 'machine.disk_full', 'monitor.down', 'monitor.up', 'backup.failed', 'backup.restore_failed', 'machine.connect', 'service.down', 'service.up', 'service.crash_loop', 'workflow.run', 'workflow.failed', 'workflow.skipped', 'workflow.expire', 'app.push_skipped', 'app.push_replaced', 'app.schedule_skipped', 'fix.done', 'fix.failed', 'mcp.revoke', 'domain.active', 'machine.daemon_updated', 'daemon.update_waiting', 'panel.updated', 'panel.update_failed', 'panel.certificate_expiring', 'email_domain.unverified', 'cloud.suspend', 'cloud.resume', 'cloud.end', 'cloud.throttle', 'machine.ssh_access.failed', 'machine.ssh_access.end', 'service.deploy_done', 'service.deploy_failed', 'backup.restore_done', 'machine.cves_fixed'], true)) {
+        if (! $a->byPerson() && in_array($a->action, ['machine.offline', 'machine.online', 'machine.disk_full', 'monitor.down', 'monitor.up', 'backup.failed', 'backup.restore_failed', 'machine.connect', 'service.down', 'service.up', 'service.crash_loop', 'workflow.run', 'workflow.failed', 'workflow.skipped', 'workflow.expire', 'app.push_skipped', 'app.push_replaced', 'app.schedule_skipped', 'fix.done', 'fix.failed', 'mcp.revoke', 'domain.active', 'machine.daemon_updated', 'daemon.update_waiting', 'panel.updated', 'panel.update_failed', 'panel.certificate_expiring', 'panel.gateway_certificate_expiring', 'panel.gateway_unreachable', 'panel.gateway_certificate_mismatch', 'email_domain.unverified', 'cloud.suspend', 'cloud.resume', 'cloud.end', 'cloud.throttle', 'machine.ssh_access.failed', 'machine.ssh_access.end', 'service.deploy_done', 'service.deploy_failed', 'backup.restore_done', 'machine.cves_fixed'], true)) {
             $out['leads'] = true;
         }
 
