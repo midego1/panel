@@ -129,3 +129,23 @@ await test('another account signing in follows its own saves, even with a lower 
     visit('navigate', before);
     assert.deepEqual(applied, ['dark', 'light']);
 });
+
+await test('going back to an account from an older page restores that account’s newest mode', () => {
+    let browser = 'light';
+    const applied = [];
+    followSavedAppearance(
+        page('light', 9, 1),
+        () => browser,
+        (mode) => {
+            applied.push(mode);
+            browser = mode;
+        },
+    );
+
+    // Account B signs in with a dark mode, then A comes back through an older cached page.
+    visit('navigate', page('dark', 2, 2));
+    assert.deepEqual(applied, ['dark']);
+
+    visit('navigate', page('dark', 8, 1));
+    assert.deepEqual(applied, ['dark', 'light']);
+});

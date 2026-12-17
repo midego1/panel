@@ -42,21 +42,31 @@ export function followSavedAppearance(
     current: () => Appearance | null,
     apply: (mode: Appearance) => void,
 ): void {
-    // The newest save seen for each account, so a page from history or the prefetch
-    // cache can't bring an older mode back, even after signing in as someone else.
-    const newest = new Map<unknown, number>();
+    // The newest save seen for each account, with the mode it saved, so a page from
+    // history or the prefetch cache can't bring an older mode back, and going back
+    // to an account from an older page restores that account's own newest mode.
+    const newest = new Map<
+        unknown,
+        { version: number; mode: Appearance | null }
+    >();
 
     const sync = (props: Record<string, unknown>) => {
         // The version counts saves, so it tells them apart even within one second.
         const seen = savedVersion(props);
 
-        if (seen.user === null || seen.version < (newest.get(seen.user) ?? 0)) {
+        if (seen.user === null) {
             return;
         }
 
-        newest.set(seen.user, seen.version);
+        const known = newest.get(seen.user);
+        let saved: Appearance | null;
 
-        const saved = savedAppearance(props);
+        if (known && seen.version < known.version) {
+            saved = known.mode;
+        } else {
+            saved = savedAppearance(props);
+            newest.set(seen.user, { version: seen.version, mode: saved });
+        }
 
         if (saved && saved !== current()) {
             apply(saved);
