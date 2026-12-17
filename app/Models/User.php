@@ -39,6 +39,7 @@ use Laravel\Fortify\TwoFactorAuthenticatable;
  * @property string|null $locale
  * @property string|null $nav_layout
  * @property string|null $dashboard_design
+ * @property string|null $appearance
  * @property bool $blur_ips
  * @property CarbonImmutable|null $mcp_terms_accepted_at
  * @property CarbonImmutable|null $trial_used_at

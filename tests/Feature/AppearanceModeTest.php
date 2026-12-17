@@ -1,0 +1,157 @@
+<?php
+
+use App\Mcp\Scopes;
+use App\Models\User;
+use App\Models\Workspace;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
+use Inertia\Testing\AssertableInertia as Assert;
+
+function appearanceMember(Workspace $workspace, string $role = 'viewer'): User
+{
+    $user = User::factory()->create();
+    $workspace->members()->attach($user, ['role' => $role]);
+
+    return $user;
+}
+
+/** @return list<array<string, mixed>> */
+function appearanceEvents(string $body): array
+{
+    return array_values(array_map(fn (string $line) => json_decode($line, true), array_filter(explode("\n", $body))));
+}
+
+/** @param  list<array{0: string, 1: array<string, mixed>}>  $calls */
+function appearanceTurn(string $content = '', array $calls = []): array
+{
+    return ['model' => 'openai/gpt-oss-120b', 'choices' => [['message' => array_filter([
+        'role' => 'assistant',
+        'content' => $content,
+        'tool_calls' => array_map(fn (array $c, int $i) => ['id' => 'call_'.$c[0].$i, 'type' => 'function', 'function' => ['name' => $c[0], 'arguments' => json_encode((object) $c[1])]], $calls, array_keys($calls)) ?: null,
+    ])]]];
+}
+
+test('set_appearance_mode saves each mode for the person calling it, and nobody else', function () {
+    $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1, 'theme_css' => 'html:root { --ds-accent: #1621d1; }']);
+    $viewer = appearanceMember($workspace);
+    $other = appearanceMember($workspace, 'admin');
+    $other->forceFill(['appearance' => 'light'])->save();
+    $key = mcpKey($workspace, $viewer);
+
+    $first = mcpCall($workspace, $key, 'set_appearance_mode', ['mode' => 'dark']);
+    expect($first['error'])->toBeFalse()
+        ->and($first['data'])->toMatchArray(['previous' => null, 'mode' => 'dark', 'forced' => null, 'summary' => 'Appearance set to Dark']);
+
+    $previous = 'dark';
+    foreach (['light', 'system', 'dark'] as $mode) {
+        $result = mcpCall($workspace, $key, 'set_appearance_mode', ['mode' => $mode])['data'];
+
+        expect($result)->toMatchArray(['previous' => $previous, 'mode' => $mode])
+            ->and($viewer->fresh()->appearance)->toBe($mode);
+        $previous = $mode;
+    }
+    expect(mcpCall($workspace, $key, 'set_appearance_mode', ['mode' => 'system'])['data']['note'])->toContain('follows their device');
+
+    expect($other->fresh()->appearance)->toBe('light')
+        ->and($workspace->owner->fresh()->appearance)->toBeNull()
+        ->and($workspace->fresh()->theme_css)->toBe('html:root { --ds-accent: #1621d1; }');
+});
+
+test('set_appearance_mode refuses a mode that isn’t system, light or dark', function () {
+    $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
+    $key = mcpKey($workspace);
+
+    foreach ([['mode' => 'purple'], ['mode' => 'Dark'], []] as $arguments) {
+        $result = mcpCall($workspace, $key, 'set_appearance_mode', $arguments);
+
+        expect($result['error'])->toBeTrue()
+            ->and($result['text'])->toMatch('/mode must be system, light or dark|Say which mode/');
+    }
+    expect($workspace->owner->fresh()->appearance)->toBeNull();
+});
+
+test('a read-only connection can read the mode but not change it', function () {
+    $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
+    $workspace->owner->forceFill(['appearance' => 'light'])->save();
+    $key = mcpKey($workspace, scopes: [Scopes::READ]);
+    $tools = collect(mcpRequest($workspace, $key, 'tools/list')->json('result.tools'))->pluck('name');
+
+    expect($tools)->toContain('get_appearance_mode')->not->toContain('set_appearance_mode');
+
+    $refused = mcpCall($workspace, $key, 'set_appearance_mode', ['mode' => 'dark']);
+    expect($refused['error'])->toBeTrue()
+        ->and($refused['text'])->toContain('read-only')
+        ->and($workspace->owner->fresh()->appearance)->toBe('light')
+        ->and(mcpCall($workspace, $key, 'get_appearance_mode')['data'])->toMatchArray(['mode' => 'light', 'saved' => true, 'forced' => null]);
+});
+
+test('get_appearance_mode says when the theme forces a mode, and set_appearance_mode still saves and says so', function () {
+    $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
+    $key = mcpKey($workspace);
+
+    expect(mcpCall($workspace, $key, 'get_appearance_mode')['data'])
+        ->toMatchArray(['mode' => 'system', 'saved' => false, 'forced' => null, 'forcedBy' => null]);
+
+    $workspace->forceFill(['theme_css' => "html:root {\n    --theme-appearance: dark;\n}"])->save();
+    $read = mcpCall($workspace, $key, 'get_appearance_mode')['data'];
+    expect($read)->toMatchArray(['mode' => 'system', 'forced' => 'dark', 'forcedBy' => 'published'])
+        ->and($read['note'])->toContain('workspace’s theme is made for dark mode');
+
+    $set = mcpCall($workspace, $key, 'set_appearance_mode', ['mode' => 'light'])['data'];
+    expect($set)->toMatchArray(['mode' => 'light', 'forced' => 'dark', 'forcedBy' => 'published', 'summary' => 'Appearance set to Light, but the theme keeps it dark'])
+        ->and($set['note'])->toContain('Their choice is saved')
+        ->and($workspace->owner->fresh()->appearance)->toBe('light');
+
+    $workspace->forceFill(['theme_draft_css' => 'html:root { --theme-appearance: light; }', 'theme_draft_user_id' => $workspace->owner->id])->save();
+    expect(mcpCall($workspace, $key, 'get_appearance_mode')['data'])->toMatchArray(['forced' => 'light', 'forcedBy' => 'draft']);
+});
+
+test('the appearance switch saves the same value, and every page starts in the saved mode', function () {
+    $workspace = Workspace::factory()->create();
+    $owner = $workspace->owner;
+
+    $this->actingAs($owner)->put('/settings/appearance/mode', ['mode' => 'purple'])->assertSessionHasErrors('mode');
+    $this->actingAs($owner)->put('/settings/appearance/mode', ['mode' => 'dark'])->assertSessionHasNoErrors();
+    expect($owner->fresh()->appearance)->toBe('dark');
+
+    // This browser last picked light, but the account says dark.
+    $this->actingAs($owner)->withUnencryptedCookie('appearance', 'light')->get($workspace->url().'/machines')
+        ->assertSee('<html lang="en" class="dark"', false)
+        ->assertInertia(fn (Assert $page) => $page->where('auth.user.appearance', 'dark'));
+
+    $someone = User::factory()->create();
+    $this->actingAs($someone)->withUnencryptedCookie('appearance', 'dark')->get('/settings/appearance')->assertSee('class="dark"', false);
+    $this->actingAs($someone)->withUnencryptedCookie('appearance', 'nonsense')->get('/settings/appearance')->assertSee("const appearance = 'system'", false);
+});
+
+test('Ask AI asks before changing the appearance, and the open page reloads the saved mode', function () {
+    config()->set('services.groq.key', 'test-key');
+    config()->set('services.groq.model', 'openai/gpt-oss-120b');
+    Http::fake(['api.groq.com/*' => Http::sequence()
+        ->push(appearanceTurn(calls: [['load_tools', ['names' => ['set_appearance_mode']]]]))
+        ->push(appearanceTurn(calls: [['set_appearance_mode', ['mode' => 'system']]]))
+        ->push(appearanceTurn('Your dashboard now follows your system.'))]);
+
+    $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
+    $owner = $workspace->owner;
+    $owner->forceFill(['appearance' => 'dark'])->save();
+    $url = $workspace->url().'/assistant';
+
+    $events = appearanceEvents($this->actingAs($owner)->post($url, ['message' => 'Set my theme to system mode'])->streamedContent());
+    $approval = collect($events)->firstWhere('type', 'approval');
+    expect($approval)->toMatchArray(['tool' => 'set_appearance_mode', 'title' => 'Change appearance to System', 'destructive' => false, 'alwaysAsk' => false])
+        ->and($owner->fresh()->appearance)->toBe('dark');
+
+    $chat = collect($events)->firstWhere('type', 'chat')['id'];
+    $events = appearanceEvents($this->actingAs($owner)->post("{$url}/decide", ['chat' => $chat, 'call' => $approval['id'], 'approve' => true])->streamedContent());
+    $result = collect($events)->firstWhere('type', 'result');
+    expect($result)->toMatchArray(['id' => $approval['id'], 'ok' => true, 'summary' => 'Appearance set to System', 'url' => null])
+        ->and(collect($events)->where('type', 'navigate'))->toBeEmpty()
+        ->and($owner->fresh()->appearance)->toBe('system');
+
+    // On that result the panel reloads only auth, which brings the new mode to the open page.
+    $this->actingAs($owner)->get($workspace->url().'/machines')
+        ->assertInertia(fn (Assert $page) => $page->reloadOnly('auth', fn (Assert $reload) => $reload->where('auth.user.appearance', 'system')));
+
+    Http::assertSent(fn (Request $request) => str_contains($request['messages'][0]['content'], 'For light, dark or system mode, use set_appearance_mode. For colours and fonts, use update_dashboard_theme.'));
+});

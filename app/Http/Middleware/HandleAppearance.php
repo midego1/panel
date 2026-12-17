@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Support\Theme\Appearance;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\View;
@@ -14,7 +15,9 @@ class HandleAppearance
      */
     public function handle(Request $request, Closure $next): Response
     {
-        View::share('appearance', $request->cookie('appearance') ?? 'system');
+        // The mode saved on the account wins; before one is saved, the mode this browser last picked.
+        $saved = $request->user() !== null ? Appearance::saved($request->user()) : null;
+        View::share('appearance', $saved ?? Appearance::valid($request->cookie('appearance')) ?? 'system');
 
         return $next($request);
     }
