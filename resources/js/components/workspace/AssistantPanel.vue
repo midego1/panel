@@ -15,15 +15,24 @@ import {
 } from '@lucide/vue';
 import {
     SolarCopy as Copy,
+    SolarCopyBody,
     SolarSquare as Square,
     SolarSquarePen as SquarePen,
 } from '@/lib/solarIcons';
-import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
+import {
+    computed,
+    nextTick,
+    onBeforeUnmount,
+    onUpdated,
+    ref,
+    useTemplateRef,
+    watch,
+} from 'vue';
 import type { AssistantStep } from '@/composables/useAssistant';
 import { useAssistant } from '@/composables/useAssistant';
 import AssistantModelPicker from '@/components/workspace/AssistantModelPicker.vue';
 import { imageForAi } from '@/lib/imageForAi';
-import { addCopyButtons, rawCode } from '@/lib/codeCopy';
+import { addCopyButtons, rawCode, showCopied } from '@/lib/codeCopy';
 import { renderMarkdown } from '@/lib/markdown';
 
 const emit = defineEmits<{ close: [] }>();
@@ -165,40 +174,63 @@ async function copy(index: number, text: string) {
     } catch {}
 }
 
-const copiedCode = ref<string | null>(null);
+// The copied state is kept here and set on the button itself, not in the
+// answer's HTML: a new string would replace the whole answer and drop the
+// keyboard focus, the selection and the block's scroll position.
+let copiedCode: { id: string; root: Element } | null = null;
 let copiedCodeTimer: ReturnType<typeof setTimeout> | undefined;
 
-function renderAnswer(text: string, index: number): string {
-    return addCopyButtons(
-        renderMarkdown(text),
-        String(index),
-        copiedCode.value,
-        {
-            copy: trans('Copy code'),
-            copied: trans('Copied'),
-        },
+function codeLabels() {
+    return {
+        copy: trans('Copy code'),
+        copied: trans('Copied'),
+        icon: SolarCopyBody,
+    };
+}
+
+function copiedButton(): Element | null {
+    return (
+        copiedCode?.root.querySelector(
+            `button[data-code-copy="${copiedCode.id}"]`,
+        ) ?? null
     );
+}
+
+function clearCopiedCode(): void {
+    clearTimeout(copiedCodeTimer);
+    const button = copiedButton();
+    if (button) showCopied(button, false, codeLabels());
+    copiedCode = null;
+}
+
+function renderAnswer(text: string, index: number): string {
+    return addCopyButtons(renderMarkdown(text), String(index), codeLabels());
 }
 
 async function copyCode(button: Element): Promise<void> {
     const pre = button.parentElement?.querySelector('pre');
+    const root = button.closest('.assistant-prose');
     const id = button.getAttribute('data-code-copy');
-    if (!pre || !id) return;
-    const focused = document.activeElement === button;
+    if (!pre || !root || !id) return;
     try {
         await navigator.clipboard.writeText(rawCode(pre.textContent ?? ''));
-        copiedCode.value = id;
-        // The answer renders again, so the button is a new element: give it the focus back.
-        if (focused) {
-            await nextTick();
-            document
-                .querySelector<HTMLElement>(`button[data-code-copy="${id}"]`)
-                ?.focus();
-        }
-        clearTimeout(copiedCodeTimer);
-        copiedCodeTimer = setTimeout(() => (copiedCode.value = null), 2000);
-    } catch {}
+    } catch {
+        return;
+    }
+    clearCopiedCode();
+    copiedCode = { id, root };
+    showCopied(button, true, codeLabels());
+    copiedCodeTimer = setTimeout(clearCopiedCode, 2000);
 }
+
+// A streaming answer is rendered again with every chunk: put the state back.
+onUpdated(() => {
+    const button = copiedButton();
+    if (button && !button.hasAttribute('data-copied'))
+        showCopied(button, true, codeLabels());
+});
+
+onBeforeUnmount(() => clearTimeout(copiedCodeTimer));
 
 function pagePath(url: string | null | undefined): string | null {
     if (!url) return null;
