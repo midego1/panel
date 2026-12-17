@@ -18,6 +18,13 @@ export const TIMEOUT_MS = 4_000;
 export const BACK_AFTER = 2;
 /** Misses in a row that mean the panel is away, not one request that failed. */
 export const AWAY_AFTER = 2;
+/**
+ * A page whose own request failed has to see the panel away for this long
+ * before the screen shows: a flaky connection or a wake from sleep misses a
+ * few answers too, and the reload that follows would lose what's typed. A
+ * restart the page started has no such wait.
+ */
+export const SUSPECT_AWAY_MS = 15_000;
 /** After this long a hint and a way to check again appear. Polling goes on. */
 export const SLOW_AFTER_MS = 10 * 60_000;
 /** How long a restart someone started is watched for, in case it comes late. */
@@ -34,12 +41,13 @@ export function isAwayStatus(status: number): boolean {
 }
 
 /**
- * The statuses only a proxy or tunnel in front of the panel sends, never the
- * panel itself (a 503 can be its own maintenance page). Their error pages are
- * kept off the screen, since the restarting screen replaces them.
+ * The statuses only a proxy or tunnel in front of the panel sends, and that say
+ * its upstream is down, so the error page behind them is the raw one the
+ * restarting screen replaces. Not 504 or 524, a timeout a healthy panel can
+ * also cause, nor 503, which can be the panel's own page.
  */
-export function isProxyStatus(status: number): boolean {
-    return status === 502 || status === 504 || (status >= 520 && status <= 530);
+export function hidesErrorPage(status: number): boolean {
+    return status === 502 || (status >= 520 && status <= 530 && status !== 524);
 }
 
 /** One ask of the health route: true only for a plain OK, within the timeout. */
@@ -53,7 +61,7 @@ export async function pingPanel(
     try {
         const response = await fetcher(path, {
             cache: 'no-store',
-            credentials: 'omit',
+            credentials: 'same-origin',
             headers: { Accept: 'text/html' },
             signal: controller.signal,
         });
@@ -87,6 +95,8 @@ export type PanelWatch = {
     suspect(): void;
     /** One round of asking. The driver calls it every POLL_MS while `active()`. */
     tick(): Promise<void>;
+    /** Forget the misses so far: the connection went or came back, or the device slept. */
+    reset(): void;
     /** The "Try again" button: ask now, and reload if the panel answers. */
     retry(): Promise<void>;
     active(): boolean;
@@ -98,6 +108,8 @@ type Options = {
     onRecovered: () => void;
     onChange?: (state: WatchState) => void;
     now?: () => number;
+    /** True while the browser itself has no network: nothing is asked, nothing counts as a miss. */
+    offline?: () => boolean;
 };
 
 export function createPanelWatch({
@@ -105,11 +117,15 @@ export function createPanelWatch({
     onRecovered,
     onChange = () => {},
     now = Date.now,
+    offline = () => false,
 }: Options): PanelWatch {
     let phase: WatchPhase = 'idle';
     let since: number | null = null;
     let watchUntil = 0;
     let misses = 0;
+    let firstMiss = 0;
+    let strict = false;
+    let lastAsk = 0;
     let answers = 0;
     let retryFailed = false;
     let checking = false;
@@ -132,13 +148,16 @@ export function createPanelWatch({
         onChange(state());
     }
 
-    function start(until: number): void {
+    function start(until: number, careful: boolean): void {
         watchUntil = Math.max(watchUntil, until);
         if (phase === 'idle') {
             phase = 'watching';
             misses = 0;
             answers = 0;
+            strict = careful;
             changed();
+        } else if (phase === 'watching' && !careful) {
+            strict = false;
         }
     }
 
@@ -159,9 +178,14 @@ export function createPanelWatch({
 
                 return;
             }
-            if (++misses >= AWAY_AFTER) {
+            if (misses === 0) firstMiss = now();
+            misses++;
+            if (
+                misses >= AWAY_AFTER &&
+                now() - firstMiss >= (strict ? SUSPECT_AWAY_MS : 0)
+            ) {
                 phase = 'away';
-                since = now();
+                since = firstMiss;
                 answers = 0;
                 changed();
             }
@@ -181,10 +205,18 @@ export function createPanelWatch({
     }
 
     return {
-        arm: () => start(now() + WATCH_MS),
-        suspect: () => start(now()),
+        arm: () => start(now() + WATCH_MS, false),
+        suspect: () => start(now(), true),
+        reset() {
+            misses = 0;
+        },
         async tick() {
             if (busy || (phase !== 'watching' && phase !== 'away')) return;
+            if (offline()) return;
+            // Asked again much later than it should have been: the device was
+            // asleep, and what it missed then says nothing about the panel.
+            if (lastAsk !== 0 && now() - lastAsk > POLL_MS * 3) misses = 0;
+            lastAsk = now();
             busy = true;
             try {
                 record(await probe());

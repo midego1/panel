@@ -21,6 +21,8 @@ const elapsed = computed(() =>
     formatElapsed(now.value - (state.value.since ?? now.value)),
 );
 
+// Where the page is now, not where it was first opened: Inertia moves on without a reload.
+const here = ref(window.location.href);
 const root = ref<HTMLDialogElement | null>(null);
 let ticker: ReturnType<typeof setInterval> | undefined;
 
@@ -30,12 +32,18 @@ watch(
         clearInterval(ticker);
         if (!on) return;
         now.value = Date.now();
+        here.value = window.location.href;
         ticker = setInterval(() => (now.value = Date.now()), 1000);
         await nextTick();
         if (root.value && !root.value.open) root.value.showModal();
     },
     { immediate: true },
 );
+
+// Chrome lets a second Esc close a modal dialog whatever @cancel does.
+function reopen(): void {
+    if (shown.value && root.value && !root.value.open) root.value.showModal();
+}
 
 onBeforeUnmount(() => clearInterval(ticker));
 </script>
@@ -48,6 +56,7 @@ onBeforeUnmount(() => clearInterval(ticker));
         class="ds-root restart-screen m-0 h-full max-h-none w-full max-w-none flex-col items-center justify-center gap-7 overflow-y-auto border-0 bg-(--ds-frame) p-6 text-center font-ui text-(--ds-text) outline-none open:flex"
         data-test="restart-screen"
         @cancel.prevent
+        @close="reopen"
     >
         <div class="flex flex-col items-center gap-5" aria-hidden="true">
             <span
@@ -113,15 +122,25 @@ onBeforeUnmount(() => clearInterval(ticker));
             >
         </p>
 
-        <button
-            v-if="state.slow && !back"
-            type="button"
-            :class="appButtonClasses('secondary', 'md')"
-            :disabled="state.checking"
-            @click="retry"
-        >
-            {{ state.checking ? $t('Checking…') : $t('Try again') }}
-        </button>
+        <div v-if="!back" class="flex items-center gap-2">
+            <button
+                v-if="state.slow"
+                type="button"
+                :class="appButtonClasses('secondary', 'md')"
+                :disabled="state.checking"
+                @click="retry"
+            >
+                {{ state.checking ? $t('Checking…') : $t('Try again') }}
+            </button>
+            <!-- A plain link: it still works when the checks can't tell the panel is back. -->
+            <a
+                :href="here"
+                :class="appButtonClasses('quiet', state.slow ? 'md' : 'sm')"
+                data-test="restart-reload"
+            >
+                {{ $t('Reload') }}
+            </a>
+        </div>
     </dialog>
 </template>
 
