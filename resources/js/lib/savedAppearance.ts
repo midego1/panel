@@ -14,6 +14,14 @@ export function savedAppearance(
         : null;
 }
 
+/** When the account was last saved, as the page saw it. */
+function savedAt(props: Record<string, unknown>): number {
+    const at = (props.auth as { user?: { updated_at?: unknown } } | undefined)
+        ?.user?.updated_at;
+
+    return typeof at === 'string' ? Date.parse(at) || 0 : 0;
+}
+
 /**
  * Calls apply with the mode saved on the account whenever a page brings one this
  * browser isn't using: on load, on every visit, and on partial reloads such as the
@@ -24,7 +32,18 @@ export function followSavedAppearance(
     current: () => Appearance | null,
     apply: (mode: Appearance) => void,
 ): void {
+    let newest = 0;
+
     const sync = (props: Record<string, unknown>) => {
+        // A page from history or the prefetch cache shows the account as it was then.
+        const at = savedAt(props);
+
+        if (at < newest) {
+            return;
+        }
+
+        newest = at;
+
         const saved = savedAppearance(props);
 
         if (saved && saved !== current()) {

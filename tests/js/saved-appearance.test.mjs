@@ -10,7 +10,12 @@ import {
 globalThis.window = {};
 globalThis.document = new EventTarget();
 
-const page = (appearance) => ({ auth: { user: { id: 1, appearance } } });
+let clock = Date.parse('2026-12-17T10:00:00.000000Z');
+const page = (appearance, at = (clock += 1000)) => ({
+    auth: {
+        user: { id: 1, appearance, updated_at: new Date(at).toISOString() },
+    },
+});
 
 function visit(type, props) {
     document.dispatchEvent(
@@ -52,4 +57,23 @@ await test('the open page takes the mode saved on the account, on load and after
 
     visit('navigate', page('light'));
     assert.deepEqual(applied, ['dark', 'system', 'light']);
+});
+
+await test('a page from history or the prefetch cache, saved before the newest one seen, doesn’t bring an old mode back', () => {
+    let browser = 'dark';
+    const applied = [];
+    const before = page('dark');
+    followSavedAppearance(
+        page('light'),
+        () => browser,
+        (mode) => {
+            applied.push(mode);
+            browser = mode;
+        },
+    );
+    assert.deepEqual(applied, ['light']);
+
+    visit('navigate', before);
+    visit('success', before);
+    assert.deepEqual(applied, ['light']);
 });
