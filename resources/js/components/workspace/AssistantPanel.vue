@@ -664,7 +664,8 @@ const focusRing =
                                 item.summary &&
                                 item.summary !== 'Done'
                             "
-                            class="shrink-0 text-[12px]/5 text-(--ds-text-muted)"
+                            class="max-w-2/5 min-w-0 shrink-0 truncate text-right text-[12px]/5 text-(--ds-text-muted)"
+                            :title="item.summary"
                             >{{ item.summary }}</span
                         >
                         <Link
