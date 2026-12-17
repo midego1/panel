@@ -23,6 +23,7 @@ import type { AssistantStep } from '@/composables/useAssistant';
 import { useAssistant } from '@/composables/useAssistant';
 import AssistantModelPicker from '@/components/workspace/AssistantModelPicker.vue';
 import { imageForAi } from '@/lib/imageForAi';
+import { addCopyButtons, rawCode } from '@/lib/codeCopy';
 import { renderMarkdown } from '@/lib/markdown';
 
 const emit = defineEmits<{ close: [] }>();
@@ -164,6 +165,41 @@ async function copy(index: number, text: string) {
     } catch {}
 }
 
+const copiedCode = ref<string | null>(null);
+let copiedCodeTimer: ReturnType<typeof setTimeout> | undefined;
+
+function renderAnswer(text: string, index: number): string {
+    return addCopyButtons(
+        renderMarkdown(text),
+        String(index),
+        copiedCode.value,
+        {
+            copy: trans('Copy code'),
+            copied: trans('Copied'),
+        },
+    );
+}
+
+async function copyCode(button: Element): Promise<void> {
+    const pre = button.parentElement?.querySelector('pre');
+    const id = button.getAttribute('data-code-copy');
+    if (!pre || !id) return;
+    const focused = document.activeElement === button;
+    try {
+        await navigator.clipboard.writeText(rawCode(pre.textContent ?? ''));
+        copiedCode.value = id;
+        // The answer renders again, so the button is a new element: give it the focus back.
+        if (focused) {
+            await nextTick();
+            document
+                .querySelector<HTMLElement>(`button[data-code-copy="${id}"]`)
+                ?.focus();
+        }
+        clearTimeout(copiedCodeTimer);
+        copiedCodeTimer = setTimeout(() => (copiedCode.value = null), 2000);
+    } catch {}
+}
+
 function pagePath(url: string | null | undefined): string | null {
     if (!url) return null;
     try {
@@ -214,6 +250,13 @@ watch(
 );
 
 function onProseClick(event: MouseEvent) {
+    const copyButton = (event.target as Element | null)?.closest(
+        'button[data-code-copy]',
+    );
+    if (copyButton) {
+        void copyCode(copyButton);
+        return;
+    }
     if (
         event.defaultPrevented ||
         event.button !== 0 ||
@@ -591,7 +634,7 @@ const focusRing =
                         <div
                             class="assistant-prose text-[13px]/[1.6] text-(--ds-text-secondary)"
                             @click="onProseClick"
-                            v-html="renderMarkdown(item.text)"
+                            v-html="renderAnswer(item.text, index)"
                         />
                         <!-- eslint-enable vue/no-v-html -->
                         <div
