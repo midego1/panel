@@ -119,7 +119,13 @@ await test('another account signing in follows its own saves, even with a lower 
         },
     );
 
+    const before = page('dark', 8, 1);
     visit('success', { auth: { user: null } });
     visit('success', page('dark', 2, 2));
     assert.deepEqual(applied, ['dark']);
+
+    // Back to a page from the first account's history, older than its newest save: left alone.
+    visit('navigate', page('light', 3, 2));
+    visit('navigate', before);
+    assert.deepEqual(applied, ['dark', 'light']);
 });
