@@ -5,6 +5,7 @@ import { computed, watch } from 'vue';
 import DashButton from '@/components/dash/DashButton.vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import IntegrationLogo from '@/components/integrations/IntegrationLogo.vue';
+import TokenGuide from '@/components/integrations/TokenGuide.vue';
 import type {
     ConnectField,
     ProviderInfo,
@@ -199,13 +200,19 @@ const fieldClass =
                         v-for="(field, index) in shownFields"
                         :key="field.key"
                     >
+                        <TokenGuide
+                            v-if="field.tokenGuide"
+                            :guide="field.tokenGuide"
+                            :link="field.link"
+                            :link-label="field.linkLabel"
+                        />
                         <label class="flex flex-col gap-1.5">
                             <span
                                 class="flex items-center justify-between gap-3 text-[12.5px]/4 text-fg-tertiary"
                             >
                                 {{ field.label }}
                                 <a
-                                    v-if="linkOf(field)"
+                                    v-if="linkOf(field) && !field.tokenGuide"
                                     :href="linkOf(field) ?? undefined"
                                     target="_blank"
                                     rel="noopener"

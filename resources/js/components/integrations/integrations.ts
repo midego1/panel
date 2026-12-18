@@ -51,6 +51,19 @@ export type IntegrationConnection = {
     failing?: boolean;
 };
 
+export type TokenGuide = {
+    extras: { key: string; label: string }[];
+    variants: Record<
+        string,
+        {
+            link: string;
+            prompt: string;
+            permissions: string[];
+            byHand: string[];
+        }
+    >;
+};
+
 export type ConnectField = {
     key: string;
     label: string;
@@ -64,6 +77,7 @@ export type ConnectField = {
     options?: { value: string; label: string; link?: string | null }[];
     snippet?: string | null;
     snippetLabel?: string | null;
+    tokenGuide?: TokenGuide | null;
 };
 
 export type Capability = { key: string; label: string; description: string };
