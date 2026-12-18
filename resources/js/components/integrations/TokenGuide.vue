@@ -1,10 +1,15 @@
 <script setup lang="ts">
 import { trans } from 'laravel-vue-i18n';
 import { computed, ref } from 'vue';
-import { copyText } from '@/components/code/yaml';
 import DashButton from '@/components/dash/DashButton.vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import type { TokenGuide as Guide } from '@/components/integrations/integrations';
+import {
+    copyPrompt as copyPromptTo,
+    openLinkOf,
+    variantFor,
+} from '@/components/integrations/tokenGuide';
+import { toast } from '@/lib/toast';
 
 const {
     guide,
@@ -17,24 +22,28 @@ const {
 }>();
 
 const extras = ref<string[]>([]);
+// Set when the browser won't copy, so the prompt is shown to select.
+const showPrompt = ref(false);
 
-// The variants are built on the server, one per mix of extras, in the
-// order of guide.extras, so the link, the prompt and the list always agree.
-const variant = computed(
-    () =>
-        guide.variants[
-            guide.extras
-                .filter((extra) => extras.value.includes(extra.key))
-                .map((extra) => extra.key)
-                .join(',')
-        ],
-);
+// The variants are built on the server, one per mix of extras, so the link,
+// the prompt and the list always agree.
+const variant = computed(() => variantFor(guide, extras.value));
 
-function copyPrompt(): void {
-    void copyText(
-        variant.value.prompt + '\n',
-        trans('Copied the prompt. Paste it into your agent.'),
-    );
+async function copyPrompt(): Promise<void> {
+    if (!variant.value) return;
+
+    if (
+        await copyPromptTo(variant.value, (text) =>
+            navigator.clipboard.writeText(text),
+        )
+    ) {
+        toast.success(trans('Copied the prompt. Paste it into your agent.'));
+
+        return;
+    }
+
+    showPrompt.value = true;
+    toast.error(trans('Couldn’t copy. Select it and copy it yourself.'));
 }
 </script>
 
@@ -45,7 +54,7 @@ function copyPrompt(): void {
     >
         <div class="flex flex-wrap items-center gap-2">
             <DashButton
-                :href="variant.link"
+                :href="openLinkOf(variant)"
                 external
                 icon="open-fill"
                 :label="$t('Create token in Cloudflare')"
@@ -56,11 +65,19 @@ function copyPrompt(): void {
                 @click="copyPrompt"
             />
         </div>
+        <pre
+            v-if="showPrompt"
+            class="max-h-[200px] overflow-auto rounded-[8px] border-[0.5px] border-edge-field bg-surface-field px-3 py-2.5 font-ui-mono text-[11.5px]/[17px] break-words whitespace-pre-wrap text-fg-secondary select-all"
+            >{{ variant.prompt }}</pre>
         <p class="text-[12px]/4 text-fg-muted">
             {{
-                $t(
-                    'Cloudflare opens with the permissions filled in. Choose the zones ServerOS may change, then create the token. Or copy a prompt for your own AI agent.',
-                )
+                variant.account
+                    ? $t(
+                          'Cloudflare opens with the permissions filled in. Choose the account and the zones ServerOS may change, then create the token. Or copy a prompt for your own AI agent.',
+                      )
+                    : $t(
+                          'Cloudflare opens with the permissions filled in. Choose the zones ServerOS may change, then create the token. Or copy a prompt for your own AI agent.',
+                      )
             }}
         </p>
 
@@ -84,14 +101,16 @@ function copyPrompt(): void {
             </label>
         </fieldset>
 
-        <p v-if="variant.byHand.length" class="text-[12px]/4 text-fg-muted">
-            {{
-                $t(
-                    'The link can’t fill in :permissions. Add them by hand in Cloudflare.',
-                    { permissions: variant.byHand.join(', ') },
-                )
-            }}
-        </p>
+        <div aria-live="polite">
+            <p v-if="variant.byHand.length" class="text-[12px]/4 text-fg-muted">
+                {{
+                    $t(
+                        'The link can’t fill in :permissions. Add them by hand in Cloudflare.',
+                        { permissions: variant.byHand.join(', ') },
+                    )
+                }}
+            </p>
+        </div>
 
         <details class="group">
             <summary

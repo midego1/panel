@@ -60,6 +60,7 @@ export type TokenGuide = {
             prompt: string;
             permissions: string[];
             byHand: string[];
+            account: boolean;
         }
     >;
 };

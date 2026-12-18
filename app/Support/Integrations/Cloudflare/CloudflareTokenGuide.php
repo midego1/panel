@@ -17,7 +17,7 @@ namespace App\Support\Integrations\Cloudflare;
  * one to add by hand.
  *
  * @phpstan-type Permission array{label: string, extra: string|null, key: string|null, type: string|null, source: string|null}
- * @phpstan-type Variant array{link: string, prompt: string, permissions: list<string>, byHand: list<string>}
+ * @phpstan-type Variant array{link: string, prompt: string, permissions: list<string>, byHand: list<string>, account: bool}
  * @phpstan-type Guide array{extras: list<array{key: string, label: string}>, variants: array<string, Variant>}
  */
 final class CloudflareTokenGuide
@@ -93,6 +93,23 @@ final class CloudflareTokenGuide
     }
 
     /**
+     * Whether a permission is on the account, not on a zone. The link opens
+     * the form for all accounts, so the person has to choose one then.
+     *
+     * @param  list<string>  $extras
+     */
+    public static function needsAccount(array $extras): bool
+    {
+        foreach (self::for($extras) as $permission) {
+            if (str_starts_with($permission['label'], 'Account › ')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * The permissions the link cannot fill in, for the person to add by hand.
      *
      * @param  list<string>  $extras
@@ -122,7 +139,9 @@ final class CloudflareTokenGuide
             __('It has to be a user API token (My Profile › API Tokens), named “:name”, with exactly these permissions:', ['name' => self::NAME]),
             ...$permissions,
             '',
-            __('Limit it to the zones ServerOS may change. Ask me which zones if you don’t know.'),
+            self::needsAccount($extras)
+                ? __('Limit it to the zones ServerOS may change, and to the account they are in. Ask me which zones and which account if you don’t know.')
+                : __('Limit it to the zones ServerOS may change. Ask me which zones if you don’t know.'),
             '',
             __('Before you create anything, show me the plan and wait for my OK.'),
             __('Show the token only to me, so I can paste it into ServerOS. Don’t share it anywhere else.'),
@@ -148,6 +167,7 @@ final class CloudflareTokenGuide
                 'prompt' => self::prompt($chosen),
                 'permissions' => array_map(fn (array $permission) => $permission['label'], self::for($chosen)),
                 'byHand' => self::byHand($chosen),
+                'account' => self::needsAccount($chosen),
             ];
         }
 

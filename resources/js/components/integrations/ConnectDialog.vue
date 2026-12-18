@@ -72,6 +72,11 @@ const shownFields = computed(() =>
         (field) => !(reusing.value && field.secret),
     ),
 );
+// With a token guide the person makes the token for what they chose, and a
+// token they paste can be anything, so the list of what it can do stays out.
+const hasTokenGuide = computed(() =>
+    (provider?.fields ?? []).some((field) => field.tokenGuide),
+);
 const reuseError = computed(() =>
     reusing.value
         ? (errors.value.from ??
@@ -311,7 +316,7 @@ const fieldClass =
                     </label>
 
                     <ul
-                        v-if="provider.capabilities.length"
+                        v-if="provider.capabilities.length && !hasTokenGuide"
                         class="flex flex-col gap-1.5 rounded-[10px] border-[0.5px] border-edge-card bg-surface-card px-3.5 py-3"
                         :aria-label="$t('What it can do')"
                     >

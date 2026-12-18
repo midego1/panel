@@ -1,7 +1,9 @@
 <?php
 
+use App\Models\Integration;
 use App\Models\Workspace;
 use App\Support\Integrations\Cloudflare\CloudflareTokenGuide as Guide;
+use Illuminate\Support\Facades\Http;
 
 /** What Cloudflare's create-token form reads out of a link. */
 function cflareLink(string $url): array
@@ -87,7 +89,8 @@ test('the prompt names the same permissions as the link, the by-hand list and th
         expect($variant['permissions'])->toBe($labels)
             ->and($listed)->toBe($labels)
             ->and($variant['link'])->toBe(Guide::link($extras))
-            ->and($variant['byHand'])->toBe(Guide::byHand($extras));
+            ->and($variant['byHand'])->toBe(Guide::byHand($extras))
+            ->and($variant['account'])->toBe($extras !== []);
 
         // Every permission in the link is one the prompt and the list name too.
         foreach (cflareLink($variant['link'])['keys'] as $key) {
@@ -114,6 +117,17 @@ test('the prompt asks for the right token and holds nothing private', function (
         ->and($prompt)->not->toMatch('/[A-Za-z0-9_-]{32,}/');
 });
 
+test('with an extra the link asks for an account permission, so the prompt says which account too', function () {
+    expect(Guide::needsAccount([]))->toBeFalse()
+        ->and(Guide::needsAccount([Guide::LOAD_BALANCERS]))->toBeTrue()
+        ->and(Guide::needsAccount([Guide::SERVERLESS]))->toBeTrue();
+
+    expect(Guide::prompt([]))->toContain('Limit it to the zones ServerOS may change. Ask me which zones if you don’t know.')
+        ->and(Guide::prompt([]))->not->toContain('account they are in')
+        ->and(Guide::prompt([Guide::SERVERLESS]))->toContain('and to the account they are in. Ask me which zones and which account if you don’t know.')
+        ->and(Guide::prompt([Guide::LOAD_BALANCERS]))->toContain('and to the account they are in');
+});
+
 test('the prompt is in the person’s language, with the permission names as Cloudflare writes them', function () {
     app()->setLocale('de');
 
@@ -121,6 +135,26 @@ test('the prompt is in the person’s language, with the permission names as Clo
 
     expect($prompt)->toContain('Erstelle mir ein Cloudflare-API-Token')
         ->and($prompt)->toContain('- Zone › DNS › Edit');
+});
+
+test('the token field still wants a token of 20 to 200 characters with no spaces, and a bad one never reaches Cloudflare', function () {
+    Http::fake();
+    $workspace = Workspace::factory()->create();
+
+    foreach (['short-token', str_repeat('a', 201), 'has a space in it 0123456789'] as $token) {
+        $this->actingAs($workspace->owner)
+            ->from($workspace->url('/integrations'))
+            ->post($workspace->url('/integrations/connect/cloudflare'), ['credentials' => ['token' => $token]])
+            ->assertSessionHasErrors('credentials.token');
+    }
+
+    $this->actingAs($workspace->owner)
+        ->from($workspace->url('/integrations'))
+        ->post($workspace->url('/integrations/connect/cloudflare'), ['credentials' => []])
+        ->assertSessionHasErrors('credentials.token');
+
+    Http::assertNothingSent();
+    expect(Integration::query()->count())->toBe(0);
 });
 
 test('the Cloudflare connect form carries the guide next to a token field that is checked as before', function () {
