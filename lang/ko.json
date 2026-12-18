@@ -2505,6 +2505,7 @@
     "Covered": "포함됨",
     "Create": "만들기",
     "Create :name": ":name 만들기",
+    "Create a custom token with these permissions, for the zones ServerOS may change and the account they are in.": "ServerOS가 바꿀 수 있는 존과 그 존이 속한 계정에 대해 이 권한들로 사용자 지정 토큰을 만드세요.",
     "Create a custom token with these permissions, for the zones ServerOS may change.": "ServerOS가 바꿀 수 있는 존에 대해 이 권한들로 사용자 지정 토큰을 만드세요.",
     "Create a key": "키 만들기",
     "Create a starter workflow in n8n": "n8n에서 시작 워크플로 만들기",

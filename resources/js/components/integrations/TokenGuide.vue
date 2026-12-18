@@ -126,9 +126,13 @@ async function copyPrompt(): Promise<void> {
             <div class="flex flex-col gap-2 pt-2 pl-[18px]">
                 <p class="text-[12px]/4 text-fg-muted">
                     {{
-                        $t(
-                            'Create a custom token with these permissions, for the zones ServerOS may change.',
-                        )
+                        variant.account
+                            ? $t(
+                                  'Create a custom token with these permissions, for the zones ServerOS may change and the account they are in.',
+                              )
+                            : $t(
+                                  'Create a custom token with these permissions, for the zones ServerOS may change.',
+                              )
                     }}
                 </p>
                 <ul

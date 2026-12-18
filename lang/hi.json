@@ -2505,6 +2505,7 @@
     "Covered": "कवर",
     "Create": "बनाएँ",
     "Create :name": ":name बनाएँ",
+    "Create a custom token with these permissions, for the zones ServerOS may change and the account they are in.": "इन अनुमतियों के साथ एक कस्टम टोकन बनाएं, उन ज़ोन के लिए जिन्हें ServerOS बदल सकता है, और उस अकाउंट के लिए जिसमें वे ज़ोन हैं।",
     "Create a custom token with these permissions, for the zones ServerOS may change.": "इन अनुमतियों के साथ एक कस्टम टोकन बनाएं, उन ज़ोन के लिए जिन्हें ServerOS बदल सकता है।",
     "Create a key": "की बनाएँ",
     "Create a starter workflow in n8n": "Create a starter workflow in n8n",

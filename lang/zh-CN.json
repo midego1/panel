@@ -2505,6 +2505,7 @@
     "Covered": "已覆盖",
     "Create": "创建",
     "Create :name": "创建 :name",
+    "Create a custom token with these permissions, for the zones ServerOS may change and the account they are in.": "创建一个自定义令牌，授予这些权限，并限定为允许 ServerOS 更改的区域及这些区域所在的账户。",
     "Create a custom token with these permissions, for the zones ServerOS may change.": "创建一个自定义令牌，授予这些权限，并限定为允许 ServerOS 更改的区域。",
     "Create a key": "创建密钥",
     "Create a starter workflow in n8n": "Create a starter workflow in n8n",

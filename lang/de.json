@@ -2505,6 +2505,7 @@
     "Covered": "Abgedeckt",
     "Create": "Erstellen",
     "Create :name": ":name erstellen",
+    "Create a custom token with these permissions, for the zones ServerOS may change and the account they are in.": "Erstellen Sie ein benutzerdefiniertes Token mit diesen Berechtigungen für die Zonen, die ServerOS ändern darf, und das Konto, in dem sie liegen.",
     "Create a custom token with these permissions, for the zones ServerOS may change.": "Erstellen Sie ein benutzerdefiniertes Token mit diesen Berechtigungen für die Zonen, die ServerOS ändern darf.",
     "Create a key": "Schlüssel erstellen",
     "Create a starter workflow in n8n": "Create a starter workflow in n8n",
