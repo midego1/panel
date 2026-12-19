@@ -90,7 +90,7 @@ final class SecretRotation
      * before the one kept, or a lower version of the same one. No secret
      * at all (version 0) is never older.
      *
-     * @param  array{version: int, created: string|null, readable: bool}  $metadata
+     * @param  array{version: int, created: string|null, readable: bool, destroyed: bool}  $metadata
      * @param  App  $app
      */
     private static function stale(array $metadata, array $app, string $path): bool
@@ -99,11 +99,26 @@ final class SecretRotation
         if ($metadata['version'] === 0) {
             return false;
         }
-        if ($kept !== null && $metadata['created'] !== null && $metadata['created'] !== $kept) {
-            return CarbonImmutable::parse($metadata['created'])->lessThan(CarbonImmutable::parse($kept));
+        if ($kept !== null && $metadata['created'] !== null && ($order = self::madeOrder($metadata['created'], $kept)) !== 0) {
+            return $order < 0;
         }
 
         return $metadata['version'] < max($app['versions'][$path] ?? 0, $app['newer'][$path] ?? 0, $app['gone'][$path] ?? 0);
+    }
+
+    /**
+     * How two creation times compare (below 0 when $a is earlier, 0 when
+     * they're the same moment), as times: OpenBao can write the same moment
+     * with another offset or number of fractional digits. As text only when
+     * one isn't a time at all.
+     */
+    private static function madeOrder(string $a, string $b): int
+    {
+        try {
+            return CarbonImmutable::parse($a) <=> CarbonImmutable::parse($b);
+        } catch (Throwable) {
+            return strcmp($a, $b);
+        }
     }
 
     /** Whether a deploy or rollback of the same app finished after $job, so what's live isn't $job any more. */
@@ -177,6 +192,7 @@ final class SecretRotation
                     continue;
                 }
                 $grown = [];
+                /** @var array<string, list<string>> $gone */
                 $gone = [];
                 foreach ($app['versions'] as $path => $version) {
                     // A secret whose metadata can't be read (403, or no answer) stays as it was, and is said below.
@@ -191,16 +207,16 @@ final class SecretRotation
                         continue;
                     }
                     // Deleted and made again: none of its versions is the one deployed, so any is newer.
-                    if (isset($app['created'][$path], $metadata['created']) && $metadata['created'] !== $app['created'][$path]) {
+                    if (isset($app['created'][$path], $metadata['created']) && self::madeOrder($metadata['created'], $app['created'][$path]) !== 0) {
                         [$app['versions'][$path], $app['created'][$path], $version] = [0, $metadata['created'], 0];
                         unset($app['newer'][$path]);
                     }
                     $current = $metadata['version'];
-                    // Its newest version can't be read: said once, and deploying again would fail until one can.
+                    // Its newest version can't be read: said once, by why, and deploying again would fail until one can.
                     if (! $metadata['readable']) {
                         unset($app['newer'][$path]);
                         if (($app['gone'][$path] ?? null) !== $current) {
-                            $gone[] = $path;
+                            $gone[$current === 0 ? 'missing' : ($metadata['destroyed'] ? 'destroyed' : 'deleted')][] = $path;
                             $app['gone'][$path] = $current;
                         }
 
@@ -245,21 +261,31 @@ final class SecretRotation
                 report($e);
             }
         }
+        // One entry for each reason (deleted, destroyed, or no such secret: missing), so each says what happened.
         foreach ($unreadable as [$machine, $app, $gone]) {
-            try {
-                Activity::system($integration->workspace_id, 'secret.unreadable', $app['service'], $machine, ['integration' => $integration->id, 'account' => $integration->label, 'secrets' => $gone]);
-            } catch (Throwable $e) {
-                report($e);
+            foreach ($gone as $reason => $paths) {
+                try {
+                    Activity::system($integration->workspace_id, 'secret.unreadable', $app['service'], $machine, ['integration' => $integration->id, 'account' => $integration->label, 'secrets' => $paths, 'reason' => $reason]);
+                } catch (Throwable $e) {
+                    report($e);
+                }
             }
         }
         // Secrets deployed apps read that can't be checked any more (lost read on their metadata, OpenBao didn't
-        // answer, or an http address): changes to them go unnoticed, so it's said, once a day per account.
+        // answer, or an http address): changes to them go unnoticed, so it's said, once a day per account. Only
+        // for a secret this check and the one before both missed, so one slow answer says nothing; a read resets it.
         // A write that fails gives the day's slot back, so the next check says it.
+        $missed = 'openbao:missed:'.$integration->id;
+        $before = Cache::get($missed);
+        $twice = array_values(array_filter(array_keys($unknown), fn (string $path) => in_array($path, is_array($before) ? $before : [], true)));
+        if ($applied) {
+            Cache::put($missed, array_keys($unknown), now()->addWeek());
+        }
         $slot = 'openbao:unchecked:'.$integration->id;
-        if ($unknown !== [] && Cache::add($slot, true, now()->addDay())) {
+        if ($twice !== [] && Cache::add($slot, true, now()->addDay())) {
             $said = null;
             try {
-                $said = Activity::system($integration->workspace_id, 'secret.unchecked', $integration->label, null, ['integration' => $integration->id, 'secrets' => array_keys($unknown), ...($http ? ['http' => true] : [])]);
+                $said = Activity::system($integration->workspace_id, 'secret.unchecked', $integration->label, null, ['integration' => $integration->id, 'secrets' => $twice, ...($http ? ['http' => true] : [])]);
             } catch (Throwable $e) {
                 report($e);
             }
