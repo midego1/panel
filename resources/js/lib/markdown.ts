@@ -75,7 +75,24 @@ const FORBID_TAGS = [
     'input',
     'button',
     'style',
+    // An open dialog is drawn over the page, so it could cover a real block.
+    'dialog',
 ];
+
+/**
+ * Untrusted text (an agent's summary of what it saw on a machine, an Ask AI
+ * answer) also loses class, id and name, so its HTML can't borrow the page's
+ * own styles to draw a fake screen or a fake code block over it.
+ */
+function forbidAttr(untrusted: boolean): string[] {
+    return [
+        'style',
+        'srcset',
+        'background',
+        'poster',
+        ...(untrusted ? ['class', 'id', 'name'] : []),
+    ];
+}
 
 function markdownHtml(markdown: string): string {
     return plainDashes(
@@ -83,36 +100,25 @@ function markdownHtml(markdown: string): string {
     );
 }
 
-/**
- * Untrusted text (an agent's summary of what it saw on a machine) also loses
- * class and id, so its HTML can't borrow the page's own styles to draw a
- * fake screen over it.
- */
 export function renderMarkdown(markdown: string, untrusted = false): string {
     if (!DOMPurify.isSupported) return '';
 
     return DOMPurify.sanitize(markdownHtml(markdown), {
         FORBID_TAGS,
-        FORBID_ATTR: [
-            'style',
-            'srcset',
-            'background',
-            'poster',
-            ...(untrusted ? ['class', 'id', 'name'] : []),
-        ],
+        FORBID_ATTR: forbidAttr(untrusted),
     });
 }
 
 /**
- * The same as renderMarkdown, as DOM nodes to insert as they are. Nothing
- * turns them back into an HTML string, so no string edit can come after
- * DOMPurify.
+ * Untrusted markdown (an Ask AI answer, which log lines and service output
+ * can steer) as DOM nodes to insert as they are. Nothing turns them back
+ * into an HTML string, so no string edit can come after DOMPurify.
  */
 export function renderMarkdownNodes(markdown: string): DocumentFragment {
     const nodes = DOMPurify.isSupported
         ? DOMPurify.sanitize(markdownHtml(markdown), {
               FORBID_TAGS,
-              FORBID_ATTR: ['style', 'srcset', 'background', 'poster'],
+              FORBID_ATTR: forbidAttr(true),
               RETURN_DOM_FRAGMENT: true,
           })
         : null;
