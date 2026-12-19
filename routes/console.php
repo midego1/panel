@@ -1,5 +1,6 @@
 <?php
 
+use App\Console\Commands\SyncDaemonReleases;
 use App\Jobs\RecordQueueHeartbeat;
 use App\Jobs\Serverless\CheckServerlessDomains;
 use App\Models\ChatPost;
@@ -24,6 +25,7 @@ Schedule::command('backups:run-due')->hourly()->withoutOverlapping();
 Schedule::command('projects:tick')->everyMinute()->withoutOverlapping(5);
 Schedule::command('moves:tick')->everyMinute()->withoutOverlapping(5);
 Schedule::command('logs:prune')->hourly()->withoutOverlapping();
+Schedule::command('logs:roll-up-counts')->everyFiveMinutes()->withoutOverlapping(30);
 Schedule::command('traffic:roll-up')->everyTenMinutes()->withoutOverlapping(10);
 Schedule::command('logs:flush-buffers')->everyMinute()->withoutOverlapping(5);
 Schedule::command('view-as:close-stale')->everyFiveMinutes()->withoutOverlapping();
@@ -59,7 +61,7 @@ Schedule::command('apps:cloud-cleanup')->everyMinute()->withoutOverlapping(10)->
 Schedule::command('ssh-access:end')->everyMinute()->withoutOverlapping(5);
 
 if (Edition::selfHosted()) {
-    Schedule::command('daemon:sync-releases')->hourlyAt(29)->withoutOverlapping();
+    Schedule::command('daemon:sync-releases')->hourlyAt(SyncDaemonReleases::minute())->withoutOverlapping();
     Schedule::command('panel:check-updates')->hourlyAt(41)->withoutOverlapping();
     Schedule::command('panel:check-health')->hourlyAt(47)->withoutOverlapping();
 }
