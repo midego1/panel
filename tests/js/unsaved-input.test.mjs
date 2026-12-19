@@ -65,6 +65,17 @@ await test('leaving the page drops what was typed there', () => {
     assert.equal(input.has(), false);
 });
 
+await test('a field that went with its page is forgotten, not kept in memory', () => {
+    const input = opened();
+    const field = text();
+    input.edited(field);
+    field.isConnected = false;
+    input.showed('/acme/machines');
+    // Only a field still held on to could count again.
+    field.isConnected = true;
+    assert.equal(input.has(), false);
+});
+
 await test('a field that stays across pages is held until it is emptied', () => {
     const input = opened();
     const composer = { tagName: 'TEXTAREA', value: 'ask', isConnected: true };

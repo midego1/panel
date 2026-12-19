@@ -55,7 +55,13 @@ export function createUnsavedInput(): UnsavedInput {
             fields.add(target);
         },
         showed(next) {
-            if (path !== null && next !== path) typedHere = false;
+            if (path !== null && next !== path) {
+                typedHere = false;
+                // Fields that went with their page aren't held on to.
+                for (const field of fields) {
+                    if (field.isConnected !== true) fields.delete(field);
+                }
+            }
             path = next;
         },
         has() {
