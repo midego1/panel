@@ -20,17 +20,17 @@ import {
     computed,
     nextTick,
     onBeforeUnmount,
-    onUpdated,
     ref,
     useTemplateRef,
     watch,
 } from 'vue';
+import type { Directive, DirectiveBinding } from 'vue';
 import type { AssistantStep } from '@/composables/useAssistant';
 import { useAssistant } from '@/composables/useAssistant';
 import AssistantModelPicker from '@/components/workspace/AssistantModelPicker.vue';
 import { imageForAi } from '@/lib/imageForAi';
-import { addCopyButtons, createCodeCopier } from '@/lib/codeCopy';
-import { renderMarkdown } from '@/lib/markdown';
+import { createCodeCopier, showAnswer } from '@/lib/codeCopy';
+import { renderMarkdownNodes } from '@/lib/markdown';
 
 const emit = defineEmits<{ close: [] }>();
 
@@ -191,11 +191,27 @@ const codeCopier = createCodeCopier({
     labels: codeLabels,
 });
 
-function renderAnswer(text: string, index: number): string {
-    return addCopyButtons(renderMarkdown(text), String(index), codeLabels());
+type Answer = { text: string; index: number };
+
+function renderAnswer(el: HTMLElement, { value }: DirectiveBinding<Answer>) {
+    if (
+        showAnswer(
+            el,
+            value.text,
+            String(value.index),
+            codeLabels(),
+            renderMarkdownNodes,
+        )
+    )
+        codeCopier.restore();
 }
 
-onUpdated(() => codeCopier.restore());
+// v-answer puts an answer in as DOM nodes, not as an HTML string like v-html:
+// nothing can edit the HTML after DOMPurify (see showAnswer).
+const vAnswer: Directive<HTMLElement, Answer> = {
+    mounted: renderAnswer,
+    updated: renderAnswer,
+};
 
 onBeforeUnmount(() => codeCopier.dispose());
 
@@ -636,13 +652,11 @@ const focusRing =
                     </div>
 
                     <template v-else-if="item.kind === 'text'">
-                        <!-- eslint-disable vue/no-v-html: sanitised by DOMPurify -->
                         <div
+                            v-answer="{ text: item.text, index }"
                             class="assistant-prose text-[13px]/[1.6] text-(--ds-text-secondary)"
                             @click="onProseClick"
-                            v-html="renderAnswer(item.text, index)"
                         />
-                        <!-- eslint-enable vue/no-v-html -->
                         <div
                             v-if="!(streaming && index === items.length - 1)"
                             class="mt-1 -ml-1.5 flex items-center"

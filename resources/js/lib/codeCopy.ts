@@ -6,31 +6,127 @@ const COPY_ICON =
 const DONE_ICON =
     '<svg class="mi-pop" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
 
-function escapeAttribute(value: string): string {
-    return value
-        .replace(/&/g, '&amp;')
-        .replace(/"/g, '&quot;')
-        .replace(/</g, '&lt;');
+const ELEMENT = 1;
+const TEXT = 3;
+// The blocks marked puts a fenced block in, with the only attribute it gives them.
+const CONTAINERS = new Map<string, string[]>([
+    ['LI', []],
+    ['UL', []],
+    ['OL', ['start']],
+    ['BLOCKQUOTE', []],
+]);
+const LANGUAGE = /^language-[\w#+.-]+$/;
+// Characters that draw nothing or reorder what is drawn (bidi, zero width,
+// escape, carriage return): a copy would not match what the block shows.
+const INVISIBLE = /\p{Cf}|(?![\t\n])\p{Cc}/u;
+
+/**
+ * The text of a code block, only when it is what a fenced block renders to:
+ * a <pre> with no attributes that holds one <code>, whose only attribute is
+ * the language class and whose children are all text. Anything else (raw
+ * HTML from the model, a hidden span, an element inside) could show one thing
+ * and copy another, so it gets no button and copies nothing.
+ */
+export function fencedCode(pre: Element): string | null {
+    const code = pre.firstChild as Element | null;
+    if (
+        pre.tagName !== 'PRE' ||
+        pre.attributes.length > 0 ||
+        pre.childNodes.length !== 1 ||
+        code?.nodeType !== ELEMENT ||
+        code.tagName !== 'CODE' ||
+        Array.from(code.attributes).some(
+            (attr) => attr.name !== 'class' || !LANGUAGE.test(attr.value),
+        )
+    )
+        return null;
+
+    let text = '';
+    for (const node of Array.from(code.childNodes)) {
+        if (node.nodeType !== TEXT) return null;
+        text += node.nodeValue ?? '';
+    }
+
+    return INVISIBLE.test(text) ? null : text;
+}
+
+/** Whether `node` and its parents up to `root` are plain lists and quotes, as marked writes them. */
+function inPlainBlocks(node: Node | null, root: Node): boolean {
+    for (let at = node; at !== root; at = at.parentNode) {
+        if (at?.nodeType !== ELEMENT) return false;
+        const allowed = CONTAINERS.get((at as Element).tagName);
+        if (
+            !allowed ||
+            Array.from((at as Element).attributes).some(
+                (attr) => !allowed.includes(attr.name),
+            )
+        )
+            return false;
+    }
+
+    return true;
 }
 
 /**
- * Puts a copy button under every code block of already sanitised answer HTML.
- * The buttons are made here, after DOMPurify, so they are ours and not the
+ * Puts a copy button under every fenced code block of a sanitised answer.
+ * It works on the nodes DOMPurify returned, never on an HTML string, and the
+ * buttons are made here, after DOMPurify, so they are ours and not the
  * model's. `scope` keeps ids unique between answers.
  */
 export function addCopyButtons(
-    html: string,
+    root: DocumentFragment | Element,
     scope: string,
     labels: CodeCopyLabels,
-): string {
+): void {
     let n = 0;
-    const label = escapeAttribute(labels.copy);
 
-    return html.replace(
-        /<pre>([\s\S]*?)<\/pre>/g,
-        (_, code: string) =>
-            `<div class="code-block"><pre>${code}</pre><button type="button" class="code-copy" data-code-copy="${escapeAttribute(`${scope}:${n++}`)}" aria-label="${label}" title="${label}">${COPY_ICON}</button></div>`,
-    );
+    for (const pre of Array.from(root.querySelectorAll('pre'))) {
+        if (fencedCode(pre) === null || !inPlainBlocks(pre.parentNode, root))
+            continue;
+        const block = pre.ownerDocument.createElement('div');
+        const button = pre.ownerDocument.createElement('button');
+        block.className = 'code-block';
+        button.type = 'button';
+        button.className = 'code-copy';
+        button.setAttribute('data-code-copy', `${scope}:${n++}`);
+        showCopied(button, false, labels);
+        pre.replaceWith(block);
+        block.append(pre, button);
+    }
+}
+
+const shown = new WeakMap<
+    Element,
+    { text: string; scope: string; label: string }
+>();
+
+/**
+ * Shows an answer in `el`: `render` turns the markdown into sanitised nodes,
+ * the copy buttons are added to those nodes, and the nodes go in as they are.
+ * Returns false when `el` already shows this answer, so it is not rendered
+ * again and keeps focus, selection and scroll.
+ */
+export function showAnswer(
+    el: Element,
+    text: string,
+    scope: string,
+    labels: CodeCopyLabels,
+    render: (markdown: string) => DocumentFragment,
+): boolean {
+    const last = shown.get(el);
+    if (
+        last?.text === text &&
+        last.scope === scope &&
+        last.label === labels.copy
+    )
+        return false;
+
+    const answer = render(text);
+    addCopyButtons(answer, scope, labels);
+    el.replaceChildren(answer);
+    shown.set(el, { text, scope, label: labels.copy });
+
+    return true;
 }
 
 /**
@@ -99,12 +195,23 @@ export function createCodeCopier(options: CodeCopierOptions) {
 
     /** Copies the block above `clicked`; resolves to whether it was copied. */
     async function copy(clicked: Element): Promise<boolean> {
-        const pre = clicked.parentElement?.querySelector('pre');
+        const pre = clicked.previousElementSibling;
+        const block = clicked.parentElement;
         const root = clicked.closest('.assistant-prose');
         const id = clicked.getAttribute('data-code-copy');
-        if (!pre || !root || !id) return false;
+        // Read from the block itself at click time, and checked again.
+        const text = pre ? fencedCode(pre) : null;
+        if (
+            text === null ||
+            !root ||
+            !id ||
+            block?.className !== 'code-block' ||
+            block.children.length !== 2 ||
+            !inPlainBlocks(block.parentNode, root)
+        )
+            return false;
         try {
-            await options.write(rawCode(pre.textContent ?? ''));
+            await options.write(rawCode(text));
         } catch {
             return false;
         }

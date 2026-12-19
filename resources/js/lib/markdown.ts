@@ -58,6 +58,31 @@ export function plainDashes(html: string): string {
     );
 }
 
+// No images or media: fetching a URL from an answer could leak what the model read.
+const FORBID_TAGS = [
+    'img',
+    'picture',
+    'source',
+    'video',
+    'audio',
+    'track',
+    'svg',
+    'math',
+    'iframe',
+    'object',
+    'embed',
+    'form',
+    'input',
+    'button',
+    'style',
+];
+
+function markdownHtml(markdown: string): string {
+    return plainDashes(
+        marked.parse(markdown, { gfm: true, breaks: true, async: false }),
+    );
+}
+
 /**
  * Untrusted text (an agent's summary of what it saw on a machine) also loses
  * class and id, so its HTML can't borrow the page's own styles to draw a
@@ -66,36 +91,31 @@ export function plainDashes(html: string): string {
 export function renderMarkdown(markdown: string, untrusted = false): string {
     if (!DOMPurify.isSupported) return '';
 
-    return DOMPurify.sanitize(
-        plainDashes(
-            marked.parse(markdown, { gfm: true, breaks: true, async: false }),
-        ),
-        {
-            // No images or media: fetching a URL from an answer could leak what the model read.
-            FORBID_TAGS: [
-                'img',
-                'picture',
-                'source',
-                'video',
-                'audio',
-                'track',
-                'svg',
-                'math',
-                'iframe',
-                'object',
-                'embed',
-                'form',
-                'input',
-                'button',
-                'style',
-            ],
-            FORBID_ATTR: [
-                'style',
-                'srcset',
-                'background',
-                'poster',
-                ...(untrusted ? ['class', 'id', 'name'] : []),
-            ],
-        },
-    );
+    return DOMPurify.sanitize(markdownHtml(markdown), {
+        FORBID_TAGS,
+        FORBID_ATTR: [
+            'style',
+            'srcset',
+            'background',
+            'poster',
+            ...(untrusted ? ['class', 'id', 'name'] : []),
+        ],
+    });
+}
+
+/**
+ * The same as renderMarkdown, as DOM nodes to insert as they are. Nothing
+ * turns them back into an HTML string, so no string edit can come after
+ * DOMPurify.
+ */
+export function renderMarkdownNodes(markdown: string): DocumentFragment {
+    const nodes = DOMPurify.isSupported
+        ? DOMPurify.sanitize(markdownHtml(markdown), {
+              FORBID_TAGS,
+              FORBID_ATTR: ['style', 'srcset', 'background', 'poster'],
+              RETURN_DOM_FRAGMENT: true,
+          })
+        : null;
+
+    return nodes ?? document.createDocumentFragment();
 }
