@@ -55,7 +55,7 @@ function page({ unsaved = false } = {}) {
         driver,
         watch,
         /** Time passes with the page awake: what is due runs, in order. */
-        async pass(ms) {
+        pass: async (ms) => {
             const end = clock + ms;
             for (;;) {
                 const next = timers
@@ -71,7 +71,7 @@ function page({ unsaved = false } = {}) {
             clock = end;
         },
         /** The lid is shut: the clock moves and nothing runs. */
-        sleep(ms) {
+        sleep: (ms) => {
             clock += ms;
         },
     };
