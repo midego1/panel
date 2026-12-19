@@ -15,6 +15,7 @@ import {
 import type { WatchState } from '@/lib/panelHealth';
 import { createRestartDriver, installOnEdition } from '@/lib/restartDriver';
 import { toast } from '@/lib/toast';
+import { asksBeforeUnload, createUnsavedInput } from '@/lib/unsavedInput';
 
 const state = ref<WatchState>({
     phase: 'idle',
@@ -32,8 +33,27 @@ const keptError = createKeptError(() =>
     ),
 );
 
+const input = createUnsavedInput();
+
+/** Whether a reload now would throw away unsaved work on this page. */
+export const holdsUnsavedInput = (): boolean =>
+    input.has() || asksBeforeUnload(window);
+
 const watch = createPanelWatch({
     probe: () => pingPanel(),
+    keepPage: holdsUnsavedInput,
+    onKept: () =>
+        toast.info(trans('ServerOS is back'), {
+            id: 'restart-kept',
+            description: trans(
+                'This page was not reloaded, so what you typed is still here.',
+            ),
+            duration: Infinity,
+            action: {
+                label: trans('Reload'),
+                onClick: () => window.location.reload(),
+            },
+        }),
     offline: () => navigator.onLine === false,
     onChange: (next) => {
         state.value = next;
@@ -66,6 +86,18 @@ const driver = createRestartDriver({
         const online = (): void => hooks.online();
         window.addEventListener('offline', offline);
         window.addEventListener('online', online);
+        // What the user types, so a reload never throws it away.
+        const edited = (event: Event): void => {
+            if (event.isTrusted) input.edited(event.target);
+        };
+        const edits = ['input', 'change', 'paste', 'drop'] as const;
+        for (const type of edits) document.addEventListener(type, edited, true);
+        input.showed(window.location.pathname);
+        const offNavigate = router.on('navigate', (event) => {
+            input.showed(
+                new URL(event.detail.page.url, window.origin).pathname,
+            );
+        });
         const offNetwork = router.on('networkError', (event) => {
             if (isNetworkError(event.detail.error)) hooks.suspect();
         });
@@ -87,6 +119,10 @@ const driver = createRestartDriver({
             window.removeEventListener('pageshow', pageshow);
             window.removeEventListener('offline', offline);
             window.removeEventListener('online', online);
+            for (const type of edits) {
+                document.removeEventListener(type, edited, true);
+            }
+            offNavigate();
             offNetwork();
             offHttp();
         };

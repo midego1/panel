@@ -9,6 +9,9 @@
  */
 import type { PanelWatch } from './panelHealth';
 
+/** How often the watch looks at the clock, to notice that the device slept. */
+export const BEAT_MS = 5_000;
+
 /** What the listeners tell the driver. */
 export type RestartHooks = {
     /** The page is on its way out (true), or came back from the cache (false). */
@@ -29,6 +32,8 @@ type Options = {
     online?: () => boolean;
     setTimer?: (run: () => void, ms: number) => ReturnType<typeof setTimeout>;
     clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
+    /** Runs `run` every `ms` while installed, and returns what stops it. */
+    every?: (run: () => void, ms: number) => () => void;
 };
 
 export type RestartDriver = {
@@ -73,24 +78,33 @@ export function createRestartDriver({
     online = () => true,
     setTimer = (run, ms) => setTimeout(run, ms),
     clearTimer = (timer) => clearTimeout(timer),
+    every = (run, ms) => {
+        const beat = setInterval(run, ms);
+
+        return () => clearInterval(beat);
+    },
 }: Options): RestartDriver {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let leaving = false;
     let users = 0;
     let on = false;
     let remove: (() => void) | undefined;
+    let stopBeat: (() => void) | undefined;
 
     // Without delay: the watch says, and waits longer the longer the panel is away.
     function schedule(delay?: number): void {
         if (!on || !watch.active() || timer !== undefined) return;
         timer = setTimer(() => {
             timer = undefined;
+            watch.beat();
             void watch.tick().then(() => schedule());
         }, delay ?? watch.nextDelay());
     }
 
     function suspectRestart(): void {
         if (!on || leaving || !online()) return;
+        // First: the request may have failed because the device just woke.
+        watch.beat();
         watch.suspect();
         // Ask soon: the screen shouldn't wait on the usual pace to find the panel away.
         schedule(300);
@@ -112,7 +126,7 @@ export function createRestartDriver({
             watch.reset();
         },
         online: () => {
-            watch.reset();
+            watch.woke();
             schedule(1_000);
         },
         suspect: suspectRestart,
@@ -124,6 +138,8 @@ export function createRestartDriver({
             if (users === 1) {
                 on = true;
                 remove = listen(hooks);
+                watch.beat();
+                stopBeat = every(() => watch.beat(), BEAT_MS);
             }
             let done = false;
 
@@ -135,6 +151,8 @@ export function createRestartDriver({
                 on = false;
                 remove?.();
                 remove = undefined;
+                stopBeat?.();
+                stopBeat = undefined;
                 stopTimer();
                 watch.stop();
             };
@@ -142,6 +160,7 @@ export function createRestartDriver({
         installed: () => on,
         watchForRestart() {
             if (!on) return;
+            watch.beat();
             watch.arm();
             schedule();
         },

@@ -5,8 +5,8 @@
  * After a restart the page started, or a request that failed like the panel
  * was gone, the health route is asked every few seconds. Only
  * when it stops answering twice in a row is the panel called restarting, and
- * only when it answers twice in a row again is the page reloaded. Anything
- * that isn't a plain OK counts as still away: a refused connection, a timeout,
+ * only when it answers twice in a row again is the page reloaded, unless that
+ * would throw away what the user typed. Anything that isn't a plain OK counts as still away: a refused connection, a timeout,
  * a 5xx from the panel's proxy, or the 52x pages a tunnel serves.
  */
 
@@ -48,6 +48,13 @@ export const WATCH_MS = 5 * 60_000;
  * SUSPECT_AWAY_MS of misses.
  */
 export const SUSPECT_WATCH_MS = 60_000;
+/** The clock jumped further than this between two looks: the device slept. */
+export const SLEPT_MS = 20_000;
+/**
+ * After a sleep, or the network coming back, misses don't count for this long:
+ * the Wi-Fi is still finding its way, and that says nothing about the panel.
+ */
+export const SETTLE_MS = 30_000;
 
 /**
  * How long to wait before the next ask while the panel is away, after `misses`
@@ -178,8 +185,12 @@ export type PanelWatch = {
     tick(): Promise<void>;
     /** How long to wait before the next round: POLL_MS, or longer while the panel is away. */
     nextDelay(random?: () => number): number;
-    /** Forget the misses so far: the connection went or came back, or the device slept. */
+    /** Forget the misses so far: the connection went. */
     reset(): void;
+    /** Look at the clock, every few seconds: a jump in it means the device slept. */
+    beat(): void;
+    /** The device woke, or the network came back: that is not a restart. */
+    woke(): void;
     /** The page no longer shows the screen: drop the watch and what it counted. */
     stop(): void;
     /** The "Try again" button: ask now, and reload if the panel answers. */
@@ -192,6 +203,10 @@ type Options = {
     probe: () => Promise<boolean>;
     /** `manual` is true when someone pressed "Try again": reload at once. */
     onRecovered: (manual: boolean) => void;
+    /** True when reloading would throw away what the user typed. */
+    keepPage?: () => boolean;
+    /** The panel is back and the page was left as it is, because of that. */
+    onKept?: () => void;
     onChange?: (state: WatchState) => void;
     now?: () => number;
     /** True while the browser itself has no network: nothing is asked, nothing counts as a miss. */
@@ -203,6 +218,8 @@ type Options = {
 export function createPanelWatch({
     probe,
     onRecovered,
+    keepPage = () => false,
+    onKept = () => {},
     onChange = () => {},
     now = Date.now,
     offline = () => false,
@@ -220,6 +237,9 @@ export function createPanelWatch({
     let retryFailed = false;
     let checking = false;
     let busy = false;
+    let lastBeat = 0;
+    let settleUntil = 0;
+    let slept = false;
 
     function state(): WatchState {
         return {
@@ -255,6 +275,15 @@ export function createPanelWatch({
     }
 
     function recovered(manual: boolean): void {
+        // Never a reload over unsaved input: the screen goes, the page stays.
+        if (keepPage()) {
+            watchUntil = 0;
+            since = null;
+            end();
+            onKept();
+
+            return;
+        }
         phase = 'back';
         changed();
         onRecovered(manual);
@@ -272,7 +301,21 @@ export function createPanelWatch({
         return phase === 'watching' && now() >= watchUntil;
     }
 
+    function woke(): void {
+        slept = true;
+        settleUntil = now() + SETTLE_MS;
+        misses = 0;
+        awayMisses = 0;
+    }
+
+    // An answer, or a restart the panel accepted: the connection works.
+    function connected(): void {
+        slept = false;
+        settleUntil = 0;
+    }
+
     function record(answered: boolean): void {
+        if (answered) connected();
         if (expired()) {
             end();
 
@@ -286,11 +329,12 @@ export function createPanelWatch({
 
                 return;
             }
+            if (now() < settleUntil) return;
             if (misses === 0) firstMiss = now();
             misses++;
             if (
                 misses >= AWAY_AFTER &&
-                now() - firstMiss >= (strict ? SUSPECT_AWAY_MS : 0)
+                now() - firstMiss >= (strict || slept ? SUSPECT_AWAY_MS : 0)
             ) {
                 phase = 'away';
                 since = firstMiss;
@@ -315,13 +359,24 @@ export function createPanelWatch({
     }
 
     return {
-        arm: () => start(now() + WATCH_MS, false),
+        arm() {
+            connected();
+            start(now() + WATCH_MS, false);
+        },
         suspect: () => start(now() + SUSPECT_WATCH_MS, true),
         reset() {
             misses = 0;
             awayMisses = 0;
         },
+        beat() {
+            const at = now();
+            if (lastBeat !== 0 && at - lastBeat > SLEPT_MS) woke();
+            lastBeat = at;
+        },
+        woke,
         stop() {
+            lastBeat = 0;
+            connected();
             watchUntil = 0;
             answers = 0;
             awayMisses = 0;
@@ -347,6 +402,8 @@ export function createPanelWatch({
             busy = true;
             try {
                 const answered = await probe();
+                // An ask that took this long was out while the device slept.
+                if (now() - lastAsk > SLEPT_MS) woke();
                 // Before it's counted: counting can end the watch, and whoever
                 // listens should hear this answer while it still counts.
                 onProbe(answered);

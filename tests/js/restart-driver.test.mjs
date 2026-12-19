@@ -18,6 +18,8 @@ function harness({ online = true, active = true } = {}) {
         arm: () => calls.push('arm'),
         suspect: () => calls.push('suspect'),
         reset: () => calls.push('reset'),
+        beat: () => {},
+        woke: () => calls.push('woke'),
         stop: () => calls.push('stop'),
         retry: async () => {},
         state: () => ({}),
@@ -43,6 +45,7 @@ function harness({ online = true, active = true } = {}) {
             return timer;
         },
         clearTimer: (timer) => (timer.cleared = true),
+        every: () => () => {},
     });
     const pending = () => timers.filter((timer) => !timer.cleared);
 
@@ -172,7 +175,7 @@ await test('the last dispose takes the listeners off and stops the watch', () =>
     assert.equal(seen.listening, 2);
 });
 
-await test('losing the network drops what was counted and the wait; getting it back asks again soon', () => {
+await test('losing the network drops what was counted and the wait; getting it back counts as a wake and asks again soon', () => {
     const { driver, calls, seen, pending } = harness();
     driver.install();
     driver.watchForRestart();
@@ -181,7 +184,7 @@ await test('losing the network drops what was counted and the wait; getting it b
     assert.equal(pending().length, 0);
     assert.deepEqual(calls, ['arm', 'reset']);
     seen.hooks.online();
-    assert.deepEqual(calls, ['arm', 'reset', 'reset']);
+    assert.deepEqual(calls, ['arm', 'reset', 'woke']);
     assert.equal(pending().length, 1);
     assert.equal(pending()[0].ms, 1_000);
 });
@@ -266,6 +269,8 @@ await test('an ask that was out when the listeners came off does not schedule an
         arm: () => {},
         suspect: () => {},
         reset: () => {},
+        beat: () => {},
+        woke: () => {},
         stop: () => {},
         retry: async () => {},
         state: () => ({}),

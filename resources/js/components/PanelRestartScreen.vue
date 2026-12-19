@@ -3,6 +3,7 @@ import { usePage } from '@inertiajs/vue3';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import serverosMark from '@/components/dash/assets/serveros-mark.svg?raw';
 import {
+    holdsUnsavedInput,
     installPanelRestart,
     usePanelRestart,
 } from '@/composables/usePanelRestart';
@@ -36,6 +37,9 @@ watch(
 const shown = computed(() => screenShown(installed.value, state.value.phase));
 const back = computed(() => state.value.phase === 'back');
 
+// Asked when the screen comes up: nothing can be typed behind it.
+const keeps = ref(false);
+
 const now = ref(Date.now());
 const elapsed = computed(() =>
     formatElapsed(now.value - (state.value.since ?? now.value)),
@@ -51,6 +55,7 @@ watch(
     async (on) => {
         clearInterval(ticker);
         if (!on) return;
+        keeps.value = holdsUnsavedInput();
         now.value = Date.now();
         here.value = reloadHref(window.location.href);
         ticker = setInterval(() => (now.value = Date.now()), 1000);
@@ -113,9 +118,13 @@ onBeforeUnmount(() => {
                 {{
                     back
                         ? $t('Reloading this page.')
-                        : $t(
-                              'This usually takes a minute. This page reloads by itself.',
-                          )
+                        : keeps
+                          ? $t(
+                                'This usually takes a minute. What you typed stays on this page.',
+                            )
+                          : $t(
+                                'This usually takes a minute. This page reloads by itself.',
+                            )
                 }}
             </p>
             <p
