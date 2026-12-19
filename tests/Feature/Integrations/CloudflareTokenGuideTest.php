@@ -44,14 +44,13 @@ test('the link is encoded the way Cloudflare documents it, and is never the acco
         ->and($url)->not->toContain(' ');
 });
 
-test('serverless apps add the Workers permissions to the link, and load balancers are left for the person to add by hand', function () {
+test('serverless apps add the Workers Scripts permission to the link, and load balancers are left for the person to add by hand', function () {
     $serverless = cflareLink(Guide::link([Guide::SERVERLESS]));
     expect($serverless['keys'])->toBe([
         ['key' => 'zone', 'type' => 'read'],
         ['key' => 'dns', 'type' => 'edit'],
         ['key' => 'cache', 'type' => 'purge'],
         ['key' => 'workers_scripts', 'type' => 'edit'],
-        ['key' => 'workers_routes', 'type' => 'edit'],
     ])->and(Guide::byHand([Guide::SERVERLESS]))->toBe([]);
 
     // Cloudflare's docs name no link key for these, and a key it doesn't know is dropped without a word.
@@ -61,6 +60,43 @@ test('serverless apps add the Workers permissions to the link, and load balancer
             'Zone › Load Balancers › Edit',
         ])
         ->and(Guide::byHand([Guide::LOAD_BALANCERS, Guide::SERVERLESS]))->toBe(Guide::byHand([Guide::LOAD_BALANCERS]));
+});
+
+test('nothing asks for Workers Routes, which the serverless deploy never uses: it sets only workers_dev and adds custom domains', function () {
+    $guide = Guide::guide();
+
+    expect(array_column(Guide::permissions(), 'key'))->not->toContain('workers_routes')
+        ->and(array_column(Guide::for([Guide::SERVERLESS]), 'label'))->toBe([
+            'Zone › Zone › Read',
+            'Zone › DNS › Edit',
+            'Zone › Cache Purge › Purge',
+            'Account › Workers Scripts › Edit',
+        ]);
+
+    foreach ($guide['variants'] as $variant) {
+        expect($variant['link'])->not->toContain('workers_routes')
+            ->and($variant['prompt'])->not->toContain('Workers Routes')
+            ->and(implode("\n", $variant['permissions']))->not->toContain('Workers Routes')
+            ->and(implode("\n", $variant['byHand']))->not->toContain('Workers Routes');
+    }
+});
+
+test('the hint names the permissions to add by hand before it says to create the token', function () {
+    $hint = Guide::hint([Guide::LOAD_BALANCERS]);
+
+    expect($hint)->toContain('The link can’t fill in Account › Load Balancing: Monitors and Pools › Edit, Zone › Load Balancers › Edit. Add them by hand in Cloudflare.')
+        ->and(strpos($hint, 'Add them by hand'))->toBeLessThan(strpos($hint, 'create the token'))
+        ->and(strpos($hint, 'Zone Resources'))->toBeLessThan(strpos($hint, 'Add them by hand'))
+        ->and(substr_count($hint, 'create the token'))->toBe(1)
+        ->and($hint)->toEndWith('Then create the token. Or copy a prompt for your own AI agent.')
+        ->and(Guide::guide()['variants'][Guide::LOAD_BALANCERS.','.Guide::SERVERLESS]['hint'])->toBe(Guide::hint([Guide::LOAD_BALANCERS, Guide::SERVERLESS]));
+
+    // Without a by-hand permission there is no by-hand line, and no stray gap.
+    expect(Guide::hint([Guide::SERVERLESS]))->not->toContain('by hand')->not->toContain('  ')
+        ->and(Guide::hint([]))->not->toContain('by hand')->toEndWith('Then create the token. Or copy a prompt for your own AI agent.');
+
+    app()->setLocale('de');
+    expect(strpos(Guide::hint([Guide::LOAD_BALANCERS]), 'von Hand'))->toBeLessThan(strpos(Guide::hint([Guide::LOAD_BALANCERS]), 'Erstellen Sie dann das Token'));
 });
 
 test('every key in a link has a documented source, and every permission without one is listed to add by hand', function () {
