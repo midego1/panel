@@ -466,12 +466,15 @@ await test('a watch that ran out ends whatever the checks say afterwards', async
     await rounds(2, 1_000);
     assert.equal(watch.state().phase, 'watching');
 
+    const askedBefore = seen.asked;
+
     // Opened hours later: the Wi-Fi is still joining, so the checks miss.
     clock.at += 4 * 60 * 60_000;
     await rounds(6);
 
     assert.equal(watch.state().phase, 'idle');
     assert.equal(watch.active(), false);
+    assert.equal(seen.asked, askedBefore, 'nothing was asked after it ran out');
     assert.equal(seen.recovered, 0, 'the page was not reloaded');
     assert.equal(
         seen.states.includes('away'),
@@ -668,4 +671,49 @@ await test('"Try again" reloads at once, the panel coming back reloads after the
         await second.tick();
     }
     assert.deepEqual(other, [false]);
+});
+
+await test('a failed request after a watch ran out starts a fresh one, with the 15 second rule', async () => {
+    // A restart was started and the laptop slept past the five minutes, so
+    // the overdue ask hasn't run yet when a request fails on the way back up.
+    const { watch, clock, seen, rounds } = harness([
+        true,
+        ...Array(30).fill(false),
+    ]);
+    watch.arm();
+    await rounds(1);
+    assert.equal(watch.state().phase, 'watching');
+    clock.at += 4 * 60 * 60_000;
+    watch.suspect();
+    await rounds(2);
+
+    // Two misses 3 s apart are not enough: it is not a restart someone started.
+    assert.equal(watch.state().phase, 'watching');
+    assert.equal(seen.states.includes('away'), false);
+    assert.equal(seen.recovered, 0);
+
+    // The panel really is away: after the 15 s of misses it says so.
+    await rounds(Math.ceil(SUSPECT_AWAY_MS / 3_000));
+    assert.equal(watch.state().phase, 'away');
+});
+
+await test('a failed request after a watch ran out, then answers, does not reload the page', async () => {
+    const { watch, clock, seen, rounds } = harness([
+        true,
+        false,
+        false,
+        true,
+        true,
+        true,
+    ]);
+    watch.arm();
+    await rounds(1);
+    clock.at += 4 * 60 * 60_000;
+    watch.suspect();
+    await rounds(5);
+
+    assert.equal(seen.states.includes('away'), false);
+    assert.equal(seen.states.includes('back'), false);
+    assert.equal(seen.recovered, 0, 'the page was not reloaded');
+    assert.equal(watch.state().phase, 'idle');
 });

@@ -231,6 +231,9 @@ export function createPanelWatch({
     }
 
     function start(until: number, careful: boolean): void {
+        // A watch that ran out is over, even if no ask has noticed yet: a new
+        // one starts from scratch, with the rules of what started it.
+        if (expired()) phase = 'idle';
         watchUntil = Math.max(watchUntil, until);
         if (phase === 'idle') {
             phase = 'watching';
