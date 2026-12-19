@@ -72,6 +72,14 @@ export function reloadDelay(random: () => number = Math.random): number {
     return Math.floor(random() * RELOAD_JITTER_MS);
 }
 
+/** The wait before the reload: none for someone who pressed "Try again". */
+export function reloadWait(
+    manual: boolean,
+    random: () => number = Math.random,
+): number {
+    return manual ? 0 : reloadDelay(random);
+}
+
 /** The statuses a proxy or tunnel answers with while the panel behind it is away. */
 export function isAwayStatus(status: number): boolean {
     return (

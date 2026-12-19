@@ -8,6 +8,7 @@ import {
 } from '@/composables/usePanelRestart';
 import { appButtonClasses } from '@/lib/appButton';
 import { formatElapsed, reloadHref } from '@/lib/panelHealth';
+import { editionAllows, screenShown } from '@/lib/restartDriver';
 
 // Shown over everything while the panel is away for a restart. It's a modal
 // dialog, so it sits in the browser's top layer (above even the error dialog
@@ -19,19 +20,20 @@ const { state, retry } = usePanelRestart();
 // deploys with a quick reload, and it keeps its proxy's real error pages.
 const page = usePage<{ selfHostedEdition?: boolean }>();
 let uninstall: (() => void) | undefined;
+const installed = ref(false);
 
 watch(
-    () => page.props.selfHostedEdition === true,
-    (on) => {
+    () => editionAllows(page.props),
+    () => {
         uninstall?.();
-        uninstall = on ? installPanelRestart() : undefined;
+        uninstall = installPanelRestart(page.props);
+        installed.value = uninstall !== undefined;
     },
     { immediate: true },
 );
 
-const shown = computed(
-    () => state.value.phase === 'away' || state.value.phase === 'back',
-);
+// Never up where its listeners are not on, whoever started a watch.
+const shown = computed(() => screenShown(installed.value, state.value.phase));
 const back = computed(() => state.value.phase === 'back');
 
 const now = ref(Date.now());
@@ -70,6 +72,7 @@ function reopen(): void {
 onBeforeUnmount(() => {
     clearInterval(ticker);
     uninstall?.();
+    installed.value = false;
 });
 </script>
 

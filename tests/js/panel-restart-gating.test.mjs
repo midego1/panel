@@ -1,26 +1,16 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
 // The restarting screen's listeners are installed by the screen itself, when it
-// is mounted and the edition allows it. These read the sources, since the
-// components need the browser: what they check is where nothing reaches them.
+// is mounted and the edition allows it (lib/restartDriver.ts, tried in
+// restart-driver.test.mjs). These read app.ts and its layout choice, since the
+// app entry needs the browser: what they check is that nothing there installs
+// them, and that the pages for the public get no frame around them.
 
 const js = new URL('../../resources/js/', import.meta.url).pathname;
 const read = (path) => readFileSync(join(js, path), 'utf8');
-
-function sources(dir) {
-    return readdirSync(dir).flatMap((name) => {
-        const path = join(dir, name);
-
-        return statSync(path).isDirectory()
-            ? sources(path)
-            : /\.(ts|vue)$/.test(name)
-              ? [path]
-              : [];
-    });
-}
 
 await test('the app entry does not install the listeners for every page', () => {
     const app = read('app.ts');
@@ -28,36 +18,7 @@ await test('the app entry does not install the listeners for every page', () => 
         app,
         /usePanelRestart|installPanelRestart|PanelRestart/,
     );
-});
-
-await test('only the screen installs the listeners, and only for a self-hosted panel', () => {
-    const users = sources(js)
-        .filter((path) =>
-            /installPanelRestart/.test(readFileSync(path, 'utf8')),
-        )
-        .map((path) => path.slice(js.length))
-        .sort();
-    assert.deepEqual(users, [
-        'components/PanelRestartScreen.vue',
-        'composables/usePanelRestart.ts',
-    ]);
-
-    const screen = read('components/PanelRestartScreen.vue');
-    assert.match(screen, /selfHostedEdition === true/);
-    // The edition flag decides, and unmounting takes the listeners off.
-    assert.match(screen, /installPanelRestart\(\)/);
-    assert.match(screen, /onBeforeUnmount\([\s\S]*uninstall\?\.\(\)/);
-});
-
-await test('only the frame around a laid-out page mounts the screen', () => {
-    const mounts = sources(js)
-        .filter((path) => /PanelRestartScreen/.test(readFileSync(path, 'utf8')))
-        .map((path) => path.slice(js.length))
-        .sort();
-    assert.deepEqual(mounts, ['layouts/ViewingAsFrame.vue']);
-
     // The frame is only put around pages that pick a layout.
-    const app = read('app.ts');
     assert.match(
         app,
         /layout === null\s*\?\s*null\s*:\s*\[ViewingAsFrame,/,
