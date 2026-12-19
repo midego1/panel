@@ -70,15 +70,7 @@ async function copyPrompt(): Promise<void> {
             class="max-h-[200px] overflow-auto rounded-[8px] border-[0.5px] border-edge-field bg-surface-field px-3 py-2.5 font-ui-mono text-[11.5px]/[17px] break-words whitespace-pre-wrap text-fg-secondary select-all"
             >{{ variant.prompt }}</pre>
         <p class="text-[12px]/4 text-fg-muted">
-            {{
-                variant.account
-                    ? $t(
-                          'Cloudflare opens with the permissions filled in. Choose the account and the zones ServerOS may change, then create the token. Or copy a prompt for your own AI agent.',
-                      )
-                    : $t(
-                          'Cloudflare opens with the permissions filled in. Choose the zones ServerOS may change, then create the token. Or copy a prompt for your own AI agent.',
-                      )
-            }}
+            {{ variant.hint }}
         </p>
 
         <fieldset class="flex flex-wrap items-center gap-x-4 gap-y-1">

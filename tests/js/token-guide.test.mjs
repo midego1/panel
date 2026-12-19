@@ -10,6 +10,7 @@ import {
 // The shape the server sends: one variant per mix of extras, keyed by the extras ticked.
 const variant = (name) => ({
     link: `https://dash.example.test/${name}`,
+    hint: `hint for ${name}`,
     prompt: `prompt for ${name}`,
     permissions: [],
     byHand: [],

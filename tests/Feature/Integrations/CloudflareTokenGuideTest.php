@@ -89,6 +89,7 @@ test('the prompt names the same permissions as the link, the by-hand list and th
         expect($variant['permissions'])->toBe($labels)
             ->and($listed)->toBe($labels)
             ->and($variant['link'])->toBe(Guide::link($extras))
+            ->and($variant['hint'])->toBe(Guide::hint($extras))
             ->and($variant['byHand'])->toBe(Guide::byHand($extras))
             ->and($variant['account'])->toBe($extras !== []);
 
@@ -99,6 +100,34 @@ test('the prompt names the same permissions as the link, the by-hand list and th
                 ->and($listed)->toContain($permission['label']);
         }
     }
+});
+
+test('the link starts the form on all zones, and the dialog says so and where to narrow it, for every mix of extras', function () {
+    foreach (Guide::guide()['variants'] as $chosen => $variant) {
+        $extras = $chosen === '' ? [] : explode(',', $chosen);
+        $query = cflareLink($variant['link'])['query'];
+
+        // Cloudflare's docs make zoneId and accountId required and name no value but all.
+        expect($query['zoneId'])->toBe('all')
+            ->and($query['accountId'])->toBe('*')
+            ->and($variant['hint'])->toContain('set to all')
+            ->and($variant['hint'])->toContain('all zones')
+            ->and($variant['hint'])->toContain('Zone Resources')
+            ->and($variant['hint'])->toContain('only the zones ServerOS may change')
+            ->and($variant['hint'])->not->toContain('—');
+
+        // With an account permission the form also starts on all accounts.
+        if (Guide::needsAccount($extras)) {
+            expect($variant['hint'])->toContain('all accounts and all zones')
+                ->and($variant['hint'])->toContain('Under Account Resources, choose the account');
+        } else {
+            expect($variant['hint'])->not->toContain('account');
+        }
+    }
+
+    app()->setLocale('de');
+    expect(Guide::hint([]))->toContain('alle Zonen')->toContain('Zone Resources')
+        ->and(Guide::hint([Guide::SERVERLESS]))->toContain('alle Konten und alle Zonen')->toContain('Account Resources');
 });
 
 test('the prompt asks for the right token and holds nothing private', function () {

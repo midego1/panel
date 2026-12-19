@@ -17,7 +17,7 @@ namespace App\Support\Integrations\Cloudflare;
  * one to add by hand.
  *
  * @phpstan-type Permission array{label: string, extra: string|null, key: string|null, type: string|null, source: string|null}
- * @phpstan-type Variant array{link: string, prompt: string, permissions: list<string>, byHand: list<string>, account: bool}
+ * @phpstan-type Variant array{link: string, hint: string, prompt: string, permissions: list<string>, byHand: list<string>, account: bool}
  * @phpstan-type Guide array{extras: list<array{key: string, label: string}>, variants: array<string, Variant>}
  */
 final class CloudflareTokenGuide
@@ -70,8 +70,10 @@ final class CloudflareTokenGuide
 
     /**
      * The link to Cloudflare's create-token form, with the name and every
-     * permission that has a documented key filled in. It cannot pick a zone:
-     * the person does that in Cloudflare.
+     * permission that has a documented key filled in. Cloudflare's docs make
+     * accountId and zoneId required for a user token link and name no value
+     * but all accounts (*) and all zones (all), so the form starts there. The
+     * person narrows it in Cloudflare, and hint() says so.
      *
      * @param  list<string>  $extras
      */
@@ -107,6 +109,20 @@ final class CloudflareTokenGuide
         }
 
         return false;
+    }
+
+    /**
+     * What the dialog says under the buttons. The link opens the form set to
+     * all zones (and all accounts), so it says that plainly and where to
+     * narrow it, as Cloudflare names the sections of the form.
+     *
+     * @param  list<string>  $extras
+     */
+    public static function hint(array $extras): string
+    {
+        return self::needsAccount($extras)
+            ? __('Cloudflare opens with the permissions filled in and the token set to all accounts and all zones. Under Account Resources, choose the account, and under Zone Resources, only the zones ServerOS may change. Then create the token. Or copy a prompt for your own AI agent.')
+            : __('Cloudflare opens with the permissions filled in and the token set to all zones. Under Zone Resources, choose only the zones ServerOS may change, then create the token. Or copy a prompt for your own AI agent.');
     }
 
     /**
@@ -164,6 +180,7 @@ final class CloudflareTokenGuide
         foreach ([[], [self::LOAD_BALANCERS], [self::SERVERLESS], $extras] as $chosen) {
             $variants[implode(',', $chosen)] = [
                 'link' => self::link($chosen),
+                'hint' => self::hint($chosen),
                 'prompt' => self::prompt($chosen),
                 'permissions' => array_map(fn (array $permission) => $permission['label'], self::for($chosen)),
                 'byHand' => self::byHand($chosen),

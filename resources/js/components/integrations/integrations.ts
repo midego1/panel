@@ -57,6 +57,7 @@ export type TokenGuide = {
         string,
         {
             link: string;
+            hint: string;
             prompt: string;
             permissions: string[];
             byHand: string[];
