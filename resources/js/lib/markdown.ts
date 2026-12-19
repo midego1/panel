@@ -47,6 +47,18 @@ if (DOMPurify.isSupported)
     });
 
 /**
+ * No en or em dashes in what a person reads. Code blocks are left as written,
+ * so what the copy button copies is what the model wrote.
+ */
+export function plainDashes(html: string): string {
+    return html.replace(
+        /<pre>[\s\S]*?<\/pre>|( *[\u2013\u2014] +)|[\u2013\u2014]/g,
+        (match, spaced) =>
+            match.startsWith('<pre>') ? match : spaced ? ', ' : '-',
+    );
+}
+
+/**
  * Untrusted text (an agent's summary of what it saw on a machine) also loses
  * class and id, so its HTML can't borrow the page's own styles to draw a
  * fake screen over it.
@@ -54,12 +66,10 @@ if (DOMPurify.isSupported)
 export function renderMarkdown(markdown: string, untrusted = false): string {
     if (!DOMPurify.isSupported) return '';
 
-    const plain = markdown
-        .replace(/ *[\u2013\u2014] +/g, ', ')
-        .replace(/[\u2013\u2014]/g, '-');
-
     return DOMPurify.sanitize(
-        marked.parse(plain, { gfm: true, breaks: true, async: false }),
+        plainDashes(
+            marked.parse(markdown, { gfm: true, breaks: true, async: false }),
+        ),
         {
             // No images or media: fetching a URL from an answer could leak what the model read.
             FORBID_TAGS: [
