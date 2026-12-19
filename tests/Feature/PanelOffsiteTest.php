@@ -284,6 +284,67 @@ test('finishing an upload is tried again, so the parts already sent aren’t was
         ->and($puts->count())->toBe($puts->unique()->count());
 });
 
+test('starting an upload is tried again, like each part', function () {
+    $bucket = FakeS3Bucket::fake();
+    $made = PanelBackupCipher::makeKey();
+    $offsite = new PanelOffsite(app(HostResolver::class), 64 * 1024);
+    $start = 'POST /backups/serveros-panel/install-1/20261203-031700.tar.enc?uploads=';
+    $bucket->fail = fn () => end($bucket->requests) === $start && count(array_keys($bucket->requests, $start)) === 1 ? Http::response('<Error><Code>InternalError</Code></Error>', 500) : null;
+
+    $data = SealedBackups::tar(random_bytes(200 * 1024));
+    $sent = $offsite->send(SealedBackups::stream($data), offsiteDestination(Workspace::factory()->create())->settings, $made['public'], PanelOffsite::folder('install-1'), '20261203-031700');
+    expect(SealedBackups::open($bucket->objects[$sent['key']], $made['key']))->toBe($data)
+        ->and(array_keys($bucket->requests, $start))->toHaveCount(2)
+        ->and(collect($bucket->requests)->filter(fn ($r) => str_starts_with($r, 'DELETE')))->toBeEmpty();
+});
+
+test('an upload that finished while its answer was lost counts as sent, and isn’t called off', function () {
+    $bucket = FakeS3Bucket::fake();
+    $made = PanelBackupCipher::makeKey();
+    $settings = offsiteDestination(Workspace::factory()->create())->settings;
+    $offsite = new PanelOffsite(app(HostResolver::class), 64 * 1024);
+    $key = 'backups/serveros-panel/install-1/20261203-031700.tar.enc';
+    $finish = "POST /{$key}?uploadId=upload-0";
+    $bucket->fail = function () use ($bucket, $finish, $key) {
+        if (end($bucket->requests) !== $finish || count(array_keys($bucket->requests, $finish)) > 1) {
+            return null;
+        }
+        // The bucket puts the parts together, but its answer never arrives; trying again gets NoSuchUpload.
+        $parts = $bucket->uploads['upload-0'];
+        ksort($parts);
+        $bucket->objects[$key] = implode('', $parts);
+        unset($bucket->uploads['upload-0']);
+
+        return Http::failedConnection();
+    };
+
+    $data = SealedBackups::tar(random_bytes(200 * 1024));
+    $sent = $offsite->send(SealedBackups::stream($data), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261203-031700');
+    expect($sent['key'])->toBe($key)
+        ->and(SealedBackups::open($bucket->objects[$key], $made['key']))->toBe($data)
+        ->and(array_keys($bucket->requests, $finish))->toHaveCount(3)
+        ->and(collect($bucket->requests)->contains(fn ($r) => str_starts_with($r, 'GET ')))->toBeTrue()
+        ->and(collect($bucket->requests)->filter(fn ($r) => str_starts_with($r, 'DELETE')))->toBeEmpty();
+
+    // Finishing fails every time and the backup isn't there: the upload is called off.
+    $bucket->fail = fn (Request $request, array $query) => $request->method() === 'POST' && isset($query['uploadId']) ? Http::response('<Error><Code>InternalError</Code></Error>', 500) : null;
+    expect(fn () => $offsite->send(SealedBackups::stream($data), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261204-031700'))
+        ->toThrow(RuntimeException::class, 'The storage answered HTTP 500.');
+    expect($bucket->objects)->toHaveKey($key)->not->toHaveKey('backups/serveros-panel/install-1/20261204-031700.tar.enc')
+        ->and($bucket->uploads)->toBe([]);
+});
+
+test('discarding a backup is tried again, so one passing error doesn’t leave it there', function () {
+    $bucket = FakeS3Bucket::fake();
+    $key = 'backups/serveros-panel/install-1/20261203-031700.tar.enc';
+    $bucket->objects = [$key => 'a backup'];
+    $bucket->fail = fn () => count($bucket->requests) === 1 ? Http::response('<Error><Code>ServiceUnavailable</Code></Error>', 503) : null;
+
+    (new PanelOffsite(app(HostResolver::class)))->discard(offsiteDestination(Workspace::factory()->create())->settings, PanelOffsite::folder('install-1'), '20261203-031700');
+    expect($bucket->objects)->toBe([])
+        ->and($bucket->requests)->toBe(["DELETE /{$key}", "DELETE /{$key}"]);
+});
+
 test('a backup that doesn’t get there removes nothing, and a part that fails, however it fails, calls the upload off', function () {
     $bucket = FakeS3Bucket::fake();
     $made = PanelBackupCipher::makeKey();

@@ -49,6 +49,10 @@ final class FakeS3Bucket
 
             return Http::response("<InitiateMultipartUploadResult><UploadId>{$id}</UploadId></InitiateMultipartUploadResult>");
         }
+        if (isset($query['uploadId']) && ! isset($this->uploads[$query['uploadId']])) {
+            // Finished or called off: S3 no longer knows the upload.
+            return Http::response('<Error><Code>NoSuchUpload</Code></Error>', 404);
+        }
         if ($request->method() === 'PUT' && isset($query['partNumber'])) {
             $this->uploads[$query['uploadId']][(int) $query['partNumber']] = $request->body();
 
