@@ -4,12 +4,12 @@ import type { Ref } from 'vue';
 import { ref } from 'vue';
 import { isNetworkError } from '@/lib/errors';
 import {
-    POLL_MS,
     createKeptError,
     createPanelWatch,
     hidesErrorPage,
     isAwayStatus,
     pingPanel,
+    reloadDelay,
     replyMayBeLost,
 } from '@/lib/panelHealth';
 import type { WatchState } from '@/lib/panelHealth';
@@ -25,6 +25,13 @@ const state = ref<WatchState>({
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 let leaving = false;
+// Whether the listeners are on. They are only while a page with the restarting
+// screen is mounted and the edition shows it: public status pages and embeds
+// have no screen, so they ask nothing and keep Inertia's error dialog. Until
+// then watchForRestart() and suspectRestart() do nothing.
+let installed = false;
+let users = 0;
+let removeListeners: (() => void) | undefined;
 // An error page kept from opening on the guess that the panel is away.
 const keptError = createKeptError(() =>
     toast.error(
@@ -43,19 +50,25 @@ const watch = createPanelWatch({
     // The panel answers, so it never went away: the error that was kept back
     // still has to be said, now and not when the watch ends.
     onProbe: (answered) => keptError.answered(answered),
-    onRecovered: () => window.location.reload(),
+    // Pages that waited out the same restart don't all reload in the same
+    // moment, which would hit the panel as it comes back. Someone who pressed
+    // "Try again" is not made to wait.
+    onRecovered: (manual) =>
+        setTimeout(() => window.location.reload(), manual ? 0 : reloadDelay()),
 });
 
-function schedule(delay: number = POLL_MS): void {
-    if (!watch.active() || timer !== undefined) return;
+// Without delay: the watch says, and waits longer the longer the panel is away.
+function schedule(delay?: number): void {
+    if (!installed || !watch.active() || timer !== undefined) return;
     timer = setTimeout(() => {
         timer = undefined;
         void watch.tick().then(() => schedule());
-    }, delay);
+    }, delay ?? watch.nextDelay());
 }
 
 /** A restart was started from this page: if the panel goes away with it, say so. */
 export function watchForRestart(): void {
+    if (!installed) return;
     watch.arm();
     schedule();
 }
@@ -66,7 +79,7 @@ export function watchForRestart(): void {
  * for a while.
  */
 export function suspectRestart(): void {
-    if (leaving || navigator.onLine === false) return;
+    if (!installed || leaving || navigator.onLine === false) return;
     watch.suspect();
     // Ask soon: the screen shouldn't wait on the usual pace to find the panel away.
     schedule(300);
@@ -82,29 +95,32 @@ export function suspectLostReply(status: number | null): void {
     if (replyMayBeLost(status)) suspectRestart();
 }
 
-let installed = false;
-
-/** Listens for the page's own requests failing, once. */
-export function initializePanelRestart(): void {
-    if (installed) return;
-    installed = true;
-    window.addEventListener('pagehide', () => (leaving = true));
-    window.addEventListener('pageshow', () => (leaving = false));
+function listen(): () => void {
+    const pagehide = (): void => {
+        leaving = true;
+    };
+    const pageshow = (): void => {
+        leaving = false;
+    };
     // No network here is no news about the panel: drop what was counted, and
     // ask again a moment after it's back.
-    window.addEventListener('offline', () => {
+    const offline = (): void => {
         clearTimeout(timer);
         timer = undefined;
         watch.reset();
-    });
-    window.addEventListener('online', () => {
+    };
+    const online = (): void => {
         watch.reset();
         schedule(1_000);
-    });
-    router.on('networkError', (event) => {
+    };
+    window.addEventListener('pagehide', pagehide);
+    window.addEventListener('pageshow', pageshow);
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', online);
+    const offNetwork = router.on('networkError', (event) => {
         if (isNetworkError(event.detail.error)) suspectRestart();
     });
-    router.on('httpException', (event) => {
+    const offHttp = router.on('httpException', (event) => {
         const { status } = event.detail.response;
         if (!isAwayStatus(status)) return;
         suspectRestart();
@@ -116,6 +132,42 @@ export function initializePanelRestart(): void {
 
         return false;
     });
+
+    return () => {
+        window.removeEventListener('pagehide', pagehide);
+        window.removeEventListener('pageshow', pageshow);
+        window.removeEventListener('offline', offline);
+        window.removeEventListener('online', online);
+        offNetwork();
+        offHttp();
+    };
+}
+
+/**
+ * Turns the listeners on, for a page that has the restarting screen and runs on
+ * an edition that shows it. Call the function it returns when that page goes
+ * away; the listeners come off with the last one.
+ */
+export function installPanelRestart(): () => void {
+    users++;
+    if (users === 1) {
+        installed = true;
+        removeListeners = listen();
+    }
+    let done = false;
+
+    return () => {
+        if (done) return;
+        done = true;
+        users--;
+        if (users > 0) return;
+        installed = false;
+        removeListeners?.();
+        removeListeners = undefined;
+        clearTimeout(timer);
+        timer = undefined;
+        watch.stop();
+    };
 }
 
 export function usePanelRestart(): {

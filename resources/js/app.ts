@@ -11,7 +11,6 @@ import {
 } from '@/composables/useAppearance';
 import ViewingAsFrame from '@/layouts/ViewingAsFrame.vue';
 import WorkspaceLayout from '@/layouts/WorkspaceLayout.vue';
-import { initializePanelRestart } from '@/composables/usePanelRestart';
 import { initializeBlurIps } from '@/lib/blurIps';
 
 const AccountLayout = defineAsyncComponent(
@@ -132,8 +131,6 @@ initializeTheme();
 initializeFlashToast();
 
 initializeCelebrate();
-
-initializePanelRestart();
 
 // Sidebar and tab links prefetch on hover and keep the page for up to a minute.
 // Anything that changes data makes those copies stale, so drop them.

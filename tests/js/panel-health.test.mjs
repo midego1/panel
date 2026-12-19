@@ -2,10 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     AWAY_AFTER,
+    BACKOFF_CAP_MS,
     BACK_AFTER,
+    POLL_MS,
+    RELOAD_JITTER_MS,
     SLOW_AFTER_MS,
     SUSPECT_AWAY_MS,
     WATCH_MS,
+    backoffDelay,
+    reloadDelay,
     createKeptError,
     createPanelWatch,
     formatElapsed,
@@ -446,4 +451,137 @@ await test('a lost reply starts a watch that needs the health route to miss as w
     assert.equal(gone.watch.state().phase, 'away');
     await gone.rounds(20);
     assert.equal(gone.seen.recovered, 1);
+});
+
+await test('stopping drops the watch, and the screen with it', async () => {
+    const { watch, seen, rounds } = harness(Array(5).fill(false));
+    watch.arm();
+    await rounds(2);
+    assert.equal(watch.state().phase, 'away');
+    watch.stop();
+    assert.equal(watch.state().phase, 'idle');
+    assert.equal(watch.state().since, null);
+    assert.equal(watch.active(), false);
+    await rounds(3);
+    assert.equal(seen.recovered, 0);
+});
+
+await test('the wait between checks doubles while the panel is away, up to a cap, with jitter', () => {
+    const low = () => 0;
+    const high = () => 0.999999;
+    const ceilings = [3_000, 6_000, 12_000, 24_000, BACKOFF_CAP_MS];
+    ceilings.forEach((ceiling, misses) => {
+        // From half the ceiling to the ceiling.
+        assert.equal(backoffDelay(misses, low), ceiling / 2, `${misses} low`);
+        assert.ok(backoffDelay(misses, high) <= ceiling, `${misses} high`);
+        assert.ok(backoffDelay(misses, high) > ceiling - 5, `${misses} top`);
+    });
+    // Past the cap it stays there, however long the panel has been away.
+    for (const misses of [5, 6, 50, 10_000]) {
+        assert.equal(backoffDelay(misses, low), BACKOFF_CAP_MS / 2);
+        assert.ok(backoffDelay(misses, high) <= BACKOFF_CAP_MS);
+    }
+    // Nonsense counts are not shorter or longer than the ends.
+    assert.equal(backoffDelay(-4, low), POLL_MS / 2);
+    assert.equal(backoffDelay(Number.NaN, low), POLL_MS / 2);
+    // Real randomness stays inside the bounds, and is not all one value.
+    const seen = new Set();
+    for (let i = 0; i < 200; i++) {
+        const wait = backoffDelay(3);
+        assert.ok(wait >= 12_000 && wait <= 24_000, String(wait));
+        seen.add(wait);
+    }
+    assert.ok(seen.size > 20, 'jitter spreads the checks');
+});
+
+await test('the reload waits a random time up to the jitter, so pages do not reload together', () => {
+    assert.equal(
+        reloadDelay(() => 0),
+        0,
+    );
+    assert.equal(
+        reloadDelay(() => 0.5),
+        RELOAD_JITTER_MS / 2,
+    );
+    assert.ok(reloadDelay(() => 0.999999) < RELOAD_JITTER_MS);
+    const seen = new Set();
+    for (let i = 0; i < 200; i++) {
+        const wait = reloadDelay();
+        assert.ok(wait >= 0 && wait < RELOAD_JITTER_MS, String(wait));
+        seen.add(wait);
+    }
+    assert.ok(seen.size > 50, 'reloads are spread out');
+});
+
+await test('while the panel is away the next check is later after each miss, and quick again on an answer', async () => {
+    const { watch, rounds } = harness([
+        false,
+        false,
+        false,
+        false,
+        false,
+        true,
+        false,
+    ]);
+    const half = (ceiling) => ceiling / 2;
+    const low = () => 0;
+    watch.arm();
+    // Watching: the usual pace.
+    assert.equal(watch.nextDelay(low), POLL_MS);
+    await rounds(1);
+    assert.equal(watch.nextDelay(low), POLL_MS);
+    await rounds(1);
+    assert.equal(watch.state().phase, 'away');
+    assert.equal(watch.nextDelay(low), half(3_000));
+    await rounds(1);
+    assert.equal(watch.nextDelay(low), half(6_000));
+    await rounds(1);
+    assert.equal(watch.nextDelay(low), half(12_000));
+    await rounds(1);
+    assert.equal(watch.nextDelay(low), half(24_000));
+    // One answer: confirm it soon.
+    await rounds(1);
+    assert.equal(watch.nextDelay(low), half(3_000));
+    // The connection came back: ask again from the start.
+    await rounds(1);
+    watch.reset();
+    assert.equal(watch.nextDelay(low), half(3_000));
+});
+
+await test('"Try again" reloads at once, the panel coming back reloads after the jitter', async () => {
+    const manual = [];
+    const clock = { at: 9_000_000 };
+    let up = false;
+    const watch = createPanelWatch({
+        probe: async () => up,
+        onRecovered: (now) => manual.push(now),
+        now: () => clock.at,
+    });
+    watch.arm();
+    for (let i = 0; i < 2; i++) {
+        clock.at += 3_000;
+        await watch.tick();
+    }
+    up = true;
+    await watch.retry();
+    assert.deepEqual(manual, [true]);
+
+    const other = [];
+    const second = createPanelWatch({
+        probe: async () => up,
+        onRecovered: (now) => other.push(now),
+        now: () => clock.at,
+    });
+    up = false;
+    second.arm();
+    for (let i = 0; i < 2; i++) {
+        clock.at += 3_000;
+        await second.tick();
+    }
+    up = true;
+    for (let i = 0; i < 2; i++) {
+        clock.at += 3_000;
+        await second.tick();
+    }
+    assert.deepEqual(other, [false]);
 });

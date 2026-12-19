@@ -18,6 +18,14 @@
  */
 export const HEALTH_PATH = '/_health';
 export const POLL_MS = 3_000;
+/**
+ * While the panel is away, each ask that is missed makes the next one wait
+ * twice as long, up to this. A panel coming back isn't hit by every open page
+ * at the same pace, and a long outage isn't asked every few seconds.
+ */
+export const BACKOFF_CAP_MS = 30_000;
+/** The page reloads after a random wait up to this, so open pages don't all arrive at once. */
+export const RELOAD_JITTER_MS = 5_000;
 export const TIMEOUT_MS = 4_000;
 /** Answers in a row that mean the panel is back. */
 export const BACK_AFTER = 2;
@@ -34,6 +42,29 @@ export const SUSPECT_AWAY_MS = 15_000;
 export const SLOW_AFTER_MS = 10 * 60_000;
 /** How long a restart someone started is watched for, in case it comes late. */
 export const WATCH_MS = 5 * 60_000;
+
+/**
+ * How long to wait before the next ask while the panel is away, after `misses`
+ * asks in a row went unanswered: POLL_MS, doubled for each, up to
+ * BACKOFF_CAP_MS, then a random point in its upper half. `random` returns a
+ * number from 0 up to but not including 1.
+ */
+export function backoffDelay(
+    misses: number,
+    random: () => number = Math.random,
+): number {
+    const doublings = Number.isFinite(misses)
+        ? Math.min(Math.max(Math.floor(misses), 0), 16)
+        : 0;
+    const ceiling = Math.min(BACKOFF_CAP_MS, POLL_MS * 2 ** doublings);
+
+    return Math.round(ceiling / 2 + (random() * ceiling) / 2);
+}
+
+/** How long to wait before reloading once the panel is back: 0 up to RELOAD_JITTER_MS. */
+export function reloadDelay(random: () => number = Math.random): number {
+    return Math.floor(random() * RELOAD_JITTER_MS);
+}
 
 /** The statuses a proxy or tunnel answers with while the panel behind it is away. */
 export function isAwayStatus(status: number): boolean {
@@ -129,10 +160,14 @@ export type PanelWatch = {
     arm(): void;
     /** A request failed like the panel was away: find out. */
     suspect(): void;
-    /** One round of asking. The driver calls it every POLL_MS while `active()`. */
+    /** One round of asking. The driver calls it after `nextDelay()` while `active()`. */
     tick(): Promise<void>;
+    /** How long to wait before the next round: POLL_MS, or longer while the panel is away. */
+    nextDelay(random?: () => number): number;
     /** Forget the misses so far: the connection went or came back, or the device slept. */
     reset(): void;
+    /** The page no longer shows the screen: drop the watch and what it counted. */
+    stop(): void;
     /** The "Try again" button: ask now, and reload if the panel answers. */
     retry(): Promise<void>;
     active(): boolean;
@@ -141,7 +176,8 @@ export type PanelWatch = {
 
 type Options = {
     probe: () => Promise<boolean>;
-    onRecovered: () => void;
+    /** `manual` is true when someone pressed "Try again": reload at once. */
+    onRecovered: (manual: boolean) => void;
     onChange?: (state: WatchState) => void;
     now?: () => number;
     /** True while the browser itself has no network: nothing is asked, nothing counts as a miss. */
@@ -166,6 +202,7 @@ export function createPanelWatch({
     let strict = false;
     let lastAsk = 0;
     let answers = 0;
+    let awayMisses = 0;
     let retryFailed = false;
     let checking = false;
     let busy = false;
@@ -200,10 +237,16 @@ export function createPanelWatch({
         }
     }
 
-    function recovered(): void {
+    function recovered(manual: boolean): void {
         phase = 'back';
         changed();
-        onRecovered();
+        onRecovered(manual);
+    }
+
+    function end(): void {
+        phase = 'idle';
+        misses = 0;
+        changed();
     }
 
     function record(answered: boolean): void {
@@ -226,6 +269,7 @@ export function createPanelWatch({
                 phase = 'away';
                 since = firstMiss;
                 answers = 0;
+                awayMisses = 0;
                 changed();
             }
 
@@ -234,8 +278,9 @@ export function createPanelWatch({
 
         if (phase === 'away') {
             answers = answered ? answers + 1 : 0;
+            awayMisses = answered ? 0 : awayMisses + 1;
             if (answers >= BACK_AFTER) {
-                recovered();
+                recovered(false);
 
                 return;
             }
@@ -248,7 +293,19 @@ export function createPanelWatch({
         suspect: () => start(now(), true),
         reset() {
             misses = 0;
+            awayMisses = 0;
         },
+        stop() {
+            watchUntil = 0;
+            answers = 0;
+            awayMisses = 0;
+            retryFailed = false;
+            checking = false;
+            since = null;
+            if (phase !== 'idle') end();
+        },
+        nextDelay: (random = Math.random) =>
+            phase === 'away' ? backoffDelay(awayMisses, random) : POLL_MS,
         async tick() {
             if (busy || (phase !== 'watching' && phase !== 'away')) return;
             if (offline()) return;
@@ -275,7 +332,7 @@ export function createPanelWatch({
             const answered = await probe();
             checking = false;
             if (answered && phase === 'away') {
-                recovered();
+                recovered(true);
 
                 return;
             }

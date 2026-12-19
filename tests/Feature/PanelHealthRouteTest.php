@@ -32,6 +32,13 @@ test('the health route answers for someone who is signed in, without starting a 
     $this->actingAs($workspace->owner)->get('/_health')->assertOk()->assertCookieMissing(config('session.cookie'));
 });
 
+test('the health route answers on a self-hosted panel and on serveros.com', function (string $edition) {
+    config(['serveros.edition' => $edition]);
+    DB::table('install_identity')->where('id', 1)->update(['set_up_at' => now()]);
+
+    $this->get('/_health')->assertOk()->assertExactJson(['ok' => true]);
+})->with(['self-hosted', 'cloud']);
+
 test('the health route says 503 when the database is not answering', function () {
     DB::shouldReceive('select')->once()->andThrow(new RuntimeException('gone'));
 

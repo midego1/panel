@@ -1,7 +1,11 @@
 <script setup lang="ts">
+import { usePage } from '@inertiajs/vue3';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import serverosMark from '@/components/dash/assets/serveros-mark.svg?raw';
-import { usePanelRestart } from '@/composables/usePanelRestart';
+import {
+    installPanelRestart,
+    usePanelRestart,
+} from '@/composables/usePanelRestart';
 import { appButtonClasses } from '@/lib/appButton';
 import { formatElapsed, reloadHref } from '@/lib/panelHealth';
 
@@ -10,6 +14,20 @@ import { formatElapsed, reloadHref } from '@/lib/panelHealth';
 // Inertia opens for a proxy's error page), the page behind it is out of reach
 // of the keyboard and screen readers, and it reloads by itself.
 const { state, retry } = usePanelRestart();
+
+// Only where this is mounted, and only on a self-hosted panel. serveros.com
+// deploys with a quick reload, and it keeps its proxy's real error pages.
+const page = usePage<{ selfHostedEdition?: boolean }>();
+let uninstall: (() => void) | undefined;
+
+watch(
+    () => page.props.selfHostedEdition === true,
+    (on) => {
+        uninstall?.();
+        uninstall = on ? installPanelRestart() : undefined;
+    },
+    { immediate: true },
+);
 
 const shown = computed(
     () => state.value.phase === 'away' || state.value.phase === 'back',
@@ -49,7 +67,10 @@ function reopen(): void {
     if (shown.value && root.value && !root.value.open) root.value.showModal();
 }
 
-onBeforeUnmount(() => clearInterval(ticker));
+onBeforeUnmount(() => {
+    clearInterval(ticker);
+    uninstall?.();
+});
 </script>
 
 <template>
