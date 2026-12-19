@@ -124,7 +124,9 @@ jobs:
       contents: read
     services:
       postgres:
-        image: postgres:16
+        # Docker's official image through Google's mirror of Docker Hub, which
+        # turns GitHub's runners away when they've hit its pull limit.
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_USER: serveros
           POSTGRES_PASSWORD: serveros
@@ -236,6 +238,14 @@ jobs:
           npm ci
           npx esbuild "$ORANGEPOST_SOURCE/src/worker/index.ts" --bundle --platform=node --format=esm --outfile="$ORANGEPOST_SOURCE/worker.mjs"
           node --test runtime.test.mjs
+      - name: Pull Docker Hub images through Google's mirror
+        run: |
+          daemon=/etc/docker/daemon.json
+          { sudo cat "$daemon" 2>/dev/null || echo '{}'; } \
+            | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' > "$RUNNER_TEMP/daemon.json"
+          sudo mv "$RUNNER_TEMP/daemon.json" "$daemon"
+          sudo systemctl restart docker
+          docker info --format '{{.RegistryConfig.Mirrors}}'
       - name: Smoke test the shipped image
         working-directory: resources/service-templates/orangepost
         run: node --test image-smoke.test.mjs

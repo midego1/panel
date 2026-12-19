@@ -3,6 +3,7 @@
 use App\Models\Backup;
 use App\Models\DaemonJob;
 use App\Models\Machine;
+use App\Models\MachineSample;
 use App\Models\Workspace;
 use App\Notifications\MonitorAlert;
 use App\Support\Health\JobAlerts;
@@ -143,4 +144,88 @@ test('a deploy the daemon reports as failed alerts, through the gateway', functi
     ], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
 
     expect(alertSubjects($workspace))->toBe(['api on web-1 failed to deploy']);
+});
+
+test('CPU alerts once after ten continuous minutes at 90% and recovers only below 80%', function () {
+    [$workspace, $machine] = alertingMachine();
+    $watch = function (int $percent) use ($machine): int {
+        $machine->forceFill(['cpu_percent' => $percent, 'last_seen_at' => now()])->save();
+
+        return app(MachineWatcher::class)->run();
+    };
+
+    expect($watch(99))->toBe(0);
+    $this->travel(9)->minutes();
+    expect($watch(99))->toBe(0);
+    expect($watch(89))->toBe(0);
+
+    expect($watch(90))->toBe(0);
+    $this->travel(9)->minutes();
+    expect($watch(90))->toBe(0);
+    $this->travel(1)->minute();
+    expect($watch(90))->toBe(1);
+    $this->travel(10)->minutes();
+    expect($watch(100))->toBe(0);
+    expect($watch(85))->toBe(0);
+    expect($watch(80))->toBe(0);
+    expect($watch(79))->toBe(1);
+    expect($watch(79))->toBe(0);
+
+    expect(alertSubjects($workspace))->toBe([
+        'web-1’s CPU usage is at 90%',
+        'web-1’s CPU usage is back to normal',
+    ]);
+});
+
+test('maintenance interrupts the high CPU window', function () {
+    [$workspace, $machine] = alertingMachine();
+    $machine->update(['cpu_percent' => 95]);
+    $watch = fn () => app(MachineWatcher::class)->run();
+    expect($watch())->toBe(0);
+
+    $this->travel(10)->minutes();
+    $machine->forceFill(['maintenance_until' => now()->addMinute(), 'last_seen_at' => now()])->save();
+    expect($watch())->toBe(0);
+    $this->travel(2)->minutes();
+    $machine->forceFill(['last_seen_at' => now()])->save();
+    expect($watch())->toBe(0);
+    expect(alertSubjects($workspace))->toBe([]);
+
+    $this->travel(10)->minutes();
+    $machine->forceFill(['last_seen_at' => now()])->save();
+    expect($watch())->toBe(1);
+});
+
+test('a CPU dip between watcher runs restarts the high CPU window', function () {
+    [$workspace, $machine] = alertingMachine();
+    $watch = function () use ($machine): int {
+        $machine->forceFill(['cpu_percent' => 95, 'last_seen_at' => now()])->save();
+
+        return app(MachineWatcher::class)->run();
+    };
+
+    expect($watch())->toBe(0);
+    $this->travel(5)->minutes();
+    MachineSample::query()->create(['machine_id' => $machine->id, 'ts' => intdiv(now()->getTimestamp(), 60) * 60, 'samples' => 6, 'cpu' => 50]);
+    $this->travel(1)->minute();
+    expect($watch())->toBe(0);
+    $this->travel(5)->minutes();
+    expect($watch())->toBe(0);
+    expect(alertSubjects($workspace))->toBe([]);
+
+    $this->travel(5)->minutes();
+    expect($watch())->toBe(1);
+});
+
+test('a CPU dip later in the minute the window began restarts it', function () {
+    [$workspace, $machine] = alertingMachine();
+    $this->travelTo(now()->startOfMinute());
+    $machine->forceFill(['cpu_percent' => 95, 'last_seen_at' => now()])->save();
+    expect(app(MachineWatcher::class)->run())->toBe(0);
+
+    MachineSample::query()->create(['machine_id' => $machine->id, 'ts' => now()->getTimestamp(), 'samples' => 6, 'cpu' => 60]);
+    $this->travel(10)->minutes();
+    $machine->forceFill(['last_seen_at' => now()])->save();
+    expect(app(MachineWatcher::class)->run())->toBe(0);
+    expect(alertSubjects($workspace))->toBe([]);
 });

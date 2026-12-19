@@ -5,22 +5,31 @@ import Tile from '@/components/workspace/Tile.vue';
 import { SolarShieldCheck as ShieldCheck } from '@/lib/solarIcons';
 import { timeAgo } from '@/lib/timeAgo';
 
+type Heartbeat = { ok: boolean; last_run: string | null };
+
+type Certificate = {
+    status:
+        | 'ok'
+        | 'expiring'
+        | 'expired'
+        | 'local'
+        | 'cloudflare'
+        | 'plain'
+        | 'mismatch'
+        | 'unreachable';
+    host: string;
+    expiresAt: string | null;
+    daysLeft: number | null;
+    issuer: string | null;
+    checkedAt: string;
+};
+
 export type PanelHealthState = {
-    certificate: {
-        status:
-            | 'ok'
-            | 'expiring'
-            | 'expired'
-            | 'local'
-            | 'cloudflare'
-            | 'plain'
-            | 'unreachable';
-        host: string;
-        expiresAt: string | null;
-        daysLeft: number | null;
-        issuer: string | null;
-        checkedAt: string;
-    };
+    disk: { percent: number | null; low: boolean };
+    scheduler: Heartbeat | null;
+    worker: Heartbeat | null;
+    certificate: Certificate;
+    gateway: Certificate | { status: 'pending' } | null;
     tunnel: {
         status: 'connected' | 'down' | 'unknown';
         connections: number | null;
@@ -35,9 +44,8 @@ const props = defineProps<{ state: PanelHealthState }>();
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
-const certificateRow = computed<Row>(() => {
-    const cert = props.state.certificate;
-    const label = trans('Certificate');
+function certificateRow(cert: Certificate, gateway = false): Row {
+    const label = gateway ? trans('Gateway') : trans('Certificate');
     const checked = trans('Checked :time.', { time: timeAgo(cert.checkedAt) });
     const expires = cert.expiresAt
         ? dateFormat.format(new Date(cert.expiresAt))
@@ -74,11 +82,22 @@ const certificateRow = computed<Row>(() => {
                 label,
                 value: trans('Expired on :date', { date: expires }),
                 detail: [
-                    trans(
-                        'Browsers and machines won’t trust the panel until it renews. Check the web container’s logs.',
-                    ),
+                    gateway
+                        ? trans(
+                              'Machines can’t connect until the gateway certificate renews.',
+                          )
+                        : trans(
+                              'Browsers and machines won’t trust the panel until it renews. Check the web container’s logs.',
+                          ),
                     checked,
                 ].join(' '),
+                tone: 'bad',
+            };
+        case 'mismatch':
+            return {
+                label,
+                value: trans('Answers with a certificate for another name'),
+                detail: checked,
                 tone: 'bad',
             };
         case 'local':
@@ -109,17 +128,17 @@ const certificateRow = computed<Row>(() => {
         default:
             return {
                 label,
-                value: trans('Unknown'),
+                value: gateway ? trans('Unreachable') : trans('Unknown'),
                 detail: [
                     trans('Couldn’t read the certificate for :host.', {
                         host: cert.host,
                     }),
                     checked,
                 ].join(' '),
-                tone: 'muted',
+                tone: gateway ? 'bad' : 'muted',
             };
     }
-});
+}
 
 const tunnelRow = computed<Row | null>(() => {
     const tunnel = props.state.tunnel;
@@ -171,11 +190,51 @@ const tunnelRow = computed<Row | null>(() => {
     }
 });
 
-const rows = computed<Row[]>(() =>
-    tunnelRow.value
-        ? [certificateRow.value, tunnelRow.value]
-        : [certificateRow.value],
-);
+function heartbeatRow(label: string, beat: Heartbeat): Row {
+    return {
+        label,
+        value: beat.ok ? trans('Running') : trans('No recent heartbeat'),
+        detail: beat.last_run
+            ? trans('Last heartbeat :when.', { when: timeAgo(beat.last_run) })
+            : trans('No data yet'),
+        tone: beat.ok ? 'good' : 'bad',
+    };
+}
+
+const rows = computed<Row[]>(() => {
+    const { disk, scheduler, worker } = props.state;
+    const result = [certificateRow(props.state.certificate)];
+    const gateway = props.state.gateway;
+    if (gateway?.status === 'pending') {
+        result.push({
+            label: trans('Gateway'),
+            value: trans('Not checked yet'),
+            detail: '',
+            tone: 'muted',
+        });
+    } else if (gateway) {
+        const row = certificateRow(gateway, true);
+        if (gateway.status !== 'unreachable') {
+            row.detail = [gateway.host, row.detail].join(' · ');
+        }
+        result.push(row);
+    }
+    if (tunnelRow.value) {
+        result.push(tunnelRow.value);
+    }
+    result.push({
+        label: trans('Disk'),
+        value:
+            disk.percent === null
+                ? trans('Unknown')
+                : trans(':percent% used', { percent: String(disk.percent) }),
+        detail: trans('The volume that holds the panel’s storage folder.'),
+        tone: disk.percent === null ? 'muted' : disk.low ? 'warn' : 'good',
+    });
+    if (scheduler) result.push(heartbeatRow(trans('Scheduler'), scheduler));
+    if (worker) result.push(heartbeatRow(trans('Queue worker'), worker));
+    return result;
+});
 
 const dotClass: Record<Tone, string> = {
     good: 'bg-status-live',
@@ -186,12 +245,7 @@ const dotClass: Record<Tone, string> = {
 </script>
 
 <template>
-    <Tile
-        id="health"
-        :title="$t('HTTPS')"
-        :description="$t('The panel’s certificate and how visitors reach it.')"
-        :icon="ShieldCheck"
-    >
+    <Tile id="health" :title="$t('Panel health')" :icon="ShieldCheck">
         <dl class="flex flex-col gap-3">
             <div
                 v-for="row in rows"
@@ -201,7 +255,7 @@ const dotClass: Record<Tone, string> = {
                 <dt class="w-40 shrink-0 text-[13px]/5 text-(--ds-text-muted)">
                     {{ row.label }}
                 </dt>
-                <dd class="flex max-w-xl flex-col gap-1">
+                <dd class="flex max-w-xl min-w-0 flex-col gap-1 wrap-anywhere">
                     <span
                         class="flex items-center gap-2 text-[13px]/5 font-medium"
                     >
@@ -212,7 +266,10 @@ const dotClass: Record<Tone, string> = {
                         />
                         {{ row.value }}
                     </span>
-                    <span class="text-[13px]/5 text-(--ds-text-muted)">
+                    <span
+                        v-if="row.detail"
+                        class="text-[13px]/5 text-(--ds-text-muted)"
+                    >
                         {{ row.detail }}
                     </span>
                 </dd>

@@ -1,25 +1,31 @@
 <?php
 
+use App\Console\Commands\SyncDaemonReleases;
+use App\Jobs\RecordQueueHeartbeat;
 use App\Jobs\Serverless\CheckServerlessDomains;
 use App\Models\ChatPost;
 use App\Support\Edition;
+use App\Support\Heartbeat;
 use App\Support\InstallPing;
-use App\Support\SchedulerHeartbeat;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
-Schedule::call(fn () => Cache::forever(SchedulerHeartbeat::KEY, now()->timestamp))->everyMinute()->name('scheduler-heartbeat');
+Schedule::call(Heartbeat::Scheduler->record(...))->everyMinute()->name('scheduler-heartbeat');
+if (Edition::selfHosted() && Heartbeat::queueNeedsWorker()) {
+    Schedule::job(new RecordQueueHeartbeat)->everyMinute()->name('queue-heartbeat')
+        ->before(fn () => Heartbeat::Worker->startMonitoring());
+}
 
 Schedule::command('backups:run-due')->hourly()->withoutOverlapping();
 Schedule::command('projects:tick')->everyMinute()->withoutOverlapping(5);
 Schedule::command('moves:tick')->everyMinute()->withoutOverlapping(5);
 Schedule::command('logs:prune')->hourly()->withoutOverlapping();
+Schedule::command('logs:roll-up-counts')->everyFiveMinutes()->withoutOverlapping(30);
 Schedule::command('traffic:roll-up')->everyTenMinutes()->withoutOverlapping(10);
 Schedule::command('logs:flush-buffers')->everyMinute()->withoutOverlapping(5);
 Schedule::command('view-as:close-stale')->everyFiveMinutes()->withoutOverlapping();
@@ -55,7 +61,7 @@ Schedule::command('apps:cloud-cleanup')->everyMinute()->withoutOverlapping(10)->
 Schedule::command('ssh-access:end')->everyMinute()->withoutOverlapping(5);
 
 if (Edition::selfHosted()) {
-    Schedule::command('daemon:sync-releases')->hourlyAt(29)->withoutOverlapping();
+    Schedule::command('daemon:sync-releases')->hourlyAt(SyncDaemonReleases::minute())->withoutOverlapping();
     Schedule::command('panel:check-updates')->hourlyAt(41)->withoutOverlapping();
     Schedule::command('panel:check-health')->hourlyAt(47)->withoutOverlapping();
 }

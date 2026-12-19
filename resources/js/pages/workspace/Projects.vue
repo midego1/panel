@@ -20,8 +20,8 @@ import SearchWell from '@/components/dash/SearchWell.vue';
 import StatusBadge from '@/components/dash/StatusBadge.vue';
 import ToolbarButton from '@/components/dash/ToolbarButton.vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
-import DokployImportDialog from '@/components/imports/DokployImportDialog.vue';
-import type { ImportSetup } from '@/components/imports/types';
+import ImportDialog from '@/components/imports/ImportDialog.vue';
+import type { ImportPlatform, ImportSetup } from '@/components/imports/types';
 import { ago, logoName, stackLabel } from '@/components/projects/format';
 import type { DashStatus, Summary } from '@/components/projects/types';
 import SavedViewCreate from '@/components/saved-views/SavedViewCreate.vue';
@@ -111,9 +111,14 @@ const canImport = computed(
 );
 const importing = ref(false);
 const importMachine = ref<number | null>(null);
+const importPlatform = ref<ImportPlatform | null>(null);
 
-function openImport(machine: number | null = null): void {
+function openImport(
+    machine: number | null = null,
+    platform: ImportPlatform | null = null,
+): void {
     importMachine.value = machine;
+    importPlatform.value = platform;
     importing.value = true;
     router.reload({ only: ['importSetup'] });
 }
@@ -378,8 +383,9 @@ onMounted(() => {
     if (query.has('new') && canManage.value) {
         creating.value = true;
     }
-    if (query.get('import') === 'dokploy' && canImport.value) {
-        openImport(Number(query.get('machine')) || null);
+    const from = query.get('import');
+    if ((from === 'dokploy' || from === 'coolify') && canImport.value) {
+        openImport(Number(query.get('machine')) || null, from);
     }
 });
 
@@ -511,14 +517,15 @@ function stackLogos(env: EnvironmentRow): string[] {
         logoName(
             null,
             item.template,
-            null,
+            item.image,
             `${item.label ?? ''} ${item.name}`.trim(),
         ),
     );
 }
 
 function projectLogo(row: Row): string {
-    const env = row.env.kind ? row.env : row.project.environments[0];
+    const env =
+        row.env.kind || row.env.image ? row.env : row.project.environments[0];
 
     return logoName(env?.kind ?? null, null, env?.image ?? null);
 }
@@ -673,7 +680,7 @@ const countLabel = computed(() => {
             <DashButton
                 v-if="canImport"
                 icon="download"
-                :label="$t('Import from Dokploy')"
+                :label="$t('Import projects')"
                 @click="openImport()"
             />
             <DashButton
@@ -974,7 +981,10 @@ const countLabel = computed(() => {
                             </span>
                         </template>
                         <span class="flex min-w-0 items-center gap-2">
-                            <BrandLogo :name="projectLogo(row)" />
+                            <BrandLogo
+                                :name="projectLogo(row)"
+                                :src="row.env.icon"
+                            />
                             <a
                                 :href="projectUrl(row)"
                                 class="truncate font-medium tracking-[-0.01em] text-fg-primary focus-visible:outline-2 focus-visible:outline-(--ds-ring)"
@@ -1012,6 +1022,7 @@ const countLabel = computed(() => {
                         <template v-if="row.env.stack.length">
                             <LogoStack
                                 :names="stackLogos(row.env)"
+                                :icons="row.env.stack.map((item) => item.icon)"
                                 :titles="
                                     row.env.stack.map(
                                         (item) => item.label || item.name,
@@ -1092,12 +1103,13 @@ const countLabel = computed(() => {
             </DashTable>
         </div>
 
-        <DokployImportDialog
+        <ImportDialog
             v-if="canImport"
             v-model:open="importing"
             :workspace-slug="workspace.slug"
             :setup="importSetup ?? null"
             :machine="importMachine"
+            :platform="importPlatform"
         />
 
         <Dialog v-model:open="creating">

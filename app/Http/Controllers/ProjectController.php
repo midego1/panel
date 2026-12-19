@@ -18,8 +18,8 @@ use App\Support\Deploys\AppNodes;
 use App\Support\Deploys\AppReleases;
 use App\Support\Deploys\DeployRequest;
 use App\Support\GitHub\GitHubApp;
-use App\Support\Imports\Dokploy\DokployInstalls;
 use App\Support\Imports\Imports;
+use App\Support\Imports\Installs;
 use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Projects\AppSettings;
 use App\Support\Projects\Connections;
@@ -129,7 +129,6 @@ class ProjectController extends Controller
                 'refreshedAt' => $environment->refreshed_at?->toIso8601String(),
             ])->values(),
             'nodes' => $project->nodes->map(function (ProjectNode $node) use ($workspace, $known) {
-                $containers = Placement::containers($node->machine, $node->name);
                 $fact = $known[$node->id];
 
                 return [
@@ -150,9 +149,10 @@ class ProjectController extends Controller
                     'state' => $fact['state'],
                     'software' => $fact['kind'],
                     'image' => $fact['image'],
+                    'icon' => $fact['icon'],
                     'domain' => $node->isApp() ? $fact['domain'] : null,
-                    'href' => $containers === [] ? null
-                        : $workspace->url("machines/{$node->machine_id}/services/".$containers[0]['key']),
+                    'href' => $fact['service'] === null ? null
+                        : $workspace->url("machines/{$node->machine_id}/services/".$fact['service']),
                     'port' => $node->isApp() ? $fact['port'] : $this->links->port($node),
                 ];
             })->values(),
@@ -542,18 +542,18 @@ class ProjectController extends Controller
     }
 
     /**
-     * What the Dokploy import dialog offers: the machines to move to (those
-     * running Dokploy first in mind), and the imports to go back to.
+     * What the import dialog offers: the machines to move to (those running
+     * Dokploy or Coolify first in mind), and the imports to go back to.
      *
-     * @return array{machines: list<array{id: int, name: string, dokploy: bool}>, imports: list<array<string, mixed>>}
+     * @return array{machines: list<array{id: int, name: string, platform: string|null}>, imports: list<array<string, mixed>>}
      */
     private static function importSetup(Workspace $workspace): array
     {
-        $dokploy = DokployInstalls::machines($workspace);
+        $installs = Installs::machines($workspace);
 
         return [
             'machines' => array_values($workspace->machines()->orderBy('name')->get(['id', 'name'])
-                ->map(fn (Machine $machine) => ['id' => $machine->id, 'name' => $machine->name, 'dokploy' => in_array($machine->id, $dokploy, true)])
+                ->map(fn (Machine $machine) => ['id' => $machine->id, 'name' => $machine->name, 'platform' => $installs[$machine->id] ?? null])
                 ->all()),
             'imports' => Imports::recent($workspace),
         ];
