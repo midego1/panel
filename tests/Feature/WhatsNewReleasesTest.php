@@ -1,10 +1,12 @@
 <?php
 
 use App\Models\Workspace;
+use App\Support\Extensions\Extensions;
 use App\Support\Updates\PanelUpdates;
 use App\Support\Updates\ReleaseNotes;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
+use Illuminate\Http\Request as HttpRequest;
 use Illuminate\Support\Facades\Http;
 use Inertia\Testing\AssertableInertia as Assert;
 
@@ -125,6 +127,40 @@ test('a release excerpt is short plain text', function () {
         ->and(ReleaseNotes::excerpt("## Only a heading\n\n**Full Changelog**: https://github.com/a/b/compare/v1...v2"))->toBe('')
         ->and(ReleaseNotes::excerpt("Faster **deploys** and `php artisan` fixes.\n\n- one\n- two"))->toBe('Faster deploys and php artisan fixes. one. two.')
         ->and(mb_strlen(ReleaseNotes::excerpt(str_repeat('word ', 200))))->toBeLessThanOrEqual(240);
+});
+
+test('an excerpt of a release in this repo’s own format has no author handles or upgrade steps', function () {
+    $body = "## Changes\n\n- Self-hosted image: PHP 8.4.29, by @someone\n\n## Upgrading\n\nClick Update in Settings › General.\n\nEverything in this release: https://github.com/serveroshq/panel/compare/v1...v2";
+
+    expect(ReleaseNotes::excerpt($body))->toBe('Self-hosted image: PHP 8.4.29.')
+        ->and(ReleaseNotes::excerpt("- Import from Coolify (#257), by @a-b\n- Save views (#262), by @c and @d\n- Fix login by @e in https://github.com/serveroshq/panel/pull/1\n\n## New Contributors\n* @f made their first contribution"))
+        ->toBe('Import from Coolify (#257). Save views (#262). Fix login.');
+});
+
+test('a package that shares its own changelog keeps it on a self-hosted install', function () {
+    Http::fake([WHATS_NEW_FEED => Http::response([whatsNewRelease('v1.2.0')])]);
+    PanelUpdates::check();
+    app(Extensions::class)->addSharedProps(fn (HttpRequest $request) => ['changelog' => fn () => ['unread' => 2, 'latest' => []]]);
+
+    $this->actingAs($this->workspace->owner)->get($this->workspace->url())
+        ->assertInertia(fn (Assert $page) => $page->where('changelog', ['unread' => 2, 'latest' => []]));
+});
+
+test('What’s new only links to github.com, whatever a custom feed says', function () {
+    Http::fake([WHATS_NEW_FEED => Http::response([
+        whatsNewRelease('v1.3.0', ['html_url' => 'https://evil.example/releases/v1.3.0']),
+        whatsNewRelease('v1.2.0', ['html_url' => 'https://github.com.evil.example/x']),
+        whatsNewRelease('v1.1.0', ['html_url' => 'http://github.com/serveroshq/panel/releases/tag/v1.1.0']),
+        whatsNewRelease('v1.0.0'),
+    ])]);
+    PanelUpdates::check();
+
+    expect(array_column(PanelUpdates::whatsNew(), 'url'))->toBe([
+        'https://github.com/serveroshq/panel/releases',
+        'https://github.com/serveroshq/panel/releases',
+        'https://github.com/serveroshq/panel/releases',
+        'https://github.com/serveroshq/panel/releases/tag/v1.0.0',
+    ]);
 });
 
 test('the update check asks GitHub once for the feed it already reads', function () {

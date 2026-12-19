@@ -106,7 +106,8 @@ final class PanelUpdates
                 'linkUrl' => null,
                 'linkLabel' => null,
                 'publishedAt' => $note['publishedAt'],
-                'url' => $note['url'] ?? 'https://github.com/'.PanelReleases::REPO.'/releases',
+                // Links go to github.com only, even with a custom feed.
+                'url' => str_starts_with($note['url'] ?? '', 'https://github.com/') ? $note['url'] : 'https://github.com/'.PanelReleases::REPO.'/releases',
                 'new' => false,
             ];
         }

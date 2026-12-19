@@ -82,9 +82,6 @@ class HandleInertiaRequests extends Middleware
                 : false,
             'appUrl' => rtrim((string) config('app.url'), '/'),
             'changelogLinks' => $this->changelogLinks(),
-            // serveros.com fills `changelog` from outside this repo. A self-hosted
-            // install reads its newest releases from the last update check.
-            ...(Edition::selfHosted() ? ['changelog' => fn () => $this->releaseChangelog($request)] : []),
             'dashboardUrl' => Dashboard::root(),
             'siteOrigin' => $this->siteOrigin($request),
             'openSource' => (bool) config('serveros.open_source'),
@@ -169,7 +166,15 @@ class HandleInertiaRequests extends Middleware
             ...($request->routeIs('admin.*') ? ['adminNav' => fn () => app(Extensions::class)->adminNavFor($request->user())] : []),
         ];
 
-        return [...$shared, ...array_diff_key(app(Extensions::class)->sharedPropsFor($request), $shared)];
+        $extensions = app(Extensions::class)->sharedPropsFor($request);
+        // serveros.com fills `changelog` from outside this repo, and so can a package.
+        // A self-hosted install without one reads its newest releases from the last
+        // update check.
+        $releases = Edition::selfHosted() && ! array_key_exists('changelog', $extensions)
+            ? ['changelog' => fn () => $this->releaseChangelog($request)]
+            : [];
+
+        return [...$shared, ...$releases, ...array_diff_key($extensions, $shared)];
     }
 
     /**

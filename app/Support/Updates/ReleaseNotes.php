@@ -22,8 +22,12 @@ final class ReleaseNotes
         $lines = [];
         $length = 0;
         foreach (preg_split('/\R/u', $text) ?: [] as $line) {
-            $line = preg_replace(['/^\s*(?:[-*+]\s+|\d+\.\s+|>\s*)/', '/\s+by @\S+ in\s*$/', '/[*`<>]+/'], '', $line) ?? '';
+            $line = preg_replace(['/^\s*(?:[-*+]\s+|\d+\.\s+|>\s*)/', '/,?\s+by\s+@[\w-]+(?:\s*(?:,|and)\s*@[\w-]+)*(?:\s+in)?\s*$/', '/[*`<>]+/'], '', $line) ?? '';
             $line = rtrim(trim($line), '.;:, ');
+            // Everything after these headings is boilerplate.
+            if (preg_match('/^#+\s*(?:upgrading|new contributors)\b/i', $line)) {
+                break;
+            }
             if ($line === '' || preg_match('/^(?:#|full changelog\b)/i', $line)) {
                 continue;
             }
