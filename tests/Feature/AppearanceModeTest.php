@@ -1,9 +1,15 @@
 <?php
 
+use App\Mcp\McpContext;
 use App\Mcp\Scopes;
+use App\Mcp\ToolError;
+use App\Mcp\Tools\Theme\SetAppearanceMode;
+use App\Models\McpToken;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\Admin\Impersonation;
 use Illuminate\Http\Client\Request;
+use Illuminate\Http\Request as HttpRequest;
 use Illuminate\Support\Facades\Http;
 use Inertia\Testing\AssertableInertia as Assert;
 
@@ -176,4 +182,90 @@ test('Ask AI asks before changing the appearance, and the open page reloads the 
         ->assertInertia(fn (Assert $page) => $page->reloadOnly('auth', fn (Assert $reload) => $reload->where('auth.user.appearance', 'system')));
 
     Http::assertSent(fn (Request $request) => str_contains($request['messages'][0]['content'], 'For light, dark or system mode, use set_appearance_mode. For colours and fonts, use update_dashboard_theme.'));
+});
+
+test('staff viewing as someone can’t change their saved mode with the switch, and their mode isn’t copied into the staff browser', function () {
+    $boss = User::factory()->admin()->create();
+    $workspace = Workspace::factory()->create();
+    $sam = $workspace->owner;
+    $sam->forceFill(['appearance' => 'dark'])->save();
+    $version = $sam->fresh()->appearance_version;
+
+    $this->actingAs($boss)->post(viewAsUrl($sam), ['reason' => 'Their dashboard looks wrong']);
+
+    $this->from('/settings/appearance')->put('/settings/appearance/mode', ['mode' => 'light'])
+        ->assertRedirect('/settings/appearance')
+        ->assertSessionHasNoErrors();
+    expect($sam->fresh()->appearance)->toBe('dark')
+        ->and($sam->fresh()->appearance_version)->toBe($version);
+
+    // The staff browser last picked light: the page starts light, and Sam's dark is not written into it.
+    $this->withUnencryptedCookie('appearance', 'light')->get($workspace->url().'/machines')
+        ->assertSee("const appearance = 'light'", false)
+        ->assertDontSee("localStorage.setItem('appearance', appearance)", false)
+        ->assertInertia(fn (Assert $page) => $page->where('viewingAs.name', $sam->name));
+
+    // Sam's own pages still start in Sam's saved mode.
+    $this->post(rtrim((string) config('app.url'), '/').'/admin/return');
+    $this->actingAs($sam)->withUnencryptedCookie('appearance', 'light')->get($workspace->url().'/machines')
+        ->assertSee("const appearance = 'dark'", false)
+        ->assertSee("localStorage.setItem('appearance', appearance)", false);
+});
+
+test('Ask AI can’t change the saved mode while staff are viewing as someone', function () {
+    config()->set('services.groq.key', 'test-key');
+    config()->set('services.groq.model', 'openai/gpt-oss-120b');
+    Http::fake(['api.groq.com/*' => Http::sequence()
+        ->push(appearanceTurn(calls: [['load_tools', ['names' => ['set_appearance_mode']]]]))
+        ->push(appearanceTurn(calls: [['set_appearance_mode', ['mode' => 'light']]]))
+        ->push(appearanceTurn('That didn’t change.'))]);
+
+    $boss = User::factory()->admin()->create();
+    $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
+    $sam = $workspace->owner;
+    $sam->forceFill(['appearance' => 'dark'])->save();
+    $url = $workspace->url().'/assistant';
+
+    $this->actingAs($boss)->post(viewAsUrl($sam), ['reason' => 'Their dashboard looks wrong']);
+
+    $events = appearanceEvents($this->post($url, ['message' => 'Set my theme to light mode'])->streamedContent());
+    $approval = collect($events)->firstWhere('type', 'approval');
+    $chat = collect($events)->firstWhere('type', 'chat')['id'];
+    $events = appearanceEvents($this->post("{$url}/decide", ['chat' => $chat, 'call' => $approval['id'], 'approve' => true])->streamedContent());
+
+    expect(collect($events)->firstWhere('type', 'result'))->toMatchArray(['id' => $approval['id'], 'ok' => false])
+        ->and(collect($events)->firstWhere('type', 'result')['summary'])->toContain('viewing as this person')
+        ->and($sam->fresh()->appearance)->toBe('dark');
+});
+
+test('set_appearance_mode refuses in a View as whichever way it is called, and API keys and MCP connections, which carry no session, still save', function () {
+    $boss = User::factory()->admin()->create();
+    $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
+    $sam = $workspace->owner;
+    $sam->forceFill(['appearance' => 'dark'])->save();
+
+    // The request a View as runs in: a signed-in session that holds the staff member.
+    $request = HttpRequest::create('/');
+    $session = app('session')->driver();
+    $session->put(Impersonation::KEY, $boss->id);
+    $request->setLaravelSession($session);
+    app()->instance('request', $request);
+
+    foreach (['assistant', 'mcp', 'api'] as $via) {
+        expect(fn () => app(SetAppearanceMode::class)->handle(new McpContext($workspace, $sam, via: $via), ['mode' => 'light']))
+            ->toThrow(ToolError::class, 'viewing as this person');
+    }
+    expect($sam->fresh()->appearance)->toBe('dark');
+
+    app()->instance('request', HttpRequest::create('/'));
+
+    // The REST API, with Sam's own key.
+    [, $secret] = McpToken::issueKey($workspace, $sam, 'CI', Scopes::ALL, McpToken::API);
+    $this->withHeader('Authorization', "Bearer {$secret}")->putJson('/api/v1/me/appearance', ['mode' => 'light'])
+        ->assertOk()->assertJsonPath('data.mode', 'light');
+    expect($sam->fresh()->appearance)->toBe('light');
+
+    // MCP, with Sam's own key.
+    expect(mcpCall($workspace, mcpKey($workspace, $sam), 'set_appearance_mode', ['mode' => 'system'])['data'])->toMatchArray(['mode' => 'system'])
+        ->and($sam->fresh()->appearance)->toBe('system');
 });

@@ -51,6 +51,11 @@ export function followSavedAppearance(
     >();
 
     const sync = (props: Record<string, unknown>) => {
+        // Staff viewing as someone keep their own browser's mode, not the person's.
+        if (props.viewingAs) {
+            return;
+        }
+
         // The version counts saves, so it tells them apart even within one second.
         const seen = savedVersion(props);
 

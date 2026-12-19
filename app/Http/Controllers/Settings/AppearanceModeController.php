@@ -8,6 +8,7 @@ use App\Support\Theme\Appearance;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Inertia\Inertia;
 
 class AppearanceModeController extends Controller
 {
@@ -17,6 +18,12 @@ class AppearanceModeController extends Controller
         $validated = $request->validate([
             'mode' => ['required', 'string', Rule::in(Appearance::MODES)],
         ]);
+
+        if (Appearance::viewingAs($request)) {
+            Inertia::flash('toast', ['type' => 'error', 'message' => __('You’re viewing as this person, so their appearance setting is left as it is.')]);
+
+            return back();
+        }
 
         Appearance::save($request->user(), $validated['mode']);
 

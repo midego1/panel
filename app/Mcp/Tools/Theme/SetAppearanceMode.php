@@ -7,6 +7,7 @@ use App\Mcp\McpContext;
 use App\Mcp\Schema;
 use App\Mcp\Scopes;
 use App\Mcp\Tool;
+use App\Mcp\ToolError;
 use App\Support\Audit\NotAudited;
 use App\Support\Theme\Appearance;
 use Illuminate\Validation\Rule;
@@ -67,6 +68,11 @@ final class SetAppearanceMode extends Tool
             'mode.required' => 'Say which mode: system, light or dark.',
             'mode.in' => 'mode must be system, light or dark.',
         ])['mode'];
+
+        // Ask AI runs in the signed-in session, so staff viewing as someone reach this too.
+        if (Appearance::viewingAs()) {
+            throw new ToolError('You’re viewing as this person, so their appearance setting is off limits. Nothing was saved.');
+        }
 
         $previous = Appearance::saved($context->user);
         Appearance::save($context->user, $mode);

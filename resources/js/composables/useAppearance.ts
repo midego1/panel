@@ -148,7 +148,8 @@ export function useAppearance(): UseAppearanceReturn {
     function updateAppearance(value: Appearance) {
         applyAppearance(value);
 
-        if (!page.props.auth?.user) {
+        // Staff viewing as someone change only their own browser, never the person's saved mode.
+        if (!page.props.auth?.user || page.props.viewingAs) {
             return;
         }
 

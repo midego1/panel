@@ -4,6 +4,8 @@ namespace App\Support\Theme;
 
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\Admin\Impersonation;
+use Illuminate\Http\Request;
 
 /** Light, dark or system: the mode each person picks for their own dashboard. */
 final class Appearance
@@ -19,6 +21,19 @@ final class Appearance
     public static function saved(User $user): ?string
     {
         return self::valid($user->appearance);
+    }
+
+    /**
+     * Staff viewing as the person: their saved mode stays theirs. It is neither
+     * changed by the staff member's switch nor copied into the staff member's
+     * browser. API keys and MCP connections carry no session, so they are
+     * never a View as.
+     */
+    public static function viewingAs(?Request $request = null): bool
+    {
+        $request ??= app()->bound('request') ? app('request') : null;
+
+        return $request instanceof Request && Impersonation::active($request);
     }
 
     public static function save(User $user, string $mode): void

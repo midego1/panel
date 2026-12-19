@@ -149,3 +149,26 @@ await test('going back to an account from an older page restores that account’
     visit('navigate', page('dark', 8, 1));
     assert.deepEqual(applied, ['dark', 'light']);
 });
+
+await test('staff viewing as someone keep their own browser’s mode, not the person’s', () => {
+    let browser = 'light';
+    const applied = [];
+    const viewingAs = (props) => ({ ...props, viewingAs: { name: 'Sam' } });
+    followSavedAppearance(
+        viewingAs(page('dark', undefined, 77)),
+        () => browser,
+        (mode) => {
+            applied.push(mode);
+            browser = mode;
+        },
+    );
+    assert.deepEqual(applied, []);
+
+    visit('navigate', viewingAs(page('dark', undefined, 77)));
+    visit('success', viewingAs(page('system', undefined, 77)));
+    assert.deepEqual(applied, []);
+
+    // Back as themselves, their own saved mode applies again.
+    visit('success', page('dark', undefined, 78));
+    assert.deepEqual(applied, ['dark']);
+});
