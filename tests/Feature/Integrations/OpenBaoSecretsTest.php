@@ -716,6 +716,56 @@ test('secrets of one app that can’t be read for different reasons get an entry
         ->toBe([['destroyed', ['secret/shop']], ['missing', ['secret/mail']]]);
 });
 
+test('a version said as deleted that is then destroyed gets a second entry, saying so, and nothing more after that', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+    $said = fn () => Activity::query()->where('action', 'secret.unreadable')->orderBy('id')->get()->map(fn (Activity $entry) => [$entry->meta['reason'], $entry->meta['secrets']])->all();
+
+    $bao->deleted['secret/metadata/shop'] = '2026-12-01T10:00:00Z';
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect($said())->toBe([['deleted', ['secret/shop']]]);
+
+    // The same version 3, now destroyed.
+    $bao->destroyed = ['secret/metadata/shop'];
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect($said())->toBe([['deleted', ['secret/shop']], ['destroyed', ['secret/shop']]]);
+
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect($said())->toHaveCount(2)
+        ->and($account->refresh()->setting('apps')[$machine->id.':shop']['gone'])->toBe(['secret/shop' => ['version' => 3, 'reason' => 'destroyed']]);
+});
+
+test('a version kept as unreadable before the reason was kept takes the reason without a second entry, and a new version is said', function () {
+    $bao = secretsBao();
+    $bao->versions = ['secret/metadata/shop' => 3];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    $account = secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+    // What an earlier release kept: the version only, said already.
+    $key = $machine->id.':shop';
+    $apps = $account->refresh()->setting('apps');
+    $apps[$key]['gone'] = ['secret/shop' => 3];
+    $account->forceFill(['settings' => [...$account->settings, 'apps' => $apps]])->save();
+
+    $bao->destroyed = ['secret/metadata/shop'];
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect(Activity::query()->where('action', 'secret.unreadable')->exists())->toBeFalse()
+        ->and($account->refresh()->setting('apps')[$key]['gone'])->toBe(['secret/shop' => ['version' => 3, 'reason' => 'destroyed']]);
+
+    $bao->versions['secret/metadata/shop'] = 4;
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect(Activity::query()->where('action', 'secret.unreadable')->sole()->meta)->toMatchArray(['secrets' => ['secret/shop'], 'reason' => 'destroyed']);
+});
+
 test('metadata the sign-in can’t read, or a deletion set for later, says nothing and changes nothing', function (Closure $arrange) {
     $bao = secretsBao();
     $bao->versions = ['secret/metadata/shop' => 3];
@@ -811,6 +861,42 @@ test('a secret.unchecked that can’t be written doesn’t stop the check, and t
     Activity::creating(fn (Activity $activity) => $activity->action === 'secret.unchecked' ? throw new RuntimeException('Server has gone away.') : null);
     $this->artisan('secrets:check')->assertSuccessful();
     Activity::flushEventListeners();
+    expect(Activity::query()->where('action', 'secret.unchecked')->exists())->toBeFalse();
+
+    $this->artisan('secrets:check')->assertSuccessful();
+    expect(Activity::query()->where('action', 'secret.unchecked')->sole()->meta['secrets'])->toBe(['secret/shop']);
+});
+
+test('a check that missed a secret never undoes the read of a check that started later and was applied before it finished', function () {
+    $bao = secretsBao();
+    $bao->secrets['secret/data/mail'] = ['KEY' => 'value-the-panel-never-sees'];
+    $bao->versions = ['secret/metadata/shop' => 3, 'secret/metadata/mail' => 2];
+    $workspace = Workspace::factory()->onPlan(Plan::Pro)->create();
+    secretsAccount($workspace);
+    $machine = secretsMachine($workspace);
+    $job = secretsDeploy($machine, ['DB_PASSWORD' => 'bao://secret/shop#DB_PASSWORD', 'MAIL_KEY' => 'bao://secret/mail#KEY']);
+    $job->forceFill(['state' => 'succeeded', 'finished_at' => now()])->save();
+    SecretRotation::deployed($job);
+
+    // The first check can't read shop and sees mail changed. Once it's applied, while it writes its entries, a second
+    // check starts, reads shop and is applied.
+    $bao->unreadable = ['secret/metadata/shop'];
+    $bao->versions['secret/metadata/mail'] = 3;
+    $second = false;
+    Activity::created(function (Activity $activity) use ($bao, &$second) {
+        if ($activity->action === 'secret.changed' && ! $second) {
+            $second = true;
+            $bao->unreadable = [];
+            test()->artisan('secrets:check')->assertSuccessful();
+        }
+    });
+    $this->artisan('secrets:check')->assertSuccessful();
+    Activity::flushEventListeners();
+    expect($second)->toBeTrue();
+
+    // That read started over, so the next miss is a first one and says nothing.
+    $bao->unreadable = ['secret/metadata/shop'];
+    $this->artisan('secrets:check')->assertSuccessful();
     expect(Activity::query()->where('action', 'secret.unchecked')->exists())->toBeFalse();
 
     $this->artisan('secrets:check')->assertSuccessful();

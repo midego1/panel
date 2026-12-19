@@ -23,11 +23,13 @@ use Throwable;
  * (secret path to version), `created` (when each secret was made, which
  * tells a secret deleted and made again from the one deployed), `newer`,
  * the secrets that have changed since, each with the newest version seen,
- * and `gone`, the secrets whose newest version can't be read (deleted,
- * destroyed, or no such secret any more: version 0). Every write to `apps`
- * happens with the account's row locked, reading it again first.
+ * and `gone`, the secrets whose newest version can't be read, each with
+ * that version and why (deleted, destroyed, or missing: no such secret any
+ * more, version 0). Every write to `apps` happens with the account's row
+ * locked, reading it again first.
  *
- * @phpstan-type App array{machine: int, service: string, job: string|null, versions: array<string, int>, created?: array<string, string>, newer: array<string, int>, gone?: array<string, int>}
+ * @phpstan-type Gone array{version: int, reason: string|null}
+ * @phpstan-type App array{machine: int, service: string, job: string|null, versions: array<string, int>, created?: array<string, string>, newer: array<string, int>, gone?: array<string, Gone>}
  */
 final class SecretRotation
 {
@@ -103,7 +105,7 @@ final class SecretRotation
             return $order < 0;
         }
 
-        return $metadata['version'] < max($app['versions'][$path] ?? 0, $app['newer'][$path] ?? 0, $app['gone'][$path] ?? 0);
+        return $metadata['version'] < max($app['versions'][$path] ?? 0, $app['newer'][$path] ?? 0, $app['gone'][$path]['version'] ?? 0);
     }
 
     /**
@@ -177,7 +179,8 @@ final class SecretRotation
         // Applied only if no check that started later has been applied already (a manual secrets:check next to the
         // scheduled one). That orders checks by their start, not by when each secret was read: one that started later but
         // read a secret earlier can still put back an older state for it until the next check. It only drives notices.
-        self::change($integration->id, function (array $apps) use ($integration, $now, $sampled, &$changed, &$unreadable, &$unknown, &$waiting, &$applied): array {
+        $twice = [];
+        self::change($integration->id, function (array $apps) use ($integration, $now, $sampled, &$changed, &$unreadable, &$unknown, &$waiting, &$applied, &$twice): array {
             $applied = true;
             foreach ($apps as $key => $app) {
                 $machine = Machine::query()->where('workspace_id', $integration->workspace_id)->find($app['machine']);
@@ -212,13 +215,17 @@ final class SecretRotation
                         unset($app['newer'][$path]);
                     }
                     $current = $metadata['version'];
-                    // Its newest version can't be read: said once, by why, and deploying again would fail until one can.
+                    // Its newest version can't be read: said once for each version and why (deleted, then destroyed, is
+                    // said twice), and deploying again would fail until one can. One kept before the why was (no reason)
+                    // was said already, so it only takes the why.
                     if (! $metadata['readable']) {
                         unset($app['newer'][$path]);
-                        if (($app['gone'][$path] ?? null) !== $current) {
-                            $gone[$current === 0 ? 'missing' : ($metadata['destroyed'] ? 'destroyed' : 'deleted')][] = $path;
-                            $app['gone'][$path] = $current;
+                        $reason = $current === 0 ? 'missing' : ($metadata['destroyed'] ? 'destroyed' : 'deleted');
+                        $kept = $app['gone'][$path] ?? null;
+                        if ($kept === null || $kept['version'] !== $current || ($kept['reason'] !== null && $kept['reason'] !== $reason)) {
+                            $gone[$reason][] = $path;
                         }
+                        $app['gone'][$path] = ['version' => $current, 'reason' => $reason];
 
                         continue;
                     }
@@ -244,6 +251,12 @@ final class SecretRotation
                 }
                 $waiting += $app['newer'] === [] ? 0 : 1;
             }
+            // The secrets this check missed, kept here so a check that started later and read them (an empty list)
+            // isn't undone by this one: under the account's lock, and only when this check is applied.
+            $missed = 'openbao:missed:'.$integration->id;
+            $before = Cache::get($missed);
+            $twice = array_values(array_filter(array_keys($unknown), fn (string $path) => in_array($path, is_array($before) ? $before : [], true)));
+            Cache::put($missed, array_keys($unknown), now()->addWeek());
 
             return $apps;
         }, $asked);
@@ -274,13 +287,8 @@ final class SecretRotation
         // Secrets deployed apps read that can't be checked any more (lost read on their metadata, OpenBao didn't
         // answer, or an http address): changes to them go unnoticed, so it's said, once a day per account. Only
         // for a secret this check and the one before both missed, so one slow answer says nothing; a read resets it.
-        // A write that fails gives the day's slot back, so the next check says it.
-        $missed = 'openbao:missed:'.$integration->id;
-        $before = Cache::get($missed);
-        $twice = array_values(array_filter(array_keys($unknown), fn (string $path) => in_array($path, is_array($before) ? $before : [], true)));
-        if ($applied) {
-            Cache::put($missed, array_keys($unknown), now()->addWeek());
-        }
+        // A write that fails gives the day's slot back, so the next check says it. A check that one started later
+        // was applied before misses nothing ($twice stays empty): that one's list is kept.
         $slot = 'openbao:unchecked:'.$integration->id;
         if ($twice !== [] && Cache::add($slot, true, now()->addDay())) {
             $said = null;
@@ -354,7 +362,7 @@ final class SecretRotation
                     'versions' => self::versions($app['versions'] ?? null),
                     'created' => self::created($app['created'] ?? null),
                     'newer' => self::versions($app['newer'] ?? null),
-                    'gone' => self::versions($app['gone'] ?? null),
+                    'gone' => self::gone($app['gone'] ?? null),
                 ], fn (mixed $value, string $field) => ! in_array($field, ['created', 'gone'], true) || $value !== [], ARRAY_FILTER_USE_BOTH);
             }
         }
@@ -369,6 +377,27 @@ final class SecretRotation
         foreach (is_array($kept) ? $kept : [] as $path => $version) {
             if (is_int($version)) {
                 $out[(string) $path] = $version;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Secret path to the version that can't be read and why, from whatever
+     * was kept. One kept as only its version, before the why was, has no
+     * reason.
+     *
+     * @return array<string, array{version: int, reason: string|null}>
+     */
+    private static function gone(mixed $kept): array
+    {
+        $out = [];
+        foreach (is_array($kept) ? $kept : [] as $path => $gone) {
+            if (is_int($gone)) {
+                $out[(string) $path] = ['version' => $gone, 'reason' => null];
+            } elseif (is_array($gone) && is_int($gone['version'] ?? null)) {
+                $out[(string) $path] = ['version' => $gone['version'], 'reason' => is_string($gone['reason'] ?? null) ? $gone['reason'] : null];
             }
         }
 
