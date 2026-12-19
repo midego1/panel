@@ -122,7 +122,12 @@ async function attach(files: Iterable<File>) {
     attachNote.value = null;
     const note = await attachImages(
         files,
-        attachments.value,
+        {
+            count: () => attachments.value.length,
+            add: (src) => {
+                attachments.value.push(src);
+            },
+        },
         MAX_IMAGES,
         imageForAi,
     );

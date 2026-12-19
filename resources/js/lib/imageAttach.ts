@@ -2,11 +2,15 @@
 // message is full, or an image could not be read. null when every image went in.
 export type AttachNote = 'only-images' | 'limit' | 'unreadable' | null;
 
-// Adds the images among `files` to `attached`, up to `max` in all, and skips the rest. `read`
+// Where attached images go. Asked again for every file, not captured once: reading an image takes
+// a moment, and the message may be sent meanwhile, which swaps the list for a new empty one.
+export type AttachTarget = { count: () => number; add: (src: string) => void };
+
+// Adds the images among `files` to `target`, up to `max` in all, and skips the rest. `read`
 // shrinks one image to what a model reads. Resolves to the note to show, the last one that applies.
 export async function attachImages(
     files: Iterable<File>,
-    attached: string[],
+    target: AttachTarget,
     max: number,
     read: (file: File) => Promise<string>,
 ): Promise<AttachNote> {
@@ -18,12 +22,12 @@ export async function attachImages(
 
     for (const file of dropped) {
         if (!file.type.startsWith('image/')) continue;
-        if (attached.length >= max) {
+        if (target.count() >= max) {
             note = 'limit';
             break;
         }
         try {
-            attached.push(await read(file));
+            target.add(await read(file));
         } catch {
             note = 'unreadable';
         }

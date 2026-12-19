@@ -129,6 +129,11 @@ function drag({ target = page, types = ['Files'], items, files = [] } = {}) {
 
 const image = (name = 'a.png') => ({ name, type: 'image/png' });
 const zip = (name = 'a.zip') => ({ name, type: 'application/zip' });
+// An attach target over a list, the way the panel's composer list is read and written.
+const into = (list) => ({
+    count: () => list.length,
+    add: (src) => list.push(src),
+});
 const asItems = (files) => files.map((f) => ({ kind: 'file', type: f.type }));
 
 function deployDrop(overrides = {}) {
@@ -253,23 +258,31 @@ await test('images dropped on the panel are attached, and others are rejected wi
     const attached = [];
 
     assert.equal(
-        await attachImages([image('a.png'), image('b.png')], attached, 4, read),
+        await attachImages(
+            [image('a.png'), image('b.png')],
+            into(attached),
+            4,
+            read,
+        ),
         null,
     );
     assert.deepEqual(attached, ['data:a.png', 'data:b.png']);
 
     // A file that is not an image is left out, and the images beside it still go in.
     assert.equal(
-        await attachImages([zip(), image('c.png')], attached, 4, read),
+        await attachImages([zip(), image('c.png')], into(attached), 4, read),
         null,
     );
     assert.deepEqual(attached, ['data:a.png', 'data:b.png', 'data:c.png']);
 
     // Nothing in the drop is an image: nothing is attached, and the note says why.
     const none = [];
-    assert.equal(await attachImages([zip()], none, 4, read), 'only-images');
+    assert.equal(
+        await attachImages([zip()], into(none), 4, read),
+        'only-images',
+    );
     assert.deepEqual(none, []);
-    assert.equal(await attachImages([], none, 4, read), null);
+    assert.equal(await attachImages([], into(none), 4, read), null);
 });
 
 await test('attaching stops at the limit, and an unreadable image is skipped', async () => {
@@ -277,7 +290,12 @@ await test('attaching stops at the limit, and an unreadable image is skipped', a
     const read = async (file) => `data:${file.name}`;
 
     assert.equal(
-        await attachImages([image('a.png'), image('b.png')], attached, 4, read),
+        await attachImages(
+            [image('a.png'), image('b.png')],
+            into(attached),
+            4,
+            read,
+        ),
         'limit',
     );
     assert.deepEqual(attached, ['x', 'y', 'z', 'data:a.png']);
@@ -291,7 +309,7 @@ await test('attaching stops at the limit, and an unreadable image is skipped', a
     assert.equal(
         await attachImages(
             [image('bad.png'), image('ok.png')],
-            broken,
+            into(broken),
             4,
             flaky,
         ),
@@ -444,4 +462,79 @@ await test('events on the window reach the handlers through listen', () => {
     send('dragenter', { dataTransfer: { types: ['Files'] } });
     send('drop', { dataTransfer: { types: ['Files'] } });
     assert.deepEqual(calls.changes, [true], 'nothing is heard after stop');
+});
+
+await test('images still being read when the message is sent land in the new list', async () => {
+    let composer = [];
+    const sent = [];
+    const target = {
+        count: () => composer.length,
+        add: (src) => composer.push(src),
+    };
+    const read = async (file) => {
+        // The message is sent while the first image is still being read.
+        if (file.name === 'a.png') {
+            sent.push(...composer);
+            composer = [];
+        }
+
+        return `data:${file.name}`;
+    };
+
+    assert.equal(
+        await attachImages(
+            [image('a.png'), image('b.png'), image('c.png')],
+            target,
+            4,
+            read,
+        ),
+        null,
+    );
+    assert.deepEqual(sent, []);
+    assert.deepEqual(composer, ['data:a.png', 'data:b.png', 'data:c.png']);
+});
+
+await test('the limit counts the list as it is when each image is reached', async () => {
+    let composer = ['x', 'y', 'z'];
+    const target = {
+        count: () => composer.length,
+        add: (src) => composer.push(src),
+    };
+    const read = async (file) => {
+        // The list is emptied while the first image is read, so the second still fits.
+        if (file.name === 'a.png') composer = [];
+
+        return `data:${file.name}`;
+    };
+
+    assert.equal(
+        await attachImages([image('a.png'), image('b.png')], target, 4, read),
+        null,
+    );
+    assert.deepEqual(composer, ['data:a.png', 'data:b.png']);
+});
+
+await test('a drop ends the count, so the next drag starts from zero', () => {
+    const { onEnter, onLeave, onDrop, calls } = deployDrop();
+
+    onEnter(drag());
+    onEnter(drag());
+    onDrop(drag());
+    onEnter(drag());
+    onLeave(drag());
+
+    assert.deepEqual(calls.changes, [true, false, true, false]);
+});
+
+await test('a zone that takes any file does not refuse a zip', () => {
+    const zone = createFileDropZone(() => {});
+    const files = [zip()];
+    const over = drag({ files, items: asItems(files) });
+
+    zone.onDragenter(drag({ files, items: asItems(files) }));
+    zone.onDragover(over);
+
+    assert.equal(zone.over, true);
+    assert.equal(zone.refused, false);
+    assert.equal(over.dataTransfer.dropEffect, 'copy');
 });
