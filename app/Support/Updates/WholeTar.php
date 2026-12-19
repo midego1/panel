@@ -55,8 +55,9 @@ final class WholeTar
             if ($this->skip > 0) {
                 $this->skip -= $step;
                 if ($this->records !== null) {
-                    $this->records .= substr($bytes, $at, $step);
-                    if ($this->skip === 0) {
+                    // Only the records, never the padding or a file after them.
+                    $this->records .= substr($bytes, $at, min($step, $this->recordsLength - strlen($this->records)));
+                    if (strlen($this->records) === $this->recordsLength) {
                         $this->pax();
                     }
                 }
@@ -105,26 +106,24 @@ final class WholeTar
                 $this->recordsLength = $size;
             }
         } elseif ($type !== 'g') {
-            // A pax global header is about every file after it, and isn't one either.
+            // A pax global header isn't a file either. A size in one is ignored on
+            // purpose: no tar writes one, and at worst the tar then isn't whole.
             $size = $this->nextSize ?? $size;
             $this->nextSize = null;
             $this->waiting = false;
             $this->files++;
         }
         $this->skip = intdiv($size + 511, 512) * 512;
-        if ($this->records !== null && $this->skip === 0) {
-            $this->pax();
-        }
     }
 
     /** Reads the size from a pax header's records: "<length> <key>=<value>\n" each. */
     private function pax(): void
     {
-        $records = substr((string) $this->records, 0, $this->recordsLength);
+        $records = (string) $this->records;
         $this->records = null;
         for ($at = 0, $length = strlen($records); $at < $length;) {
-            if (preg_match('/\G([1-9]\d{0,6}) ([^=\n]+)=/', $records, $m, 0, $at) !== 1
-                || (int) $m[1] <= strlen($m[0]) || ($records[$at + (int) $m[1] - 1] ?? '') !== "\n") {
+            // Each record ends on the newline its length points to.
+            if (preg_match('/\G([1-9]\d{0,6}) ([^=\n]+)=/', $records, $m, 0, $at) !== 1 || ($records[$at + (int) $m[1] - 1] ?? '') !== "\n") {
                 $this->broken = true;
 
                 return;
