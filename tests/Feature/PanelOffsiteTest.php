@@ -326,12 +326,23 @@ test('an upload that finished while its answer was lost counts as sent, and isnâ
         ->and(collect($bucket->requests)->contains(fn ($r) => str_starts_with($r, 'GET ')))->toBeTrue()
         ->and(collect($bucket->requests)->filter(fn ($r) => str_starts_with($r, 'DELETE')))->toBeEmpty();
 
-    // Finishing fails every time and the backup isn't there: the upload is called off.
-    $bucket->fail = fn (Request $request, array $query) => $request->method() === 'POST' && isset($query['uploadId']) ? Http::response('<Error><Code>InternalError</Code></Error>', 500) : null;
-    expect(fn () => $offsite->send(SealedBackups::stream($data), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261204-031700'))
-        ->toThrow(RuntimeException::class, 'The storage answered HTTP 500.');
-    expect($bucket->objects)->toHaveKey($key)->not->toHaveKey('backups/serveros-panel/install-1/20261204-031700.tar.enc')
-        ->and($bucket->uploads)->toBe([]);
+    // Finishing fails every time and the backup isn't there at its size: the upload is called
+    // off, with finishing's own error, even when the list fails too.
+    $next = 'backups/serveros-panel/install-1/20261204-031700.tar.enc';
+    $finishFails = fn (Request $request, array $query) => $request->method() === 'POST' && isset($query['uploadId']) ? Http::response('<Error><Code>InternalError</Code></Error>', 500) : null;
+    foreach ([
+        [[$next.'.old' => str_repeat('x', strlen($bucket->objects[$key]))], $finishFails],
+        [[$next => 'an older one, of another size'], $finishFails],
+        [[], fn (Request $request, array $query) => $request->method() === 'GET' ? Http::response('<Error><Code>AccessDenied</Code></Error>', 403) : $finishFails($request, $query)],
+    ] as [$there, $fail]) {
+        [$bucket->objects, $bucket->requests, $bucket->fail] = [$there, [], $fail];
+        expect(fn () => $offsite->send(SealedBackups::stream($data), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261204-031700'))
+            ->toThrow(RuntimeException::class, 'The storage answered HTTP 500.');
+        expect($bucket->objects)->toBe($there)
+            ->and($bucket->requests)->toContain('GET /?list-type=2&prefix='.rawurlencode($next))
+            ->and(collect($bucket->requests)->contains(fn ($r) => str_starts_with($r, "DELETE /{$next}?uploadId=")))->toBeTrue()
+            ->and($bucket->uploads)->toBe([]);
+    }
 });
 
 test('discarding a backup is tried again, so one passing error doesnâ€™t leave it there', function () {

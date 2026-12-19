@@ -84,8 +84,8 @@ final class PanelOffsite
                     });
                 } catch (RuntimeException $e) {
                     // The answer to one that finished can get lost, and trying again then
-                    // gets NoSuchUpload: the backup is there, so it was sent.
-                    if (! $this->arrived($bucket, $key)) {
+                    // gets NoSuchUpload: the backup is there, at its size, so it was sent.
+                    if (! $this->arrived($bucket, $key, $bytes)) {
                         throw $e;
                     }
                 }
@@ -146,10 +146,10 @@ final class PanelOffsite
         $this->retry(fn () => $bucket->delete($key));
     }
 
-    private function arrived(S3Bucket $bucket, string $key): bool
+    private function arrived(S3Bucket $bucket, string $key, int $bytes): bool
     {
         try {
-            return in_array($key, $bucket->keys($key), true);
+            return $bucket->size($key) === $bytes;
         } catch (RuntimeException) {
             return false;
         }
