@@ -92,9 +92,17 @@ test('serverless apps keep Workers Routes in the link, the prompt and the list t
 test('the hint names the permissions to add by hand before it says to create the token', function () {
     $hint = Guide::hint([Guide::LOAD_BALANCERS]);
 
+    // strpos() returns false for a phrase that is missing, and false sorts below any position, so a missing
+    // phrase would pass an ordering check. Look each one up through here: it fails when the phrase is absent.
+    $at = function (string $text, string $phrase): int {
+        expect($text)->toContain($phrase);
+
+        return strpos($text, $phrase);
+    };
+
     expect($hint)->toContain('The link can’t fill in Account › Load Balancing: Monitors and Pools › Edit, Zone › Load Balancers › Edit. Add them by hand in Cloudflare.')
-        ->and(strpos($hint, 'Add them by hand'))->toBeLessThan(strpos($hint, 'create the token'))
-        ->and(strpos($hint, 'Zone Resources'))->toBeLessThan(strpos($hint, 'Add them by hand'))
+        ->and($at($hint, 'Add them by hand'))->toBeLessThan($at($hint, 'create the token'))
+        ->and($at($hint, 'Zone Resources'))->toBeLessThan($at($hint, 'Add them by hand'))
         ->and(substr_count($hint, 'create the token'))->toBe(1)
         ->and($hint)->toEndWith('Then create the token. Or copy a prompt for your own AI agent.')
         ->and(Guide::guide()['variants'][Guide::LOAD_BALANCERS.','.Guide::SERVERLESS]['hint'])->toBe(Guide::hint([Guide::LOAD_BALANCERS, Guide::SERVERLESS]));
@@ -104,7 +112,8 @@ test('the hint names the permissions to add by hand before it says to create the
         ->and(Guide::hint([]))->not->toContain('by hand')->toEndWith('Then create the token. Or copy a prompt for your own AI agent.');
 
     app()->setLocale('de');
-    expect(strpos(Guide::hint([Guide::LOAD_BALANCERS]), 'von Hand'))->toBeLessThan(strpos(Guide::hint([Guide::LOAD_BALANCERS]), 'Erstellen Sie dann das Token'));
+    $german = Guide::hint([Guide::LOAD_BALANCERS]);
+    expect($at($german, 'von Hand'))->toBeLessThan($at($german, 'Erstellen Sie dann das Token'));
 });
 
 test('every key in a link has a documented source, and every permission without one is listed to add by hand', function () {
