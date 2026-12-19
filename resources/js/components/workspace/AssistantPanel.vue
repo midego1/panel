@@ -30,6 +30,7 @@ import { useAssistant } from '@/composables/useAssistant';
 import { useFileDrop } from '@/composables/useFileDrop';
 import AssistantModelPicker from '@/components/workspace/AssistantModelPicker.vue';
 import { imageForAi } from '@/lib/imageForAi';
+import { attachImages } from '@/lib/imageAttach';
 import { addCopyButtons, createCodeCopier } from '@/lib/codeCopy';
 import { renderMarkdown } from '@/lib/markdown';
 
@@ -119,23 +120,20 @@ function ask(text = draft.value) {
 // Reference images: picked, pasted or dropped, shrunk to what a model reads.
 async function attach(files: Iterable<File>) {
     attachNote.value = null;
-    const dropped = Array.from(files);
-    if (dropped.length > 0 && !dropped.some((f) => f.type.startsWith('image/')))
+    const note = await attachImages(
+        files,
+        attachments.value,
+        MAX_IMAGES,
+        imageForAi,
+    );
+    if (note === 'only-images')
         attachNote.value = trans('Only images can be attached here.');
-    for (const file of dropped) {
-        if (!file.type.startsWith('image/')) continue;
-        if (attachments.value.length >= MAX_IMAGES) {
-            attachNote.value = trans('Up to :count images a message.', {
-                count: String(MAX_IMAGES),
-            });
-            break;
-        }
-        try {
-            attachments.value.push(await imageForAi(file));
-        } catch {
-            attachNote.value = trans('That image couldn’t be read.');
-        }
-    }
+    else if (note === 'limit')
+        attachNote.value = trans('Up to :count images a message.', {
+            count: String(MAX_IMAGES),
+        });
+    else if (note === 'unreadable')
+        attachNote.value = trans('That image couldn’t be read.');
 }
 
 function onPick(event: Event) {

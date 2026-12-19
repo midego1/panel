@@ -13,12 +13,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import DeployServiceDialog from '@/components/workspace/DeployServiceDialog.vue';
-import {
-    carriesFiles,
-    dragDepth,
-    overAssistant,
-    overlayInset,
-} from '@/lib/fileDrag';
+import { createDeployDrop, overlayInset } from '@/lib/fileDrag';
 import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
 import machinesRoutes from '@/routes/workspace/machines';
@@ -47,7 +42,6 @@ const usable = (machine: RailMachine): boolean =>
     machine.state === 'online' || machine.state === 'restart';
 
 const dragging = ref(false);
-const depth = dragDepth();
 
 // With Ask AI open the overlay covers only the page to its left, so the panel stays readable and
 // keeps its own drop state. `inset` is how far in from the right edge of the window the overlay stops;
@@ -117,50 +111,23 @@ function dialogOpen(): boolean {
     );
 }
 
-// The Ask AI panel takes its own drops (as attachments), so nothing here sees a drag inside it.
-// Its enters and leaves are skipped as a pair, and one that slips through (the drag started
-// over the panel, say) ends the overlay instead of leaving it up.
-function leaveForAssistant(event: DragEvent): boolean {
-    if (!overAssistant(event.target)) return false;
-    depth.reset();
-    dragging.value = false;
-
-    return true;
-}
-
-function onEnter(event: DragEvent): void {
-    if (!canManage.value || !carriesFiles(event.dataTransfer?.types)) return;
-    if (leaveForAssistant(event)) return;
-    if (!dragging.value && dialogOpen()) return;
-    depth.enter();
-    dragging.value = true;
-}
-
-function onOver(event: DragEvent): void {
-    if (!dragging.value) return;
-    if (leaveForAssistant(event)) return;
-    event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-}
-
-function onLeave(event: DragEvent): void {
-    if (!dragging.value || overAssistant(event.target)) return;
-    if (!depth.leave()) dragging.value = false;
-}
-
-async function onDrop(event: DragEvent): Promise<void> {
-    if (!dragging.value) return;
-    depth.reset();
-    dragging.value = false;
-    if (event.defaultPrevented || overAssistant(event.target)) return;
-    event.preventDefault();
-
-    const picked = await fromDrop(event.dataTransfer);
+async function pick(data: DataTransfer | null): Promise<void> {
+    const picked = await fromDrop(data);
     if (!picked.length) return;
     files.value = picked;
     chosen.value = machines.value.find(usable)?.id ?? null;
     picking.value = true;
 }
+
+// The window's drag events, and the Ask AI panel keeping its own drops, are in createDeployDrop.
+const drop = createDeployDrop({
+    canManage: () => canManage.value,
+    dialogOpen,
+    onChange: (isDragging) => {
+        dragging.value = isDragging;
+    },
+    onDrop: (data) => void pick(data),
+});
 
 async function proceed(): Promise<void> {
     const machineId = chosen.value;
@@ -203,18 +170,14 @@ watch(picking, (isOpen) => {
     if (!isOpen && !deployOpen.value && !loading.value) files.value = null;
 });
 
+let stopListening: (() => void) | null = null;
+
 onMounted(() => {
-    window.addEventListener('dragenter', onEnter);
-    window.addEventListener('dragover', onOver);
-    window.addEventListener('dragleave', onLeave);
-    window.addEventListener('drop', onDrop);
+    stopListening = drop.listen(window);
 });
 onBeforeUnmount(() => {
     unwatchPanel();
-    window.removeEventListener('dragenter', onEnter);
-    window.removeEventListener('dragover', onOver);
-    window.removeEventListener('dragleave', onLeave);
-    window.removeEventListener('drop', onDrop);
+    stopListening?.();
 });
 </script>
 
