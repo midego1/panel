@@ -3,10 +3,12 @@
 namespace App\Http\Middleware;
 
 use App\Http\Controllers\GitHubAppSetupController;
+use App\Mcp\Install\PanelReleases;
 use App\Models\Workspace;
 use App\Support\Admin\Impersonation;
 use App\Support\Brand;
 use App\Support\Docs\DocsUrl;
+use App\Support\Edition;
 use App\Support\Extensions\Extensions;
 use App\Support\Extensions\MarketingSite;
 use App\Support\GitHub\GitHubApp;
@@ -14,6 +16,7 @@ use App\Support\InstallPing;
 use App\Support\Mobile\MobileLayout;
 use App\Support\SetupGuide;
 use App\Support\Theme\DashboardTheme;
+use App\Support\Updates\PanelUpdates;
 use App\Support\Workspaces\Dashboard;
 use App\Support\Workspaces\DashboardRail;
 use Illuminate\Http\Request;
@@ -78,6 +81,7 @@ class HandleInertiaRequests extends Middleware
                 ? (bool) $request->session()->pull('celebrate_trial', false)
                 : false,
             'appUrl' => rtrim((string) config('app.url'), '/'),
+            'changelogLinks' => $this->changelogLinks(),
             'dashboardUrl' => Dashboard::root(),
             'siteOrigin' => $this->siteOrigin($request),
             'openSource' => (bool) config('serveros.open_source'),
@@ -162,7 +166,50 @@ class HandleInertiaRequests extends Middleware
             ...($request->routeIs('admin.*') ? ['adminNav' => fn () => app(Extensions::class)->adminNavFor($request->user())] : []),
         ];
 
-        return [...$shared, ...array_diff_key(app(Extensions::class)->sharedPropsFor($request), $shared)];
+        $extensions = app(Extensions::class)->sharedPropsFor($request);
+        // serveros.com fills `changelog` from outside this repo, and so can a package.
+        // A self-hosted install without one reads its newest releases from the last
+        // update check.
+        $releases = Edition::selfHosted() && ! array_key_exists('changelog', $extensions)
+            ? ['changelog' => fn () => $this->releaseChangelog($request)]
+            : [];
+
+        return [...$shared, ...$releases, ...array_diff_key($extensions, $shared)];
+    }
+
+    /**
+     * Where What's new sends people for more. serveros.com has its own changelog
+     * and feed; a self-hosted install has neither, so it points at the panel's
+     * releases on GitHub.
+     *
+     * @return array{page: string, feed: string}
+     */
+    private function changelogLinks(): array
+    {
+        if (Edition::selfHosted()) {
+            $releases = 'https://github.com/'.PanelReleases::REPO.'/releases';
+
+            return ['page' => $releases.'/latest', 'feed' => $releases.'.atom'];
+        }
+
+        $site = rtrim((string) config('app.url'), '/');
+
+        return ['page' => $site.'/changelog', 'feed' => $site.'/changelog/rss'];
+    }
+
+    /**
+     * What's new on a self-hosted install: the panel's newest GitHub releases,
+     * read from the last update check. Null when there are none, which leaves
+     * the dialog on its empty state. There's no unread count: nothing here
+     * tracks what a person has seen.
+     *
+     * @return array{unread: int, latest: list<array<string, mixed>>}|null
+     */
+    private function releaseChangelog(Request $request): ?array
+    {
+        $latest = $request->user() === null ? [] : PanelUpdates::whatsNew();
+
+        return $latest === [] ? null : ['unread' => 0, 'latest' => $latest];
     }
 
     protected function siteOrigin(Request $request): string
