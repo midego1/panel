@@ -76,6 +76,22 @@ test('a status page on its own hostname answers the probe too', function () {
     $this->get('https://status.acme.test/_health')->assertOk()->assertExactJson(['ok' => true]);
 });
 
+test('a HEAD probe is answered on custom hostnames too, for uptime checks', function () {
+    $workspace = Workspace::factory()->onPlan(Plan::Business)->create(['slug' => 'acme']);
+    $fleet = new WorkspaceStatusPage(['slug' => 'acme-status', 'enabled' => true, 'public' => true, 'show_uptime' => true]);
+    $fleet->workspace_id = $workspace->id;
+    $fleet->save();
+    foreach ([[WorkspaceDomain::DASHBOARD, 'ops.acme.test', null], [WorkspaceDomain::STATUS, 'status.acme.test', 'acme-status']] as [$purpose, $host, $page]) {
+        $workspace->domains()->create(['purpose' => $purpose, 'hostname' => $host, 'state' => 'active', 'status_page_slug' => $page]);
+    }
+    CustomDomains::forget();
+
+    $this->withoutVite();
+    foreach (['ops.acme.test', 'status.acme.test', Dashboard::host()] as $host) {
+        $this->call('HEAD', 'https://'.$host.'/_health')->assertOk();
+    }
+});
+
 test('the probe path cannot be saved as a status page path', function () {
     $workspace = Workspace::factory()->onPlan(Plan::Business)->create(['slug' => 'acme']);
 

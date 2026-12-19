@@ -16,7 +16,7 @@ class ResolveCustomDomain
     {
         // The restarting screen's health probe: the same answer on every host,
         // not a page of a status page or of the dashboard.
-        if ($request->isMethod('GET') && $request->getPathInfo() === PanelHealthController::PATH) {
+        if (in_array($request->getMethod(), ['GET', 'HEAD'], true) && $request->getPathInfo() === PanelHealthController::PATH) {
             return $next($request);
         }
 
