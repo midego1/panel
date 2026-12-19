@@ -50,6 +50,7 @@ final class CloudflareTokenGuide
             ['label' => 'Account › Load Balancing: Monitors and Pools › Edit', 'extra' => self::LOAD_BALANCERS, 'key' => null, 'type' => null, 'source' => null],
             ['label' => 'Zone › Load Balancers › Edit', 'extra' => self::LOAD_BALANCERS, 'key' => null, 'type' => null, 'source' => null],
             ['label' => 'Account › Workers Scripts › Edit', 'extra' => self::SERVERLESS, 'key' => 'workers_scripts', 'type' => 'edit', 'source' => self::TEMPLATES.' (Workers examples: workers_scripts, edit)'],
+            ['label' => 'Zone › Workers Routes › Edit', 'extra' => self::SERVERLESS, 'key' => 'workers_routes', 'type' => 'edit', 'source' => self::TEMPLATES.' (Workers full access example: workers_routes, edit). Custom domains need it: https://developers.cloudflare.com/workers/authorization/workers/#routes-and-custom-domains'],
         ];
     }
 

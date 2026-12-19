@@ -44,13 +44,14 @@ test('the link is encoded the way Cloudflare documents it, and is never the acco
         ->and($url)->not->toContain(' ');
 });
 
-test('serverless apps add the Workers Scripts permission to the link, and load balancers are left for the person to add by hand', function () {
+test('serverless apps add the Workers permissions to the link, and load balancers are left for the person to add by hand', function () {
     $serverless = cflareLink(Guide::link([Guide::SERVERLESS]));
     expect($serverless['keys'])->toBe([
         ['key' => 'zone', 'type' => 'read'],
         ['key' => 'dns', 'type' => 'edit'],
         ['key' => 'cache', 'type' => 'purge'],
         ['key' => 'workers_scripts', 'type' => 'edit'],
+        ['key' => 'workers_routes', 'type' => 'edit'],
     ])->and(Guide::byHand([Guide::SERVERLESS]))->toBe([]);
 
     // Cloudflare's docs name no link key for these, and a key it doesn't know is dropped without a word.
@@ -62,22 +63,29 @@ test('serverless apps add the Workers Scripts permission to the link, and load b
         ->and(Guide::byHand([Guide::LOAD_BALANCERS, Guide::SERVERLESS]))->toBe(Guide::byHand([Guide::LOAD_BALANCERS]));
 });
 
-test('nothing asks for Workers Routes, which the serverless deploy never uses: it sets only workers_dev and adds custom domains', function () {
-    $guide = Guide::guide();
+test('serverless apps keep Workers Routes in the link, the prompt and the list to follow by hand, because custom domains need it', function () {
+    // The wrangler config ServerOS writes only sets workers_dev, but CloudflareWorkers adds and removes
+    // custom domains through accounts/{id}/workers/domains, and Cloudflare's docs say that needs
+    // Zone > Workers Routes > Write on each zone (workers/authorization/workers/#routes-and-custom-domains).
+    $permission = collect(Guide::permissions())->firstWhere('key', 'workers_routes');
 
-    expect(array_column(Guide::permissions(), 'key'))->not->toContain('workers_routes')
+    expect($permission)->toMatchArray(['label' => 'Zone › Workers Routes › Edit', 'extra' => Guide::SERVERLESS, 'type' => 'edit'])
+        ->and($permission['source'])->toContain('Custom domains need it')->toContain('#routes-and-custom-domains')
         ->and(array_column(Guide::for([Guide::SERVERLESS]), 'label'))->toBe([
             'Zone › Zone › Read',
             'Zone › DNS › Edit',
             'Zone › Cache Purge › Purge',
             'Account › Workers Scripts › Edit',
+            'Zone › Workers Routes › Edit',
         ]);
 
-    foreach ($guide['variants'] as $variant) {
-        expect($variant['link'])->not->toContain('workers_routes')
-            ->and($variant['prompt'])->not->toContain('Workers Routes')
-            ->and(implode("\n", $variant['permissions']))->not->toContain('Workers Routes')
-            ->and(implode("\n", $variant['byHand']))->not->toContain('Workers Routes');
+    foreach (Guide::guide()['variants'] as $chosen => $variant) {
+        $serverless = in_array(Guide::SERVERLESS, explode(',', $chosen), true);
+
+        expect(str_contains($variant['prompt'], '- Zone › Workers Routes › Edit'))->toBe($serverless)
+            ->and(in_array('Zone › Workers Routes › Edit', $variant['permissions'], true))->toBe($serverless)
+            ->and(in_array(['key' => 'workers_routes', 'type' => 'edit'], cflareLink($variant['link'])['keys'], true))->toBe($serverless)
+            ->and($variant['byHand'])->not->toContain('Zone › Workers Routes › Edit');
     }
 });
 
