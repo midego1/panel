@@ -20,6 +20,41 @@ const CONTAINERS = new Map<string, string[]>([
 // return, line and paragraph separators): a copy would not match the block.
 const INVISIBLE =
     /\p{Cf}|\p{Default_Ignorable_Code_Point}|\p{Zl}|\p{Zp}|(?![\t\n])\p{Cc}/u;
+// Characters that look like a space or nothing but copy as something else:
+// spaces other than the plain one (a shell doesn't split on them), the
+// blank braille cell, private use characters (blank in most fonts) and
+// combining marks stacked to draw over their neighbours.
+const LOOKALIKE = /(?! )\p{Zs}|\u2800|\p{Co}|\p{Mn}{3,}/u;
+// Right-to-left letters (the ranges Unicode gives a right-to-left direction
+// by default): next to them, digits and punctuation are drawn in another
+// order than they are copied, without any control character.
+const RIGHT_TO_LEFT =
+    /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+// The widest run of spaces or tabs a line may have before its text, and
+// between two words, in columns (a tab counts as 4, the block's tab size).
+// A wider run could push the rest of a line out of sight, so the block would
+// show one command and copy two.
+const MAX_INDENT = 64;
+const MAX_GAP = 16;
+
+function columns(blanks: string): number {
+    let width = 0;
+    for (const char of blanks) width += char === '\t' ? 4 : 1;
+    return width;
+}
+
+/** Whether a line of `text` has a run of blanks wide enough to hide what follows. */
+export function hasWideGap(text: string): boolean {
+    for (const line of text.split('\n')) {
+        const indent = /^[ \t]*/.exec(line)?.[0] ?? '';
+        if (indent.length === line.length) continue;
+        if (columns(indent) > MAX_INDENT) return true;
+        for (const [gap] of line.slice(indent.length).matchAll(/[ \t]+(?=\S)/g))
+            if (columns(gap) > MAX_GAP) return true;
+    }
+
+    return false;
+}
 
 /**
  * The text of a code block, only when it is what a fenced block renders to:
@@ -47,7 +82,12 @@ export function fencedCode(pre: Element): string | null {
         text += node.nodeValue ?? '';
     }
 
-    return INVISIBLE.test(text) ? null : text;
+    return INVISIBLE.test(text) ||
+        LOOKALIKE.test(text) ||
+        RIGHT_TO_LEFT.test(text) ||
+        hasWideGap(text)
+        ? null
+        : text;
 }
 
 /** Whether `node` and its parents up to `root` are plain lists and quotes, as marked writes them. */
@@ -147,9 +187,13 @@ export function showCopied(
     button.innerHTML = copied ? DONE_ICON : COPY_ICON;
 }
 
-/** The block's text as written: no markup, and without the newline that ends a fence. */
+/**
+ * The block's text as written: no markup, and without the newline that ends
+ * a fence or any blank lines before it, so a paste in a terminal does not run
+ * the last line at once.
+ */
 export function rawCode(text: string): string {
-    return text.replace(/\r?\n$/, '');
+    return text.replace(/(?:\r?\n[ \t]*)+$/, '');
 }
 
 type CodeCopierOptions = {
