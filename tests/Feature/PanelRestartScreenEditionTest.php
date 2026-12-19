@@ -6,8 +6,8 @@ use Inertia\Testing\AssertableInertia as Assert;
 
 // The restarting screen runs on self-hosted panels and not on serveros.com, where a
 // deploy is a quick reload and a proxy's real error page should stay visible. The
-// page gets the edition as a shared prop and the screen reads it. (/_health stays
-// on both editions: PanelHealthRouteTest covers it.)
+// page gets the edition as a shared prop and the screen reads it. (/_health, which
+// the screen asks, answers on both editions.)
 
 function installEdition(string $edition): void
 {
