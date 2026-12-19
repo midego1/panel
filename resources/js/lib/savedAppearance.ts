@@ -70,12 +70,15 @@ function writeNewest(user: string, entry: Newest): void {
 
 /**
  * Makes the function a tab calls with each page's props: it calls apply with the mode
- * saved on the account when that is newer than anything this browser has seen.
+ * saved on the account when that is newer than anything this browser has seen. A page
+ * that came fresh from the server (fresh) is trusted whatever version it has, so an
+ * account whose count went back down, from a restored backup say, isn't stuck on a
+ * newer one stored here. History and prefetched pages are the ones that can be stale.
  */
 export function savedAppearanceSync(
     current: () => Appearance | null,
     apply: (mode: Appearance) => void,
-): (props: Record<string, unknown>) => void {
+): (props: Record<string, unknown>, fresh?: boolean) => void {
     // The newest save seen for each account, with the mode it saved, so a page from
     // history or the prefetch cache can't bring an older mode back, and going back
     // to an account from an older page restores that account's own newest mode.
@@ -94,7 +97,7 @@ export function savedAppearanceSync(
         return valid && (!own || shared.version > own.version) ? shared : own;
     };
 
-    return (props) => {
+    return (props, fresh = false) => {
         // Staff viewing as someone keep their own browser's mode, not the person's.
         if (props.viewingAs) {
             return;
@@ -111,14 +114,17 @@ export function savedAppearanceSync(
         const known = newestFor(user);
         let saved: Appearance | null;
 
-        if (known && seen.version < known.version) {
+        if (known && seen.version < known.version && !fresh) {
             saved = known.mode;
         } else {
             saved = savedAppearance(props);
             const entry = { version: seen.version, mode: saved };
             newest.set(user, entry);
 
-            if (known?.version !== entry.version || known.mode !== saved) {
+            // Compared with what is stored, not what this tab knows, so storage heals.
+            const stored = readNewest()[user];
+
+            if (stored?.version !== entry.version || stored.mode !== saved) {
                 writeNewest(user, entry);
             }
         }
@@ -141,7 +147,15 @@ export function followSavedAppearance(
 ): () => void {
     const sync = savedAppearanceSync(current, apply);
 
-    sync(initial);
+    // The first page came from the server, unless the browser brought it back from its cache.
+    const navigation =
+        typeof performance === 'undefined'
+            ? undefined
+            : (performance.getEntriesByType?.('navigation')[0] as
+                  | PerformanceNavigationTiming
+                  | undefined);
+
+    sync(initial, navigation?.type !== 'back_forward');
     const stopNavigate = router.on('navigate', (event) =>
         sync(event.detail.page.props),
     );

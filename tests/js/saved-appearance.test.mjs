@@ -294,7 +294,7 @@ await test('unreadable stored data is ignored', () => {
 
     storage.set(
         'appearance-newest',
-        JSON.stringify({ 1: { version: 'x', mode: 'purple' } }),
+        JSON.stringify({ 1: { version: 99, mode: 'purple' } }),
     );
     visit('success', page('system', 4, 1));
     assert.deepEqual(applied, ['dark', 'system']);
@@ -314,4 +314,55 @@ await test('staff viewing as someone neither read nor write the shared newest sa
     );
     assert.deepEqual(applied, []);
     assert.equal(storage.has('appearance-newest'), false);
+});
+
+await test('a fresh page load takes the server’s mode even when storage holds a newer version, and later saves apply', () => {
+    reset();
+    // The account's count went back down (a restored backup): storage still has version 10.
+    storage.set(
+        'appearance-newest',
+        JSON.stringify({ 1: { version: 10, mode: 'dark' } }),
+    );
+    let browser = 'light';
+    const applied = [];
+    follow(
+        page('light', 5, 1),
+        () => browser,
+        (mode) => {
+            applied.push(mode);
+            browser = mode;
+        },
+    );
+    assert.deepEqual(applied, []);
+    assert.deepEqual(JSON.parse(storage.get('appearance-newest'))[1], {
+        version: 5,
+        mode: 'light',
+    });
+
+    visit('success', page('dark', 6, 1));
+    assert.deepEqual(applied, ['dark']);
+});
+
+await test('a page from history is not fresh: it still loses to a newer stored version', () => {
+    reset();
+    storage.set(
+        'appearance-newest',
+        JSON.stringify({ 1: { version: 10, mode: 'dark' } }),
+    );
+    const a = tab(page('dark', 10, 1));
+    a.sync(page('light', 5, 1));
+    assert.deepEqual(a.state.applied, []);
+    a.sync(page('light', 5, 1), true);
+    assert.deepEqual(a.state.applied, ['light']);
+});
+
+await test('storage that lags behind the tab is written again on the next page', () => {
+    reset();
+    const a = tab(page('dark', 3, 1));
+    storage = new Map();
+    a.sync(page('dark', 3, 1));
+    assert.deepEqual(JSON.parse(storage.get('appearance-newest'))[1], {
+        version: 3,
+        mode: 'dark',
+    });
 });
