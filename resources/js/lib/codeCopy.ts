@@ -55,3 +55,72 @@ export function showCopied(
 export function rawCode(text: string): string {
     return text.replace(/\r?\n$/, '');
 }
+
+type CodeCopierOptions = {
+    /** Puts text on the clipboard; rejects when the browser refuses. */
+    write: (text: string) => Promise<void>;
+    labels: () => CodeCopyLabels;
+    /** How long a button shows "Copied", in milliseconds. */
+    delay?: number;
+    schedule?: (run: () => void, delay: number) => unknown;
+    cancel?: (timer: unknown) => void;
+};
+
+/**
+ * What happens when a copy button under a code block is clicked. The state is
+ * kept here and set on the button itself, never in the answer's HTML: a new
+ * string would replace the whole answer and drop the keyboard focus, the
+ * selection and the block's scroll position.
+ */
+export function createCodeCopier(options: CodeCopierOptions) {
+    const delay = options.delay ?? 2000;
+    const schedule =
+        options.schedule ?? ((run, ms) => setTimeout(run, ms) as unknown);
+    const cancel =
+        options.cancel ??
+        ((timer) => clearTimeout(timer as ReturnType<typeof setTimeout>));
+    let current: { id: string; root: Element } | null = null;
+    let timer: unknown;
+
+    function button(): Element | null {
+        return (
+            current?.root.querySelector(
+                `button[data-code-copy="${current.id}"]`,
+            ) ?? null
+        );
+    }
+
+    function clear(): void {
+        cancel(timer);
+        const el = button();
+        if (el) showCopied(el, false, options.labels());
+        current = null;
+    }
+
+    /** Copies the block above `clicked`; resolves to whether it was copied. */
+    async function copy(clicked: Element): Promise<boolean> {
+        const pre = clicked.parentElement?.querySelector('pre');
+        const root = clicked.closest('.assistant-prose');
+        const id = clicked.getAttribute('data-code-copy');
+        if (!pre || !root || !id) return false;
+        try {
+            await options.write(rawCode(pre.textContent ?? ''));
+        } catch {
+            return false;
+        }
+        clear();
+        current = { id, root };
+        showCopied(clicked, true, options.labels());
+        timer = schedule(clear, delay);
+        return true;
+    }
+
+    /** A streaming answer is rendered again with every chunk: put the state back. */
+    function restore(): void {
+        const el = button();
+        if (el && !el.hasAttribute('data-copied'))
+            showCopied(el, true, options.labels());
+    }
+
+    return { copy, clear, restore, dispose: () => cancel(timer) };
+}
