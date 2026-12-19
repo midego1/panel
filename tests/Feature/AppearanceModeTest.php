@@ -3,11 +3,13 @@
 use App\Mcp\McpContext;
 use App\Mcp\Scopes;
 use App\Mcp\ToolError;
+use App\Mcp\Tools\Theme\GetAppearanceMode;
 use App\Mcp\Tools\Theme\SetAppearanceMode;
 use App\Models\McpToken;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Admin\Impersonation;
+use App\Support\Theme\DashboardTheme;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\Request as HttpRequest;
 use Illuminate\Support\Facades\Http;
@@ -114,6 +116,34 @@ test('get_appearance_mode says when the theme forces a mode, and set_appearance_
 
     $workspace->forceFill(['theme_draft_css' => 'html:root { --theme-appearance: light; }', 'theme_draft_user_id' => $workspace->owner->id])->save();
     expect(mcpCall($workspace, $key, 'get_appearance_mode')['data'])->toMatchArray(['forced' => 'light', 'forcedBy' => 'draft']);
+});
+
+test('with the theme turned off for the session (?theme=off), neither appearance tool says the theme forces a mode', function () {
+    $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1, 'theme_css' => "html:root {\n    --theme-appearance: dark;\n}"]);
+    $member = $workspace->owner;
+    $context = new McpContext($workspace, $member, via: 'assistant');
+
+    // Ask AI runs in the person's session, which ?theme=off has switched the theme off in.
+    $request = HttpRequest::create('/');
+    $session = app('session')->driver();
+    $request->setLaravelSession($session);
+    app()->instance('request', $request);
+
+    expect(app(GetAppearanceMode::class)->handle($context, [])['forced'])->toBe('dark');
+
+    $session->put(DashboardTheme::OFF_SESSION, true);
+    $read = app(GetAppearanceMode::class)->handle($context, []);
+    expect($read)->toMatchArray(['forced' => null, 'forcedBy' => null, 'summary' => 'System mode'])
+        ->and($read['note'])->toContain('haven’t picked a mode')
+        ->and($read['note'])->not->toContain('made for dark');
+
+    $set = app(SetAppearanceMode::class)->handle($context, ['mode' => 'light']);
+    expect($set)->toMatchArray(['mode' => 'light', 'forced' => null, 'forcedBy' => null, 'summary' => 'Appearance set to Light', 'note' => null])
+        ->and($member->fresh()->appearance)->toBe('light');
+
+    // Back on with ?theme=on: the theme forces its mode again.
+    $session->put(DashboardTheme::OFF_SESSION, false);
+    expect(app(GetAppearanceMode::class)->handle($context, [])['forced'])->toBe('dark');
 });
 
 test('the appearance switch saves the same value, and every page starts in the saved mode', function () {

@@ -9,14 +9,16 @@ export function savedAppearance(
         props.auth as { user?: { appearance?: unknown } } | undefined
     )?.user?.appearance;
 
-    return saved === 'light' || saved === 'dark' || saved === 'system'
-        ? saved
-        : null;
+    return isAppearance(saved) ? saved : null;
+}
+
+function isAppearance(value: unknown): value is Appearance {
+    return value === 'light' || value === 'dark' || value === 'system';
 }
 
 /** Whose account the page shows, and how many times its mode had been saved then. */
 function savedVersion(props: Record<string, unknown>): {
-    user: unknown;
+    user: string | null;
     version: number;
 } {
     const user = (
@@ -27,30 +29,72 @@ function savedVersion(props: Record<string, unknown>): {
     const version = user?.appearance_version;
 
     return {
-        user: user?.id ?? null,
+        user:
+            typeof user?.id === 'number' || typeof user?.id === 'string'
+                ? String(user.id)
+                : null,
         version: typeof version === 'number' ? version : 0,
     };
 }
 
+type Newest = { version: number; mode: Appearance | null };
+
+/** Where every tab of this browser keeps the newest save seen for each account. */
+const NEWEST_KEY = 'appearance-newest';
+
+function readNewest(): Record<string, Newest> {
+    try {
+        const stored: unknown = JSON.parse(
+            localStorage.getItem(NEWEST_KEY) ?? '{}',
+        );
+
+        return stored && typeof stored === 'object'
+            ? (stored as Record<string, Newest>)
+            : {};
+    } catch {
+        // Blocked or unreadable storage: this tab goes by what it has seen itself.
+        return {};
+    }
+}
+
+function writeNewest(user: string, entry: Newest): void {
+    try {
+        localStorage.setItem(
+            NEWEST_KEY,
+            JSON.stringify({ ...readNewest(), [user]: entry }),
+        );
+    } catch {
+        // Blocked or full: the tab's own memory still holds it.
+    }
+}
+
 /**
- * Calls apply with the mode saved on the account whenever a page brings one this
- * browser isn't using: on load, on every visit, and on partial reloads such as the
- * one Ask AI makes after set_appearance_mode.
+ * Makes the function a tab calls with each page's props: it calls apply with the mode
+ * saved on the account when that is newer than anything this browser has seen.
  */
-export function followSavedAppearance(
-    initial: Record<string, unknown>,
+export function savedAppearanceSync(
     current: () => Appearance | null,
     apply: (mode: Appearance) => void,
-): void {
+): (props: Record<string, unknown>) => void {
     // The newest save seen for each account, with the mode it saved, so a page from
     // history or the prefetch cache can't bring an older mode back, and going back
     // to an account from an older page restores that account's own newest mode.
-    const newest = new Map<
-        unknown,
-        { version: number; mode: Appearance | null }
-    >();
+    // It lives in localStorage too, so another tab's newer save counts here as well;
+    // this map is what the tab goes by when storage is blocked.
+    const newest = new Map<string, Newest>();
 
-    const sync = (props: Record<string, unknown>) => {
+    const newestFor = (user: string): Newest | undefined => {
+        const own = newest.get(user);
+        const shared = readNewest()[user];
+        const valid =
+            shared &&
+            typeof shared.version === 'number' &&
+            (shared.mode === null || isAppearance(shared.mode));
+
+        return valid && (!own || shared.version > own.version) ? shared : own;
+    };
+
+    return (props) => {
         // Staff viewing as someone keep their own browser's mode, not the person's.
         if (props.viewingAs) {
             return;
@@ -63,22 +107,50 @@ export function followSavedAppearance(
             return;
         }
 
-        const known = newest.get(seen.user);
+        const user = seen.user;
+        const known = newestFor(user);
         let saved: Appearance | null;
 
         if (known && seen.version < known.version) {
             saved = known.mode;
         } else {
             saved = savedAppearance(props);
-            newest.set(seen.user, { version: seen.version, mode: saved });
+            const entry = { version: seen.version, mode: saved };
+            newest.set(user, entry);
+
+            if (known?.version !== entry.version || known.mode !== saved) {
+                writeNewest(user, entry);
+            }
         }
 
         if (saved && saved !== current()) {
             apply(saved);
         }
     };
+}
+
+/**
+ * Calls apply with the mode saved on the account whenever a page brings one this
+ * browser isn't using: on load, on every visit, and on partial reloads such as the
+ * one Ask AI makes after set_appearance_mode. Returns a function that stops it.
+ */
+export function followSavedAppearance(
+    initial: Record<string, unknown>,
+    current: () => Appearance | null,
+    apply: (mode: Appearance) => void,
+): () => void {
+    const sync = savedAppearanceSync(current, apply);
 
     sync(initial);
-    router.on('navigate', (event) => sync(event.detail.page.props));
-    router.on('success', (event) => sync(event.detail.page.props));
+    const stopNavigate = router.on('navigate', (event) =>
+        sync(event.detail.page.props),
+    );
+    const stopSuccess = router.on('success', (event) =>
+        sync(event.detail.page.props),
+    );
+
+    return () => {
+        stopNavigate();
+        stopSuccess();
+    };
 }

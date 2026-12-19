@@ -50,11 +50,19 @@ final class Appearance
 
     /**
      * The mode the theme the person sees is made for: their own draft, or else the published one.
+     * None when ?theme=off has turned the theme off in this session: the dashboard then has no
+     * theme CSS. API keys and MCP connections carry no session, so the theme is never off for them.
      *
      * @return array{mode: string, by: 'draft'|'published'}|null
      */
-    public static function forcedFor(Workspace $workspace, User $user): ?array
+    public static function forcedFor(Workspace $workspace, User $user, ?Request $request = null): ?array
     {
+        $request ??= app()->bound('request') ? app('request') : null;
+
+        if ($request instanceof Request && DashboardTheme::off($request)) {
+            return null;
+        }
+
         $draft = app(DashboardTheme::class)->draftOf($workspace, $user);
         $mode = self::forcedBy($draft ?? $workspace->theme_css);
 
