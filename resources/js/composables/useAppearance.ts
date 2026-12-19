@@ -2,7 +2,7 @@ import { router, usePage } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
 import type { ComputedRef, Ref } from 'vue';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { followSavedAppearance } from '@/lib/savedAppearance';
+import { followSavedAppearance, storedWhileShown } from '@/lib/savedAppearance';
 import { toast } from '@/lib/toast';
 import { update } from '@/routes/appearance-mode';
 import type { Appearance, ResolvedAppearance } from '@/types';
@@ -116,7 +116,15 @@ export function initializeSavedAppearance(
         return;
     }
 
-    followSavedAppearance(initial, getStoredAppearance, (mode) => {
+    // The tab shows what storage held when it opened, and from then on what it applied.
+    appearance.value = getStoredAppearance() ?? appearance.value;
+
+    // Compared with the mode this tab shows, not storage alone, which another tab may
+    // have changed since: a tab that missed that change catches up on its next page.
+    const current = () =>
+        storedWhileShown(getStoredAppearance, () => appearance.value);
+
+    followSavedAppearance(initial, current, (mode) => {
         // Keep what the person just picked until it has saved.
         if (saving === 0) {
             applyAppearance(mode);
@@ -126,16 +134,6 @@ export function initializeSavedAppearance(
 
 export function useAppearance(): UseAppearanceReturn {
     const page = usePage();
-
-    onMounted(() => {
-        const savedAppearance = localStorage.getItem(
-            'appearance',
-        ) as Appearance | null;
-
-        if (savedAppearance) {
-            appearance.value = savedAppearance;
-        }
-    });
 
     const resolvedAppearance = computed<ResolvedAppearance>(() => {
         if (appearance.value === 'system') {

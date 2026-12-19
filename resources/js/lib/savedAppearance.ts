@@ -12,6 +12,21 @@ export function savedAppearance(
     return isAppearance(saved) ? saved : null;
 }
 
+/**
+ * The mode in storage, but only while it's the one this tab shows. Every tab of a
+ * browser shares storage, so once another tab has saved a mode it matches the page
+ * the server sends, and a tab still on the old mode would take that for no change.
+ * With null, any saved mode is applied.
+ */
+export function storedWhileShown(
+    stored: () => Appearance | null,
+    shown: () => Appearance,
+): Appearance | null {
+    const mode = stored();
+
+    return mode === shown() ? mode : null;
+}
+
 function isAppearance(value: unknown): value is Appearance {
     return value === 'light' || value === 'dark' || value === 'system';
 }

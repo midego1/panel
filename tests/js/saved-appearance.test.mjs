@@ -5,6 +5,7 @@ import {
     followSavedAppearance,
     savedAppearanceSync,
     savedAppearance,
+    storedWhileShown,
 } from '../../resources/js/lib/savedAppearance.ts';
 
 // Inertia loads as on a server, then listens on the document once there's a window.
@@ -447,4 +448,71 @@ await test('staff viewing as someone follow their own browser’s mode and write
     assert.deepEqual(applied, ['dark']);
     assert.equal(storage.has('appearance-newest'), false);
     assert.deepEqual([...storage.keys()], ['appearance']);
+});
+
+// A tab wired as in production: it compares a page with the mode it shows against what
+// storage holds, and applying a mode writes storage, unless its own save is in flight.
+function productionTab(initial) {
+    const tab = {
+        shown: storage.get('appearance') ?? 'system',
+        saving: 0,
+        applied: [],
+    };
+    const current = () =>
+        storedWhileShown(
+            () => storage.get('appearance') ?? null,
+            () => tab.shown,
+        );
+    follow(initial, current, (mode) => {
+        if (tab.saving === 0) {
+            tab.shown = mode;
+            storage.set('appearance', mode);
+            tab.applied.push(mode);
+        }
+    });
+    tab.applied.length = 0;
+
+    return tab;
+}
+
+await test('a tab that dropped another tab’s save while its own was in flight catches up on its next page', () => {
+    reset();
+    storage.set('appearance', 'light');
+    const b = productionTab(page('light', 1, 1));
+
+    // Tab B picks dark and is still saving it...
+    b.saving = 1;
+    b.shown = 'dark';
+    storage.set('appearance', 'dark');
+
+    // ...when tab A saves light: B hears it and keeps its own pick until it has saved.
+    otherTabSaves('light');
+    assert.deepEqual(b.applied, []);
+    assert.equal(b.shown, 'dark');
+
+    // B's own save comes back with the account's newest mode, light. Still saving: kept.
+    visit('success', page('light', 3, 1));
+    b.saving = 0;
+    assert.equal(b.shown, 'dark');
+
+    // The next page equals what storage holds, but not what B shows, so B catches up.
+    visit('navigate', page('light', 3, 1));
+    assert.deepEqual(b.applied, ['light']);
+    assert.equal(b.shown, 'light');
+});
+
+await test('a tab that never heard another tab’s save catches up on its next page', () => {
+    reset();
+    storage.set('appearance', 'light');
+    const b = productionTab(page('light', 1, 1));
+
+    // Tab A saved dark and wrote storage; no event reached B (a page restored from cache).
+    storage.set('appearance', 'dark');
+    visit('navigate', page('dark', 2, 1));
+    assert.deepEqual(b.applied, ['dark']);
+    assert.equal(b.shown, 'dark');
+
+    // Once it shows the saved mode, more pages leave it alone.
+    visit('success', page('dark', 2, 1));
+    assert.deepEqual(b.applied, ['dark']);
 });
