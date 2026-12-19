@@ -60,10 +60,18 @@ watch(
         here.value = reloadHref(window.location.href);
         ticker = setInterval(() => (now.value = Date.now()), 1000);
         await nextTick();
-        if (root.value && !root.value.open) root.value.showModal();
+        open();
     },
     { immediate: true },
 );
+
+// The dialog itself takes the focus, not "Reload": someone still typing when
+// it comes up would otherwise press Enter and reload, losing what they typed.
+function open(): void {
+    if (!root.value || root.value.open) return;
+    root.value.showModal();
+    root.value.focus();
+}
 
 function reload(): void {
     window.location.reload();
@@ -71,7 +79,7 @@ function reload(): void {
 
 // Chrome lets a second Esc close a modal dialog whatever @cancel does.
 function reopen(): void {
-    if (shown.value && root.value && !root.value.open) root.value.showModal();
+    if (shown.value) open();
 }
 
 onBeforeUnmount(() => {
@@ -85,6 +93,7 @@ onBeforeUnmount(() => {
     <dialog
         v-if="shown"
         ref="root"
+        tabindex="-1"
         aria-labelledby="restart-screen-title"
         class="ds-root restart-screen m-0 h-full max-h-none w-full max-w-none flex-col items-center justify-center gap-7 overflow-y-auto border-0 bg-(--ds-frame) p-6 text-center font-ui text-(--ds-text) outline-none open:flex"
         data-test="restart-screen"
