@@ -50,7 +50,11 @@ export function hasWideGap(text: string): boolean {
         const indent = /^[ \t]*/.exec(line)?.[0] ?? '';
         if (indent.length === line.length) continue;
         if (columns(indent) > MAX_INDENT) return true;
-        for (const [gap] of line.slice(indent.length).matchAll(/[ \t]+(?=\S)/g))
+        // A whole run before text. Starting only where a run starts keeps a
+        // long run of trailing blanks from being scanned again at each blank.
+        for (const [gap] of line
+            .slice(indent.length)
+            .matchAll(/(?<![ \t])[ \t]+(?=\S)/g))
             if (columns(gap) > MAX_GAP) return true;
     }
 
@@ -194,7 +198,15 @@ export function showCopied(
  * the last line at once.
  */
 export function rawCode(text: string): string {
-    return text.replace(/(?:\r?\n[ \t]*)+$/, '');
+    // A loop from the end: a regex for this scans the newlines again from each one.
+    let cut = text.length;
+    for (let at = text.length - 1; at >= 0; at--) {
+        const char = text[at];
+        if (char === '\n' || (char === '\r' && text[at + 1] === '\n')) cut = at;
+        else if (char !== ' ' && char !== '\t') break;
+    }
+
+    return text.slice(0, cut);
 }
 
 type CodeCopierOptions = {

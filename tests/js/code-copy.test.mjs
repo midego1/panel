@@ -625,6 +625,61 @@ await test('dashes are plain in prose and kept in code blocks', () => {
         ),
         '<p>a, b</p><pre><code>x — y – z\n</code></pre><p>c, d</p>',
     );
+    assert.equal(plainDashes('<p>a – – b  —c</p>'), '<p>a, , b  -c</p>');
+    assert.equal(
+        plainDashes('<pre>a – b<p>c – d</p><pre>e</pre> f – g'),
+        '<pre>a – b<p>c – d</p><pre>e</pre> f, g',
+    );
+    assert.equal(plainDashes('<pre>a – b <p>c – d'), '<pre>a, b <p>c, d');
+});
+
+// A code block is checked at every render, and a streaming answer renders
+// again with every chunk: a check that is slow on long runs freezes the tab.
+function fast(name, run) {
+    const start = performance.now();
+    run();
+    const ms = performance.now() - start;
+    assert.ok(ms < 100, `${name}: ${Math.round(ms)} ms`);
+}
+
+function codeBlock(text) {
+    const pre = document.createElement('pre');
+    pre.append(document.createElement('code'));
+    pre.firstChild.textContent = text;
+
+    return pre;
+}
+
+await test('long runs of blanks and newlines are checked in linear time', () => {
+    const n = 100_000;
+    const texts = {
+        'trailing spaces': 'ls' + ' '.repeat(n),
+        'newlines then text': '\n'.repeat(n) + 'x',
+        'newline and space then text': '\n '.repeat(n) + 'x',
+        'text then newlines': 'x' + '\n \t'.repeat(n),
+    };
+
+    for (const [name, text] of Object.entries(texts)) {
+        const pre = codeBlock(text);
+        let code;
+        fast(`fencedCode, ${name}`, () => (code = fencedCode(pre)));
+        assert.equal(code, text, name);
+        fast(`rawCode, ${name}`, () => rawCode(text));
+    }
+    assert.equal(rawCode(texts['trailing spaces']), texts['trailing spaces']);
+    assert.equal(rawCode(texts['text then newlines']), 'x');
+    assert.equal(rawCode('a\n\r \n'), 'a\n\r ');
+    assert.equal(rawCode('a\r\r\n'), 'a\r');
+
+    let html;
+    fast('plainDashes, spaces then a dash', () => {
+        html = plainDashes(' '.repeat(n) + '—x');
+    });
+    assert.equal(html, ' '.repeat(n) + '-x');
+    fast('plainDashes, unclosed pre', () => {
+        html = plainDashes('<pre>'.repeat(n / 5) + ' — x');
+    });
+    assert.equal(html, '<pre>'.repeat(n / 5) + ', x');
 });
 
 await test('clicking copy puts the code on the clipboard exactly as written', async () => {

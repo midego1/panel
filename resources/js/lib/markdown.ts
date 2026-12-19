@@ -64,10 +64,25 @@ if (answerPurify) {
  * so what the copy button copies is what the model wrote.
  */
 export function plainDashes(html: string): string {
-    return html.replace(
-        /<pre>[\s\S]*?<\/pre>|( *[\u2013\u2014] +)|[\u2013\u2014]/g,
-        (match, spaced) =>
-            match.startsWith('<pre>') ? match : spaced ? ', ' : '-',
+    let out = '';
+    let at = 0;
+    // Found with indexOf, not a regex: a regex would look for the end of
+    // every unclosed <pre> again, which takes seconds on a long answer.
+    for (;;) {
+        const start = html.indexOf('<pre>', at);
+        const end = start === -1 ? -1 : html.indexOf('</pre>', start + 5);
+        if (end === -1) return out + noDashes(html.slice(at));
+        out += noDashes(html.slice(at, start)) + html.slice(start, end + 6);
+        at = end + 6;
+    }
+}
+
+function noDashes(text: string): string {
+    // Spaces are taken only from the start of a run, so a long run before a
+    // dash is scanned once and not again from each space.
+    return text.replace(
+        /((?:(?<! ) +)?[\u2013\u2014] +)|[\u2013\u2014]/g,
+        (_, spaced) => (spaced ? ', ' : '-'),
     );
 }
 
