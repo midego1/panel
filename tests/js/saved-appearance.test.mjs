@@ -8,7 +8,7 @@ import {
 } from '../../resources/js/lib/savedAppearance.ts';
 
 // Inertia loads as on a server, then listens on the document once there's a window.
-globalThis.window = {};
+globalThis.window = new EventTarget();
 globalThis.document = new EventTarget();
 
 // The browser's localStorage, shared by every tab; each followSavedAppearance call is one tab.
@@ -365,4 +365,86 @@ await test('storage that lags behind the tab is written again on the next page',
         version: 3,
         mode: 'dark',
     });
+});
+
+// The browser tells every other tab of the same origin when a tab changes localStorage,
+// and the tab that changed it hears nothing, so only the tab under test is followed here.
+function otherTabSaves(mode) {
+    storage.set('appearance', mode);
+    window.dispatchEvent(
+        Object.assign(new Event('storage'), {
+            key: 'appearance',
+            newValue: mode,
+        }),
+    );
+}
+
+await test('a second tab shows the mode that another tab saved, without a new page', () => {
+    reset();
+    let browser = 'light';
+    const applied = [];
+    follow(
+        page('light', 1, 1),
+        () => browser,
+        (mode) => {
+            applied.push(mode);
+            browser = mode;
+        },
+    );
+
+    // Tab A saves dark mode: the shared storage now holds it, so what tab B compares
+    // a page against (the stored mode) is already dark while tab B still shows light.
+    otherTabSaves('dark');
+    assert.deepEqual(applied, ['dark']);
+
+    // The page that save brings later is the mode tab B shows already.
+    visit('success', page('dark', 2, 1));
+    assert.deepEqual(applied, ['dark']);
+
+    otherTabSaves('system');
+    assert.deepEqual(applied, ['dark', 'system']);
+});
+
+await test('only a stored light, dark or system mode moves a second tab, and not after it stopped following', () => {
+    reset();
+    const applied = [];
+    const stop = follow(
+        page('light', 1, 1),
+        () => 'light',
+        (mode) => applied.push(mode),
+    );
+
+    // Other keys, a cleared storage and a corrupt value are left alone.
+    const other = (key, newValue) =>
+        window.dispatchEvent(
+            Object.assign(new Event('storage'), { key, newValue }),
+        );
+    other('appearance-newest', 'dark');
+    other('appearance', null);
+    other('appearance', 'purple');
+    other(null, null);
+    assert.deepEqual(applied, []);
+
+    stop();
+    otherTabSaves('dark');
+    assert.deepEqual(applied, []);
+});
+
+await test('staff viewing as someone follow their own browser’s mode and write nothing', () => {
+    reset();
+    let browser = 'light';
+    const applied = [];
+    follow(
+        { ...page('light', 5, 77), viewingAs: { name: 'Sam' } },
+        () => browser,
+        (mode) => {
+            applied.push(mode);
+            browser = mode;
+        },
+    );
+
+    otherTabSaves('dark');
+    assert.deepEqual(applied, ['dark']);
+    assert.equal(storage.has('appearance-newest'), false);
+    assert.deepEqual([...storage.keys()], ['appearance']);
 });

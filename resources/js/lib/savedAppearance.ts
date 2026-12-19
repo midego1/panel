@@ -138,7 +138,8 @@ export function savedAppearanceSync(
 /**
  * Calls apply with the mode saved on the account whenever a page brings one this
  * browser isn't using: on load, on every visit, and on partial reloads such as the
- * one Ask AI makes after set_appearance_mode. Returns a function that stops it.
+ * one Ask AI makes after set_appearance_mode, and when another tab saves a mode.
+ * Returns a function that stops it.
  */
 export function followSavedAppearance(
     initial: Record<string, unknown>,
@@ -163,8 +164,18 @@ export function followSavedAppearance(
         sync(event.detail.page.props),
     );
 
+    // Another tab of this browser saved a mode. Storage already holds it, so a page
+    // compared against storage would never move this tab: go by the event instead.
+    const onStorage = (event: StorageEvent) => {
+        if (event.key === 'appearance' && isAppearance(event.newValue)) {
+            apply(event.newValue);
+        }
+    };
+    window.addEventListener('storage', onStorage);
+
     return () => {
         stopNavigate();
         stopSuccess();
+        window.removeEventListener('storage', onStorage);
     };
 }
