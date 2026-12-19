@@ -304,6 +304,12 @@ await test('a block that could push text out of sight, or show it in another ord
         'a blank braille cell': fence('ls\u2800; rm -rf ~'),
         'a private use character': fence('ls \ue000'),
         'stacked combining marks': fence('rm -rf ~/a\u0336\u0336\u0336'),
+        'combining marks mixed with enclosing and spacing marks': fence(
+            'rm -rf ~/a\u0336\u20dd\u0903\u0336',
+        ),
+        'an unassigned character': fence('ls \u0378'),
+        'an object replacement character': fence('ls \ufffc'),
+        'a noncharacter': fence('ls \uffff'),
         'Hebrew letters around digits': fence('kill -9 \u05d0 1 2 \u05d1'),
         'an Arabic letter': fence('echo \u0627 1 2'),
         'a right-to-left letter outside the BMP': fence('echo \u{10900} 1 2'),
@@ -606,6 +612,7 @@ await test('code blocks wrap long lines, so all the copy is on screen', () => {
 
     assert.match(rules, /white-space:\s*pre-wrap;/);
     assert.match(rules, /overflow-wrap:\s*anywhere;/);
+    assert.match(rules, /word-break:\s*break-word;/);
     assert.match(rules, /direction:\s*ltr;/);
     assert.doesNotMatch(rules, /white-space:\s*pre;|overflow-wrap:\s*normal;/);
 });

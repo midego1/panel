@@ -2697,6 +2697,8 @@ html:has(.marketing-page)::-webkit-scrollbar-thumb:active {
         /* Long lines wrap, so everything the copy button copies is on screen. */
         white-space: pre-wrap;
         overflow-wrap: anywhere;
+        /* The same wrap where overflow-wrap: anywhere is not known (Safari before 15.4). */
+        word-break: break-word;
         direction: ltr;
         overscroll-behavior-x: contain;
         scrollbar-width: thin;

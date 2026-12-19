@@ -22,9 +22,10 @@ const INVISIBLE =
     /\p{Cf}|\p{Default_Ignorable_Code_Point}|\p{Zl}|\p{Zp}|(?![\t\n])\p{Cc}/u;
 // Characters that look like a space or nothing but copy as something else:
 // spaces other than the plain one (a shell doesn't split on them), the
-// blank braille cell, private use characters (blank in most fonts) and
-// combining marks stacked to draw over their neighbours.
-const LOOKALIKE = /(?! )\p{Zs}|\u2800|\p{Co}|\p{Mn}{3,}/u;
+// blank braille cell, private use and unassigned characters (blank or a box
+// in most fonts), the object replacement character and U+FFFF, and three or
+// more marks in a row, which can draw over their neighbours.
+const LOOKALIKE = /(?! )\p{Zs}|\u2800|\p{Co}|\p{Cn}|[\uFFFC\uFFFF]|\p{M}{3,}/u;
 // Right-to-left letters (the ranges Unicode gives a right-to-left direction
 // by default): next to them, digits and punctuation are drawn in another
 // order than they are copied, without any control character.
