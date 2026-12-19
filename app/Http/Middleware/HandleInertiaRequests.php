@@ -16,6 +16,7 @@ use App\Support\InstallPing;
 use App\Support\Mobile\MobileLayout;
 use App\Support\SetupGuide;
 use App\Support\Theme\DashboardTheme;
+use App\Support\Updates\PanelUpdates;
 use App\Support\Workspaces\Dashboard;
 use App\Support\Workspaces\DashboardRail;
 use Illuminate\Http\Request;
@@ -81,6 +82,9 @@ class HandleInertiaRequests extends Middleware
                 : false,
             'appUrl' => rtrim((string) config('app.url'), '/'),
             'changelogLinks' => $this->changelogLinks(),
+            // serveros.com fills `changelog` from outside this repo. A self-hosted
+            // install reads its newest releases from the last update check.
+            ...(Edition::selfHosted() ? ['changelog' => fn () => $this->releaseChangelog($request)] : []),
             'dashboardUrl' => Dashboard::root(),
             'siteOrigin' => $this->siteOrigin($request),
             'openSource' => (bool) config('serveros.open_source'),
@@ -186,6 +190,21 @@ class HandleInertiaRequests extends Middleware
         $site = rtrim((string) config('app.url'), '/');
 
         return ['page' => $site.'/changelog', 'feed' => $site.'/changelog/rss'];
+    }
+
+    /**
+     * What's new on a self-hosted install: the panel's newest GitHub releases,
+     * read from the last update check. Null when there are none, which leaves
+     * the dialog on its empty state. There's no unread count: nothing here
+     * tracks what a person has seen.
+     *
+     * @return array{unread: int, latest: list<array<string, mixed>>}|null
+     */
+    private function releaseChangelog(Request $request): ?array
+    {
+        $latest = $request->user() === null ? [] : PanelUpdates::whatsNew();
+
+        return $latest === [] ? null : ['unread' => 0, 'latest' => $latest];
     }
 
     protected function siteOrigin(Request $request): string
