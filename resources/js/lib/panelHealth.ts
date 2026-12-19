@@ -10,8 +10,13 @@
  * a 5xx from the panel's proxy, or the 52x pages a tunnel serves.
  */
 
-/** The panel's health route (not Laravel's /up, which a workspace named "up" would answer), on whatever host the page is open on. */
-export const HEALTH_PATH = '/health';
+/**
+ * The panel's health route, on whatever host the page is open on. Not Laravel's
+ * /up, which a workspace named "up" would answer, and not /health, which a
+ * custom domain's status page can be saved at. A path can't start with an
+ * underscore, so nothing saved can take this one.
+ */
+export const HEALTH_PATH = '/_health';
 export const POLL_MS = 3_000;
 export const TIMEOUT_MS = 4_000;
 /** Answers in a row that mean the panel is back. */
@@ -38,6 +43,17 @@ export function isAwayStatus(status: number): boolean {
         status === 504 ||
         (status >= 520 && status <= 530)
     );
+}
+
+/**
+ * Whether the answer to a restart request (its HTTP status, or null when
+ * nothing came back) says the restart may have happened anyway. A machine that
+ * hosts the panel can go down before the reply gets out, so a lost connection
+ * or a proxy's "away" page isn't proof the request failed. A real error reply
+ * from the panel (a 4xx, a 500) is, and keeps showing its own error.
+ */
+export function replyMayBeLost(status: number | null): boolean {
+    return status === null || isAwayStatus(status);
 }
 
 /**

@@ -13,6 +13,7 @@ import {
     reloadHref,
     hidesErrorPage,
     pingPanel,
+    replyMayBeLost,
 } from '../../resources/js/lib/panelHealth.ts';
 
 // A panel that answers from a script of true (OK) and false (away).
@@ -416,4 +417,33 @@ await test('an error is said once per time it was kept, not for every answer', a
     kept.keep();
     await tick();
     assert.equal(toasts.length, 2);
+});
+
+await test('a restart request whose reply is lost may still have restarted the panel', () => {
+    // Nothing came back, or a proxy's page for a panel that is away.
+    assert.equal(replyMayBeLost(null), true);
+    for (const status of [502, 503, 504, 520, 524, 530]) {
+        assert.equal(replyMayBeLost(status), true, String(status));
+    }
+    // A real answer from the panel is an answer: its error is shown as it was.
+    for (const status of [400, 401, 403, 404, 419, 422, 429, 500]) {
+        assert.equal(replyMayBeLost(status), false, String(status));
+    }
+});
+
+await test('a lost reply starts a watch that needs the health route to miss as well', async () => {
+    // The panel is fine: the reply was lost for some other reason.
+    const fine = harness();
+    fine.watch.suspect();
+    await fine.rounds(10);
+    assert.equal(fine.watch.state().phase, 'idle');
+    assert.equal(fine.seen.states.includes('away'), false);
+
+    // The machine hosts the panel: the health route misses for as long as it is rebooting.
+    const gone = harness(Array(20).fill(false));
+    gone.watch.suspect();
+    await gone.rounds(Math.ceil(SUSPECT_AWAY_MS / 3_000) + 1);
+    assert.equal(gone.watch.state().phase, 'away');
+    await gone.rounds(20);
+    assert.equal(gone.seen.recovered, 1);
 });

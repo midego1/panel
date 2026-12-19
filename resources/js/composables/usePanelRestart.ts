@@ -10,6 +10,7 @@ import {
     hidesErrorPage,
     isAwayStatus,
     pingPanel,
+    replyMayBeLost,
 } from '@/lib/panelHealth';
 import type { WatchState } from '@/lib/panelHealth';
 import { toast } from '@/lib/toast';
@@ -69,6 +70,16 @@ export function suspectRestart(): void {
     watch.suspect();
     // Ask soon: the screen shouldn't wait on the usual pace to find the panel away.
     schedule(300);
+}
+
+/**
+ * The reply to a restart request may not have come, because the restart took
+ * the panel with it. Not a restart until the health route stops answering too:
+ * a real error reply (a 4xx, a 500) does nothing here. `status` is the reply's
+ * HTTP status, or null when nothing came back.
+ */
+export function suspectLostReply(status: number | null): void {
+    if (replyMayBeLost(status)) suspectRestart();
 }
 
 let installed = false;

@@ -239,7 +239,13 @@ export function money(amount: number, currency: string): string {
 
 export type JsonResult<T> =
     | { ok: true; data: T }
-    | { ok: false; errors: Record<string, string>; message: string };
+    | {
+          ok: false;
+          errors: Record<string, string>;
+          message: string;
+          /** The reply's HTTP status, or null when nothing came back. */
+          status: number | null;
+      };
 
 function csrf(): string {
     return (
@@ -275,7 +281,7 @@ export async function sendJson<T>(
     try {
         response = await fetch(url, init);
     } catch {
-        return { ok: false, errors: {}, message: '' };
+        return { ok: false, errors: {}, message: '', status: null };
     }
 
     const data = (await response.json().catch(() => null)) as Record<
@@ -295,7 +301,7 @@ export async function sendJson<T>(
         Object.values(errors)[0] ??
         (typeof data?.message === 'string' ? data.message : '');
 
-    return { ok: false, errors, message };
+    return { ok: false, errors, message, status: response.status };
 }
 
 export type CloudRegion = {

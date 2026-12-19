@@ -24,7 +24,10 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
-import { watchForRestart } from '@/composables/usePanelRestart';
+import {
+    suspectLostReply,
+    watchForRestart,
+} from '@/composables/usePanelRestart';
 import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
 import serverRoutes from '@/routes/workspace/machines/server';
@@ -74,6 +77,8 @@ async function confirm(): Promise<void> {
     }>('POST', onWorkspace(route).url);
     sending.value = false;
     if (!result.ok) {
+        // The machine may host the panel and have gone down before the reply got out.
+        suspectLostReply(result.status);
         error.value = result.message || trans('That didn’t work. Try again.');
 
         return;
