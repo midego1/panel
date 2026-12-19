@@ -42,6 +42,12 @@ export const SUSPECT_AWAY_MS = 15_000;
 export const SLOW_AFTER_MS = 10 * 60_000;
 /** How long a restart someone started is watched for, in case it comes late. */
 export const WATCH_MS = 5 * 60_000;
+/**
+ * How long a failed request is looked into for. Past it the watch ends, so a
+ * panel that never answers doesn't keep it going: it is long enough for
+ * SUSPECT_AWAY_MS of misses.
+ */
+export const SUSPECT_WATCH_MS = 60_000;
 
 /**
  * How long to wait before the next ask while the panel is away, after `misses`
@@ -249,14 +255,23 @@ export function createPanelWatch({
         changed();
     }
 
+    // A watch is for a while. A page left asleep past it asks again later with
+    // nothing to say about a restart: whatever it hears then, it is not one.
+    function expired(): boolean {
+        return phase === 'watching' && now() >= watchUntil;
+    }
+
     function record(answered: boolean): void {
+        if (expired()) {
+            end();
+
+            return;
+        }
         if (phase === 'watching') {
             if (answered) {
                 misses = 0;
-                if (now() >= watchUntil) {
-                    phase = 'idle';
-                    changed();
-                }
+                // A failed request alone is over once the panel answers.
+                if (strict) end();
 
                 return;
             }
@@ -290,7 +305,7 @@ export function createPanelWatch({
 
     return {
         arm: () => start(now() + WATCH_MS, false),
-        suspect: () => start(now(), true),
+        suspect: () => start(now() + SUSPECT_WATCH_MS, true),
         reset() {
             misses = 0;
             awayMisses = 0;
@@ -308,6 +323,11 @@ export function createPanelWatch({
             phase === 'away' ? backoffDelay(awayMisses, random) : POLL_MS,
         async tick() {
             if (busy || (phase !== 'watching' && phase !== 'away')) return;
+            if (expired()) {
+                end();
+
+                return;
+            }
             if (offline()) return;
             // Asked again much later than it should have been: the device was
             // asleep, and what it missed then says nothing about the panel.

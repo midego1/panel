@@ -8,6 +8,7 @@ import {
     RELOAD_JITTER_MS,
     SLOW_AFTER_MS,
     SUSPECT_AWAY_MS,
+    SUSPECT_WATCH_MS,
     WATCH_MS,
     backoffDelay,
     reloadDelay,
@@ -321,7 +322,8 @@ await test('misses either side of a long sleep do not add up', async () => {
     const { watch, rounds, clock } = harness([false, false]);
     watch.arm();
     await rounds(1);
-    clock.at += 10 * 60_000;
+    // A nap inside the watch: the first miss after it is counted from scratch.
+    clock.at += 60_000;
     await watch.tick();
     assert.equal(watch.state().phase, 'watching');
 });
@@ -451,6 +453,88 @@ await test('a lost reply starts a watch that needs the health route to miss as w
     assert.equal(gone.watch.state().phase, 'away');
     await gone.rounds(20);
     assert.equal(gone.seen.recovered, 1);
+});
+
+await test('a watch that ran out ends whatever the checks say afterwards', async () => {
+    // A restart was started, and the laptop was closed within the five minutes.
+    const { watch, clock, seen, rounds } = harness([
+        true,
+        true,
+        ...Array(10).fill(false),
+    ]);
+    watch.arm();
+    await rounds(2, 1_000);
+    assert.equal(watch.state().phase, 'watching');
+
+    // Opened hours later: the Wi-Fi is still joining, so the checks miss.
+    clock.at += 4 * 60 * 60_000;
+    await rounds(6);
+
+    assert.equal(watch.state().phase, 'idle');
+    assert.equal(watch.active(), false);
+    assert.equal(seen.recovered, 0, 'the page was not reloaded');
+    assert.equal(
+        seen.states.includes('away'),
+        false,
+        'the screen did not show',
+    );
+    assert.equal(seen.states.includes('back'), false);
+});
+
+await test('a check that was out when the watch ran out does not count either', async () => {
+    const clock = { at: 5_000_000 };
+    const seen = { phases: [], recovered: 0 };
+    let release;
+    let calls = 0;
+    const watch = createPanelWatch({
+        probe: () => {
+            calls++;
+
+            return calls < 3
+                ? Promise.resolve(false)
+                : new Promise((resolve) => (release = resolve));
+        },
+        onRecovered: () => seen.recovered++,
+        onChange: (state) => seen.phases.push(state.phase),
+        now: () => clock.at,
+    });
+    watch.arm();
+    clock.at += 1_000;
+    await watch.tick();
+    // The second ask goes out inside the watch and comes back after it.
+    const second = watch.tick();
+    clock.at += WATCH_MS;
+    release?.(false);
+    await second;
+    assert.equal(watch.state().phase, 'idle');
+    assert.equal(seen.phases.includes('away'), false);
+});
+
+await test('a watch that ended can be armed again, and counts from then', async () => {
+    const { watch, clock, seen, rounds } = harness(Array(20).fill(false));
+    watch.arm();
+    clock.at += WATCH_MS;
+    await rounds(1);
+    assert.equal(watch.state().phase, 'idle');
+
+    watch.arm();
+    await rounds(2);
+    assert.equal(watch.state().phase, 'away');
+    assert.equal(seen.recovered, 0);
+});
+
+await test('a failed request is looked into for a minute, and one answer ends it', async () => {
+    const quiet = harness(Array(40).fill(false));
+    quiet.watch.suspect();
+    // The health route misses, but the page is not asking for good: it ends.
+    quiet.clock.at += SUSPECT_WATCH_MS;
+    await quiet.rounds(3);
+    assert.equal(quiet.watch.state().phase, 'idle');
+
+    const answered = harness([false, true]);
+    answered.watch.suspect();
+    await answered.rounds(2);
+    assert.equal(answered.watch.state().phase, 'idle');
 });
 
 await test('stopping drops the watch, and the screen with it', async () => {
