@@ -15,17 +15,19 @@ const CONTAINERS = new Map<string, string[]>([
     ['OL', ['start']],
     ['BLOCKQUOTE', []],
 ]);
-const LANGUAGE = /^language-[\w#+.-]+$/;
-// Characters that draw nothing or reorder what is drawn (bidi, zero width,
-// escape, carriage return): a copy would not match what the block shows.
-const INVISIBLE = /\p{Cf}|(?![\t\n])\p{Cc}/u;
+// Characters that draw nothing, reorder what is drawn or break a line only on
+// screen (bidi, zero width, fillers, variation selectors, escape, carriage
+// return, line and paragraph separators): a copy would not match the block.
+const INVISIBLE =
+    /\p{Cf}|\p{Default_Ignorable_Code_Point}|\p{Zl}|\p{Zp}|(?![\t\n])\p{Cc}/u;
 
 /**
  * The text of a code block, only when it is what a fenced block renders to:
- * a <pre> with no attributes that holds one <code>, whose only attribute is
- * the language class and whose children are all text. Anything else (raw
- * HTML from the model, a hidden span, an element inside) could show one thing
- * and copy another, so it gets no button and copies nothing.
+ * a <pre> with no attributes that holds one <code> with no attributes (an
+ * answer keeps no class, so not even the language one), whose children are
+ * all text. Anything else (raw HTML from the model, a hidden span, an element
+ * inside) could show one thing and copy another, so it gets no button and
+ * copies nothing.
  */
 export function fencedCode(pre: Element): string | null {
     const code = pre.firstChild as Element | null;
@@ -35,9 +37,7 @@ export function fencedCode(pre: Element): string | null {
         pre.childNodes.length !== 1 ||
         code?.nodeType !== ELEMENT ||
         code.tagName !== 'CODE' ||
-        Array.from(code.attributes).some(
-            (attr) => attr.name !== 'class' || !LANGUAGE.test(attr.value),
-        )
+        code.attributes.length > 0
     )
         return null;
 

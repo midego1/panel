@@ -224,6 +224,10 @@ await test('only a block that is plain text gets a button', () => {
         'a zero width space': fence('rm -rf /tmp/\u200bx'),
         'an escape character': '<pre><code>ls\u001b[201~ rm</code></pre>',
         'a carriage return': '<pre><code>ls&#13;rm -rf ~</code></pre>',
+        'a Hangul filler': fence('rm -rf /tmp/x\u3164'),
+        'a variation selector': fence('ls\ufe0f'),
+        'a soft hyphen': fence('rm -rf ~/x\u00ady'),
+        'a line separator': fence('echo hi\u2028rm -rf ~'),
     };
 
     for (const [name, markdown] of Object.entries(cases)) {
@@ -294,6 +298,7 @@ await test('a real fenced block gets a button and copies exactly its text', asyn
         [fence('systemctl restart nginx', 'bash')]: 'systemctl restart nginx',
         [fence('a < b && c > "d"\n  e — f')]: 'a < b && c > "d"\n  e — f',
         [fence('x++;', 'c++')]: 'x++;',
+        [fence('{"a": 1}', 'application/json')]: '{"a": 1}',
         '    indented code\n': 'indented code',
         ['1. Step\n\n   ' + fence('ls -la', 'sh').replace(/\n(?=.)/g, '\n   ')]:
             'ls -la',
