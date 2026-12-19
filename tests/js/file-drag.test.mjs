@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     carriesFiles,
+    createDeployDrop,
+    createFileDropZone,
     dragDepth,
     onlyNonImages,
     overAssistant,
     overlayInset,
 } from '../../resources/js/lib/fileDrag.ts';
+import { attachImages } from '../../resources/js/lib/imageAttach.ts';
 
 await test('only drags that carry files count', () => {
     assert.equal(carriesFiles(['Files']), true);
@@ -105,4 +108,340 @@ await test('a drag of files that are all known not to be images is refused', () 
     );
     assert.equal(onlyNonImages([]), false);
     assert.equal(onlyNonImages(null), false);
+});
+
+// Stand-ins for what the browser hands the handlers.
+const page = { closest: () => null };
+const panel = {
+    closest: (selector) => (selector === '[data-assistant-drop]' ? {} : null),
+};
+
+function drag({ target = page, types = ['Files'], items, files = [] } = {}) {
+    return {
+        target,
+        dataTransfer: { types, items, files, dropEffect: '' },
+        defaultPrevented: false,
+        preventDefault() {
+            this.defaultPrevented = true;
+        },
+    };
+}
+
+const image = (name = 'a.png') => ({ name, type: 'image/png' });
+const zip = (name = 'a.zip') => ({ name, type: 'application/zip' });
+const asItems = (files) => files.map((f) => ({ kind: 'file', type: f.type }));
+
+function deployDrop(overrides = {}) {
+    const calls = { changes: [], dropped: [] };
+    const target = createDeployDrop({
+        canManage: () => true,
+        dialogOpen: () => false,
+        onChange: (dragging) => calls.changes.push(dragging),
+        onDrop: (data) => calls.dropped.push(data),
+        ...overrides,
+    });
+
+    return { ...target, calls };
+}
+
+await test('the zone is over while a drag crosses its children, and clears on the last leave', () => {
+    const states = [];
+    const zone = createFileDropZone(
+        () => {},
+        {},
+        (s) => states.push(s.over),
+    );
+
+    zone.onDragenter(drag());
+    zone.onDragenter(drag()); // onto a child: the child's enter comes first
+    zone.onDragleave(drag()); // out of the zone's own element
+    assert.equal(zone.over, true, 'still over: the child holds it');
+
+    zone.onDragleave(drag());
+    assert.equal(zone.over, false);
+    assert.deepEqual(states, [true, true, true, false]);
+});
+
+await test('the zone ignores drags that carry no files', () => {
+    const zone = createFileDropZone(() => assert.fail('no files'));
+    const text = drag({ types: ['text/plain'] });
+
+    zone.onDragenter(text);
+    zone.onDragover(text);
+    zone.onDrop(text);
+    assert.equal(zone.over, false);
+    assert.equal(
+        text.defaultPrevented,
+        false,
+        'a text drop is left to the browser',
+    );
+});
+
+await test('a drop on the zone hands over the files and ends the drag', () => {
+    const got = [];
+    const zone = createFileDropZone((files) => got.push(files));
+    const files = [image('a.png'), image('b.png')];
+
+    zone.onDragenter(drag({ target: panel, files }));
+    zone.onDragenter(drag({ target: panel, files }));
+    const drop = drag({ target: panel, files });
+    zone.onDrop(drop);
+
+    assert.deepEqual(got, [files]);
+    assert.equal(drop.defaultPrevented, true);
+    assert.equal(
+        zone.over,
+        false,
+        'depth is reset, not left covering the composer',
+    );
+
+    // The next drag starts from zero: one enter and one leave clear it.
+    zone.onDragenter(drag({ files }));
+    zone.onDragleave(drag({ files }));
+    assert.equal(zone.over, false, 'no leftover count covers the composer');
+});
+
+await test('images over an images-only zone get the copy cursor', () => {
+    const zone = createFileDropZone(() => {}, { imagesOnly: true });
+    const files = [image()];
+    const over = drag({ files, items: asItems(files) });
+
+    zone.onDragenter(drag({ files, items: asItems(files) }));
+    zone.onDragover(over);
+    assert.equal(zone.refused, false);
+    assert.equal(over.dataTransfer.dropEffect, 'copy');
+    assert.equal(over.defaultPrevented, true);
+});
+
+await test('files that are not images are refused while over an images-only zone', () => {
+    const got = [];
+    const zone = createFileDropZone((files) => got.push(files), {
+        imagesOnly: true,
+    });
+    const files = [zip()];
+
+    zone.onDragenter(drag({ files, items: asItems(files) }));
+    assert.equal(zone.over, true);
+    assert.equal(zone.refused, true);
+
+    const over = drag({ files, items: asItems(files) });
+    zone.onDragover(over);
+    assert.equal(over.dataTransfer.dropEffect, 'none');
+
+    // Leaving clears the refusal.
+    zone.onDragleave(drag());
+    assert.equal(zone.over, false);
+    assert.equal(zone.refused, false);
+
+    // A drop still reaches the handler, which tells the person why nothing was attached.
+    zone.onDragenter(drag({ files, items: asItems(files) }));
+    zone.onDrop(drag({ files }));
+    assert.deepEqual(got, [files]);
+    assert.equal(zone.refused, false);
+});
+
+await test('a mixed drag is not refused: the images go in', () => {
+    const zone = createFileDropZone(() => {}, { imagesOnly: true });
+    const files = [zip(), image()];
+
+    zone.onDragenter(drag({ files, items: asItems(files) }));
+    assert.equal(zone.refused, false);
+});
+
+await test('images dropped on the panel are attached, and others are rejected with a note', async () => {
+    const read = async (file) => `data:${file.name}`;
+    const attached = [];
+
+    assert.equal(
+        await attachImages([image('a.png'), image('b.png')], attached, 4, read),
+        null,
+    );
+    assert.deepEqual(attached, ['data:a.png', 'data:b.png']);
+
+    // A file that is not an image is left out, and the images beside it still go in.
+    assert.equal(
+        await attachImages([zip(), image('c.png')], attached, 4, read),
+        null,
+    );
+    assert.deepEqual(attached, ['data:a.png', 'data:b.png', 'data:c.png']);
+
+    // Nothing in the drop is an image: nothing is attached, and the note says why.
+    const none = [];
+    assert.equal(await attachImages([zip()], none, 4, read), 'only-images');
+    assert.deepEqual(none, []);
+    assert.equal(await attachImages([], none, 4, read), null);
+});
+
+await test('attaching stops at the limit, and an unreadable image is skipped', async () => {
+    const attached = ['x', 'y', 'z'];
+    const read = async (file) => `data:${file.name}`;
+
+    assert.equal(
+        await attachImages([image('a.png'), image('b.png')], attached, 4, read),
+        'limit',
+    );
+    assert.deepEqual(attached, ['x', 'y', 'z', 'data:a.png']);
+
+    const broken = [];
+    const flaky = async (file) => {
+        if (file.name === 'bad.png') throw new Error('no');
+
+        return `data:${file.name}`;
+    };
+    assert.equal(
+        await attachImages(
+            [image('bad.png'), image('ok.png')],
+            broken,
+            4,
+            flaky,
+        ),
+        'unreadable',
+    );
+    assert.deepEqual(broken, ['data:ok.png']);
+});
+
+await test('a drag from the page shows the deploy overlay, and a drop on the page opens deploy', () => {
+    const { onEnter, onOver, onDrop, calls } = deployDrop();
+    const files = [zip()];
+
+    onEnter(drag({ files }));
+    assert.deepEqual(calls.changes, [true]);
+
+    const over = drag({ files });
+    onOver(over);
+    assert.equal(over.dataTransfer.dropEffect, 'copy');
+    assert.equal(over.defaultPrevented, true);
+
+    const drop = drag({ files });
+    onDrop(drop);
+    assert.deepEqual(calls.changes, [true, false]);
+    assert.deepEqual(calls.dropped, [drop.dataTransfer]);
+    assert.equal(drop.defaultPrevented, true);
+});
+
+await test('dragging from the page into the panel takes the overlay down, and a drop there is not a deploy', () => {
+    const { onEnter, onOver, onLeave, onDrop, calls } = deployDrop();
+    const zone = createFileDropZone(() => {}, { imagesOnly: true });
+    const files = [image()];
+
+    // The drag comes in over the page.
+    onEnter(drag({ files, items: asItems(files) }));
+    assert.deepEqual(calls.changes, [true]);
+
+    // It crosses into the panel: the page's leave is skipped, the panel's enter ends the overlay.
+    onLeave(drag({ target: panel, files }));
+    assert.deepEqual(
+        calls.changes,
+        [true],
+        'a leave inside the panel is skipped',
+    );
+    const entering = drag({ target: panel, files, items: asItems(files) });
+    onEnter(entering);
+    zone.onDragenter(entering);
+    assert.deepEqual(calls.changes, [true, false]);
+    assert.equal(zone.over, true, 'the panel shows its own drop state');
+
+    // Over the panel the page no longer claims the drag.
+    const over = drag({ target: panel, files });
+    onOver(over);
+    assert.equal(over.dataTransfer.dropEffect, '');
+
+    // The drop lands in the panel: it attaches, and nothing opens the deploy dialog.
+    const drop = drag({ target: panel, files });
+    onDrop(drop);
+    assert.deepEqual(calls.dropped, []);
+    assert.equal(drop.defaultPrevented, false);
+});
+
+await test('a drop the panel already handled does not open deploy', () => {
+    const { onEnter, onDrop, calls } = deployDrop();
+
+    onEnter(drag());
+    const drop = drag();
+    drop.preventDefault();
+    onDrop(drop);
+
+    assert.deepEqual(calls.changes, [true, false]);
+    assert.deepEqual(calls.dropped, []);
+});
+
+await test('a drop that lands in the panel after a drag began there ends the overlay', () => {
+    const { onEnter, onDrop, calls } = deployDrop();
+
+    onEnter(drag());
+    onDrop(drag({ target: panel }));
+
+    assert.deepEqual(calls.changes, [true, false]);
+    assert.deepEqual(calls.dropped, []);
+});
+
+await test('crossing elements on the page keeps the overlay up until the drag leaves', () => {
+    const { onEnter, onLeave, calls } = deployDrop();
+
+    onEnter(drag());
+    onEnter(drag());
+    onLeave(drag());
+    assert.deepEqual(calls.changes, [true]);
+    onLeave(drag());
+    assert.deepEqual(calls.changes, [true, false]);
+});
+
+await test('the page ignores a drag it should not take', () => {
+    const noManage = deployDrop({ canManage: () => false });
+    noManage.onEnter(drag());
+    assert.deepEqual(noManage.calls.changes, []);
+
+    const text = deployDrop();
+    text.onEnter(drag({ types: ['text/plain'] }));
+    assert.deepEqual(text.calls.changes, []);
+
+    // Another dialog keeps its own drops.
+    const dialog = deployDrop({ dialogOpen: () => true });
+    dialog.onEnter(drag());
+    assert.deepEqual(dialog.calls.changes, []);
+
+    // Over, leave and drop do nothing when no drag was taken.
+    const idle = deployDrop();
+    const over = drag();
+    idle.onOver(over);
+    idle.onLeave(drag());
+    idle.onDrop(drag());
+    assert.equal(over.defaultPrevented, false);
+    assert.deepEqual(idle.calls, { changes: [], dropped: [] });
+});
+
+await test('the window listeners are added once and every one is taken off again', () => {
+    const added = [];
+    const removed = [];
+    const target = {
+        addEventListener: (type, fn) => added.push([type, fn]),
+        removeEventListener: (type, fn) => removed.push([type, fn]),
+    };
+    const { listen } = deployDrop();
+
+    const stop = listen(target);
+    assert.deepEqual(
+        added.map(([type]) => type),
+        ['dragenter', 'dragover', 'dragleave', 'drop'],
+    );
+    assert.deepEqual(removed, []);
+
+    stop();
+    assert.deepEqual(removed, added, 'the same functions come off');
+});
+
+await test('events on the window reach the handlers through listen', () => {
+    const target = new EventTarget();
+    const { listen, calls } = deployDrop();
+    const send = (type, init) =>
+        target.dispatchEvent(Object.assign(new Event(type), init));
+
+    const stop = listen(target);
+    send('dragenter', { dataTransfer: { types: ['Files'] } });
+    assert.deepEqual(calls.changes, [true]);
+
+    stop();
+    send('dragenter', { dataTransfer: { types: ['Files'] } });
+    send('drop', { dataTransfer: { types: ['Files'] } });
+    assert.deepEqual(calls.changes, [true], 'nothing is heard after stop');
 });

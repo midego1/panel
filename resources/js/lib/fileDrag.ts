@@ -73,3 +73,152 @@ export function overlayInset(
 
     return Math.max(0, Math.round(viewportWidth - panel.left));
 }
+
+export type FileDropState = { over: boolean; refused: boolean };
+
+// The drag handling of a drop zone for files, without a framework: `over` is true while a drag with
+// files is above the zone, however many children it crosses. `refused` is true while the drag holds
+// only files the zone can't take (when `imagesOnly`); the drop still reaches `onFiles`, which says
+// why nothing was attached. `onChange` hears
+// every change of the two, so a component can mirror them in refs.
+export function createFileDropZone(
+    onFiles: (files: File[]) => void,
+    options: { imagesOnly?: boolean } = {},
+    onChange: (state: FileDropState) => void = () => {},
+) {
+    const depth = dragDepth();
+    const state: FileDropState = { over: false, refused: false };
+
+    function set(over: boolean, refused: boolean): void {
+        state.over = over;
+        state.refused = refused;
+        onChange({ over, refused });
+    }
+
+    function onDragenter(event: DragEvent): void {
+        if (!carriesFiles(event.dataTransfer?.types)) return;
+        event.preventDefault();
+        depth.enter();
+        set(
+            true,
+            !!options.imagesOnly && onlyNonImages(event.dataTransfer?.items),
+        );
+    }
+
+    function onDragover(event: DragEvent): void {
+        if (!carriesFiles(event.dataTransfer?.types)) return;
+        event.preventDefault();
+        if (event.dataTransfer)
+            event.dataTransfer.dropEffect = state.refused ? 'none' : 'copy';
+        set(true, state.refused);
+    }
+
+    function onDragleave(event: DragEvent): void {
+        if (!carriesFiles(event.dataTransfer?.types)) return;
+        const over = depth.leave();
+        set(over, over && state.refused);
+    }
+
+    function onDrop(event: DragEvent): void {
+        depth.reset();
+        set(false, false);
+        if (!carriesFiles(event.dataTransfer?.types)) return;
+        event.preventDefault();
+        onFiles(Array.from(event.dataTransfer?.files ?? []));
+    }
+
+    return {
+        get over(): boolean {
+            return state.over;
+        },
+        get refused(): boolean {
+            return state.refused;
+        },
+        onDragenter,
+        onDragover,
+        onDragleave,
+        onDrop,
+    };
+}
+
+type DeployDropOptions = {
+    canManage: () => boolean;
+    // Another dialog (like Deploy service, which takes drops itself) keeps its own drops.
+    dialogOpen: () => boolean;
+    // The overlay shows while this is true.
+    onChange: (dragging: boolean) => void;
+    // The page was dropped on: read the files now, the browser only lets a drop handler do that.
+    onDrop: (data: DataTransfer | null) => void;
+};
+
+// The page-wide "Drop to deploy" drag, on the window. The Ask AI panel takes its own drops (as
+// attachments), so nothing here acts on a drag inside it: its enters and leaves are skipped as a
+// pair, and one that slips through (the drag started over the panel, say) ends the overlay
+// instead of leaving it up.
+export function createDeployDrop(options: DeployDropOptions) {
+    const depth = dragDepth();
+    let dragging = false;
+
+    function set(value: boolean): void {
+        if (dragging === value) return;
+        dragging = value;
+        options.onChange(value);
+    }
+
+    function leaveForAssistant(event: DragEvent): boolean {
+        if (!overAssistant(event.target)) return false;
+        depth.reset();
+        set(false);
+
+        return true;
+    }
+
+    function onEnter(event: DragEvent): void {
+        if (!options.canManage() || !carriesFiles(event.dataTransfer?.types))
+            return;
+        if (leaveForAssistant(event)) return;
+        if (!dragging && options.dialogOpen()) return;
+        depth.enter();
+        set(true);
+    }
+
+    function onOver(event: DragEvent): void {
+        if (!dragging) return;
+        if (leaveForAssistant(event)) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    }
+
+    function onLeave(event: DragEvent): void {
+        if (!dragging || overAssistant(event.target)) return;
+        if (!depth.leave()) set(false);
+    }
+
+    function onDrop(event: DragEvent): void {
+        if (!dragging) return;
+        depth.reset();
+        set(false);
+        if (event.defaultPrevented || overAssistant(event.target)) return;
+        event.preventDefault();
+        options.onDrop(event.dataTransfer);
+    }
+
+    // Listens on the window; the returned function takes every listener off again.
+    function listen(target: EventTarget): () => void {
+        const listeners: [string, (event: DragEvent) => void][] = [
+            ['dragenter', onEnter],
+            ['dragover', onOver],
+            ['dragleave', onLeave],
+            ['drop', onDrop],
+        ];
+        for (const [type, listener] of listeners)
+            target.addEventListener(type, listener as EventListener);
+
+        return () => {
+            for (const [type, listener] of listeners)
+                target.removeEventListener(type, listener as EventListener);
+        };
+    }
+
+    return { onEnter, onOver, onLeave, onDrop, listen };
+}
