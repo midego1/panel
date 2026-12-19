@@ -416,6 +416,7 @@ await test('only a stored light, dark or system mode moves a second tab, and not
     );
 
     // Other keys, a cleared storage and a corrupt value are left alone.
+    storage.set('appearance', 'purple');
     const other = (key, newValue) =>
         window.dispatchEvent(
             Object.assign(new Event('storage'), { key, newValue }),
@@ -463,13 +464,24 @@ function productionTab(initial) {
             () => storage.get('appearance') ?? null,
             () => tab.shown,
         );
-    follow(initial, current, (mode) => {
-        if (tab.saving === 0) {
-            tab.shown = mode;
-            storage.set('appearance', mode);
-            tab.applied.push(mode);
-        }
-    });
+    follow(
+        initial,
+        current,
+        (mode) => {
+            if (tab.saving === 0) {
+                tab.shown = mode;
+                storage.set('appearance', mode);
+                tab.applied.push(mode);
+            }
+        },
+        // A mode another tab saved is already in storage: show it, write nothing.
+        (mode) => {
+            if (tab.saving === 0) {
+                tab.shown = mode;
+                tab.applied.push(mode);
+            }
+        },
+    );
     tab.applied.length = 0;
 
     return tab;
@@ -515,4 +527,152 @@ await test('a tab that never heard another tab’s save catches up on its next p
     // Once it shows the saved mode, more pages leave it alone.
     visit('success', page('dark', 2, 1));
     assert.deepEqual(b.applied, ['dark']);
+});
+
+// Two tabs of one browser, each with its own window. The browser queues a storage event
+// for every other tab when a tab changes the stored value, and a tab in the background
+// handles them later, so the events are delivered when the test says so.
+const queue = [];
+const browserTabs = [];
+
+function writeStorage(from, mode) {
+    const before = storage.get('appearance');
+    storage.set('appearance', mode);
+    from.writes.push(mode);
+
+    // Setting the value it already holds fires nothing.
+    if (before !== mode) {
+        browserTabs
+            .filter((other) => other !== from)
+            .forEach((other) => queue.push({ tab: other, newValue: mode }));
+    }
+}
+
+/** Handles the queued events and says whether it ran out of them (it gives up on a loop). */
+function deliverEvents(limit = 40) {
+    for (let n = 0; queue.length > 0 && n < limit; n++) {
+        const { tab, newValue } = queue.shift();
+        tab.heard++;
+        withWindow(tab.window, () =>
+            tab.window.dispatchEvent(
+                Object.assign(new Event('storage'), {
+                    key: 'appearance',
+                    newValue,
+                }),
+            ),
+        );
+    }
+
+    return queue.length === 0;
+}
+
+function withWindow(own, run) {
+    const outer = globalThis.window;
+    globalThis.window = own;
+    try {
+        return run();
+    } finally {
+        globalThis.window = outer;
+    }
+}
+
+function browserTab(initial) {
+    const tab = {
+        window: new EventTarget(),
+        shown: storage.get('appearance') ?? 'system',
+        saving: 0,
+        heard: 0,
+        writes: [],
+    };
+    const current = () =>
+        storedWhileShown(
+            () => storage.get('appearance') ?? null,
+            () => tab.shown,
+        );
+    const stop = withWindow(tab.window, () =>
+        followSavedAppearance(
+            initial,
+            current,
+            (mode) => {
+                if (tab.saving === 0) {
+                    tab.shown = mode;
+                    writeStorage(tab, mode);
+                }
+            },
+            (mode) => {
+                if (tab.saving === 0) {
+                    tab.shown = mode;
+                }
+            },
+        ),
+    );
+    tabs.push(() => withWindow(tab.window, stop));
+    browserTabs.push(tab);
+    tab.pick = (mode) => {
+        tab.shown = mode;
+        writeStorage(tab, mode);
+    };
+
+    return tab;
+}
+
+const resetBrowser = () => {
+    reset();
+    queue.length = 0;
+    browserTabs.length = 0;
+};
+
+await test('a background tab that gets queued changes ends on what storage holds and writes nothing back', () => {
+    resetBrowser();
+    storage.set('appearance', 'light');
+    const a = browserTab(page('light', 1, 1));
+    const b = browserTab(page('light', 1, 1));
+
+    // Tab A picked dark and then light while tab B was in the background: both events
+    // wait in B's queue, and storage already holds light.
+    queue.push({ tab: b, newValue: 'dark' }, { tab: b, newValue: 'light' });
+    assert.equal(deliverEvents(), true);
+
+    assert.equal(b.shown, 'light');
+    assert.deepEqual(b.writes, []);
+    assert.equal(storage.get('appearance'), 'light');
+
+    // Nothing went back to tab A, so nothing is left to repeat.
+    assert.equal(a.heard, 0);
+    assert.equal(a.shown, 'light');
+    assert.equal(b.heard, 2);
+});
+
+await test('an event that is older than what storage holds can’t move a tab off the stored mode', () => {
+    resetBrowser();
+    storage.set('appearance', 'light');
+    const b = browserTab(page('light', 1, 1));
+
+    queue.push({ tab: b, newValue: 'dark' });
+    assert.equal(deliverEvents(), true);
+
+    assert.equal(b.shown, 'light');
+    assert.deepEqual(b.writes, []);
+});
+
+await test('two View as tabs that change the mode quickly settle without a save guard', () => {
+    resetBrowser();
+    storage.set('appearance', 'light');
+    const viewingAs = (props) => ({ ...props, viewingAs: { name: 'Sam' } });
+    const a = browserTab(viewingAs(page('light', 5, 77)));
+    const b = browserTab(viewingAs(page('light', 5, 77)));
+
+    // Nothing is saving on the server while viewing as someone, so each pick applies.
+    a.pick('dark');
+    a.pick('light');
+    assert.equal(deliverEvents(), true);
+
+    assert.equal(a.shown, 'light');
+    assert.equal(b.shown, 'light');
+    assert.equal(storage.get('appearance'), 'light');
+
+    // Tab B only showed what A stored: it wrote nothing and sent nothing back.
+    assert.deepEqual(b.writes, []);
+    assert.equal(a.heard, 0);
+    assert.deepEqual([...storage.keys()], ['appearance']);
 });

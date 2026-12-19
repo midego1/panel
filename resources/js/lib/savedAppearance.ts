@@ -154,12 +154,15 @@ export function savedAppearanceSync(
  * Calls apply with the mode saved on the account whenever a page brings one this
  * browser isn't using: on load, on every visit, and on partial reloads such as the
  * one Ask AI makes after set_appearance_mode, and when another tab saves a mode.
- * Returns a function that stops it.
+ * Another tab's save is already in storage, so it goes to show, which must not write
+ * storage back: a write would send an event to the other tab, which could repeat
+ * changes it has already moved past. Returns a function that stops it.
  */
 export function followSavedAppearance(
     initial: Record<string, unknown>,
     current: () => Appearance | null,
     apply: (mode: Appearance) => void,
+    show: (mode: Appearance) => void = apply,
 ): () => void {
     const sync = savedAppearanceSync(current, apply);
 
@@ -180,10 +183,24 @@ export function followSavedAppearance(
     );
 
     // Another tab of this browser saved a mode. Storage already holds it, so a page
-    // compared against storage would never move this tab: go by the event instead.
+    // compared against storage would never move this tab: show it instead. Events can
+    // queue up while the tab is in the background, so this goes by what storage holds
+    // now, not by the value the event carried, which a later save may have replaced.
     const onStorage = (event: StorageEvent) => {
-        if (event.key === 'appearance' && isAppearance(event.newValue)) {
-            apply(event.newValue);
+        if (event.key !== 'appearance') {
+            return;
+        }
+
+        let mode: string | null = null;
+
+        try {
+            mode = localStorage.getItem('appearance');
+        } catch {
+            // Blocked storage: there is nothing to follow.
+        }
+
+        if (isAppearance(mode)) {
+            show(mode);
         }
     };
     window.addEventListener('storage', onStorage);
