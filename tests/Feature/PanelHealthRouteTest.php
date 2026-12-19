@@ -76,6 +76,12 @@ test('a status page on its own hostname answers the probe too', function () {
     $this->get('https://status.acme.test/_health')->assertOk()->assertExactJson(['ok' => true]);
 });
 
-test('no saved path can be the probe path', function () {
-    expect(preg_match('/^[a-z0-9][a-z0-9-]{0,39}$/', ltrim(PanelHealthController::PATH, '/')))->toBe(0);
+test('the probe path cannot be saved as a status page path', function () {
+    $workspace = Workspace::factory()->onPlan(Plan::Business)->create(['slug' => 'acme']);
+
+    $this->actingAs($workspace->owner)
+        ->post(Dashboard::url('acme', '/settings/domains'), ['purpose' => WorkspaceDomain::STATUS, 'path' => PanelHealthController::PATH])
+        ->assertSessionHasErrors(['path' => 'Use a short path of letters, numbers and dashes, like status, that the dashboard doesn’t use.']);
+
+    expect($workspace->domains()->count())->toBe(0);
 });
