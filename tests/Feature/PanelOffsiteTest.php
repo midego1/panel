@@ -12,6 +12,7 @@ use App\Support\Updates\PanelBackupCipher;
 use App\Support\Updates\PanelBackups;
 use App\Support\Updates\PanelOffsite;
 use App\Support\Updates\WholeTar;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -284,6 +285,78 @@ test('finishing an upload is tried again, so the parts already sent aren’t was
         ->and($puts->count())->toBe($puts->unique()->count());
 });
 
+test('starting an upload is tried again, like each part', function () {
+    $bucket = FakeS3Bucket::fake();
+    $made = PanelBackupCipher::makeKey();
+    $offsite = new PanelOffsite(app(HostResolver::class), 64 * 1024);
+    $start = 'POST /backups/serveros-panel/install-1/20261203-031700.tar.enc?uploads=';
+    $bucket->fail = fn () => end($bucket->requests) === $start && count(array_keys($bucket->requests, $start)) === 1 ? Http::response('<Error><Code>InternalError</Code></Error>', 500) : null;
+
+    $data = SealedBackups::tar(random_bytes(200 * 1024));
+    $sent = $offsite->send(SealedBackups::stream($data), offsiteDestination(Workspace::factory()->create())->settings, $made['public'], PanelOffsite::folder('install-1'), '20261203-031700');
+    expect(SealedBackups::open($bucket->objects[$sent['key']], $made['key']))->toBe($data)
+        ->and(array_keys($bucket->requests, $start))->toHaveCount(2)
+        ->and(collect($bucket->requests)->filter(fn ($r) => str_starts_with($r, 'DELETE')))->toBeEmpty();
+});
+
+test('an upload that finished while its answer was lost counts as sent, and isn’t called off', function () {
+    $bucket = FakeS3Bucket::fake();
+    $made = PanelBackupCipher::makeKey();
+    $settings = offsiteDestination(Workspace::factory()->create())->settings;
+    $offsite = new PanelOffsite(app(HostResolver::class), 64 * 1024);
+    $key = 'backups/serveros-panel/install-1/20261203-031700.tar.enc';
+    $finish = "POST /{$key}?uploadId=upload-0";
+    $bucket->fail = function () use ($bucket, $finish, $key) {
+        if (end($bucket->requests) !== $finish || count(array_keys($bucket->requests, $finish)) > 1) {
+            return null;
+        }
+        // The bucket puts the parts together, but its answer never arrives; trying again gets NoSuchUpload.
+        $parts = $bucket->uploads['upload-0'];
+        ksort($parts);
+        $bucket->objects[$key] = implode('', $parts);
+        unset($bucket->uploads['upload-0']);
+
+        return Http::failedConnection();
+    };
+
+    $data = SealedBackups::tar(random_bytes(200 * 1024));
+    $sent = $offsite->send(SealedBackups::stream($data), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261203-031700');
+    expect($sent['key'])->toBe($key)
+        ->and(SealedBackups::open($bucket->objects[$key], $made['key']))->toBe($data)
+        ->and(array_keys($bucket->requests, $finish))->toHaveCount(3)
+        ->and(collect($bucket->requests)->contains(fn ($r) => str_starts_with($r, 'GET ')))->toBeTrue()
+        ->and(collect($bucket->requests)->filter(fn ($r) => str_starts_with($r, 'DELETE')))->toBeEmpty();
+
+    // Finishing fails every time and the backup isn't there at its size: the upload is called
+    // off, with finishing's own error, even when the list fails too.
+    $next = 'backups/serveros-panel/install-1/20261204-031700.tar.enc';
+    $finishFails = fn (Request $request, array $query) => $request->method() === 'POST' && isset($query['uploadId']) ? Http::response('<Error><Code>InternalError</Code></Error>', 500) : null;
+    foreach ([
+        [[$next.'.old' => str_repeat('x', strlen($bucket->objects[$key]))], $finishFails],
+        [[$next => 'an older one, of another size'], $finishFails],
+        [[], fn (Request $request, array $query) => $request->method() === 'GET' ? Http::response('<Error><Code>AccessDenied</Code></Error>', 403) : $finishFails($request, $query)],
+    ] as [$there, $fail]) {
+        [$bucket->objects, $bucket->requests, $bucket->fail] = [$there, [], $fail];
+        expect(fn () => $offsite->send(SealedBackups::stream($data), $settings, $made['public'], PanelOffsite::folder('install-1'), '20261204-031700'))
+            ->toThrow(RuntimeException::class, 'The storage answered HTTP 500.');
+        expect($bucket->objects)->toBe($there)
+            ->and($bucket->requests)->toContain('GET /?list-type=2&prefix='.rawurlencode($next))
+            ->and(collect($bucket->requests)->contains(fn ($r) => str_starts_with($r, "DELETE /{$next}?uploadId=")))->toBeTrue()
+            ->and($bucket->uploads)->toBe([]);
+    }
+});
+
+test('discarding a backup is tried again, so one passing error doesn’t leave it there', function () {
+    $bucket = FakeS3Bucket::fake();
+    $key = 'backups/serveros-panel/install-1/20261203-031700.tar.enc';
+    $bucket->objects = [$key => 'a backup'];
+    $bucket->fail = fn () => count($bucket->requests) === 1 ? Http::response('<Error><Code>ServiceUnavailable</Code></Error>', 503) : null;
+
+    (new PanelOffsite(app(HostResolver::class)))->discard(offsiteDestination(Workspace::factory()->create())->settings, PanelOffsite::folder('install-1'), '20261203-031700');
+    expect($bucket->objects)->toBe([])
+        ->and($bucket->requests)->toBe(["DELETE /{$key}", "DELETE /{$key}"]);
+});
+
 test('a backup that doesn’t get there removes nothing, and a part that fails, however it fails, calls the upload off', function () {
     $bucket = FakeS3Bucket::fake();
     $made = PanelBackupCipher::makeKey();
@@ -305,4 +378,84 @@ test('a backup that doesn’t get there removes nothing, and a part that fails, 
 
     expect(fn () => $offsite->send(SealedBackups::stream(SealedBackups::tar('x')), $settings, $made['public'], PanelOffsite::folder('install-1'), '../etc'))
         ->toThrow(RuntimeException::class, '../etc isn’t a backup’s name.');
+});
+
+test('a backup that was sent is discarded alone, and every other object stays', function () {
+    $bucket = FakeS3Bucket::fake();
+    $made = PanelBackupCipher::makeKey();
+    $settings = offsiteDestination(Workspace::factory()->create(), prefix: 'team')->settings;
+    $bucket->objects = [
+        'team/serveros-panel/install-1/20261101-031700.tar.enc' => 'an older backup',
+        'team/serveros-panel/install-1/notes.txt' => 'not a backup',
+        'team/serveros-panel/install-10/20261203-031700.tar.enc' => 'another install, same name',
+        'team/acme/game-box/docker-mc/snapshot.tar.gz' => 'a machine backup',
+    ];
+    $others = $bucket->objects;
+    $offsite = new PanelOffsite(app(HostResolver::class), 64 * 1024);
+    $folder = PanelOffsite::folder('install-1');
+
+    $kept = SealedBackups::tar('the backup that was read whole');
+    $bad = SealedBackups::tar('the backup that wasn’t');
+    $offsite->send(SealedBackups::stream($kept), $settings, $made['public'], $folder, '20261202-031700');
+    $sent = $offsite->send(SealedBackups::stream($bad), $settings, $made['public'], $folder, '20261203-031700');
+    expect($bucket->objects)->toHaveCount(6)->toHaveKey($sent['key']);
+
+    $bucket->requests = [];
+    $offsite->discard($settings, $folder, '20261203-031700');
+
+    expect($bucket->requests)->toBe(['DELETE /team/serveros-panel/install-1/20261203-031700.tar.enc'])
+        ->and($bucket->objects)->not->toHaveKey($sent['key'])
+        ->and(array_keys($bucket->objects))->toEqualCanonicalizing([...array_keys($others), 'team/serveros-panel/install-1/20261202-031700.tar.enc'])
+        ->and(array_intersect_key($bucket->objects, $others))->toBe($others)
+        ->and(SealedBackups::open($bucket->objects['team/serveros-panel/install-1/20261202-031700.tar.enc'], $made['key']))->toBe($kept);
+});
+
+test('discarding a backup that isn’t there removes nothing and isn’t an error', function () {
+    $bucket = FakeS3Bucket::fake();
+    $settings = offsiteDestination(Workspace::factory()->create())->settings;
+    $bucket->objects = [
+        'backups/serveros-panel/install-1/20261202-031700.tar.enc' => 'a backup',
+        'backups/serveros-panel/install-10/20261203-031700.tar.enc' => 'another install, same name',
+    ];
+    $before = $bucket->objects;
+
+    // Without a prefix the key starts at the folder, and S3 answers 204 for a key that isn't there.
+    $settings['prefix'] = '';
+    (new PanelOffsite(app(HostResolver::class)))->discard($settings, PanelOffsite::folder('install-1'), '20261203-031700');
+    expect($bucket->requests)->toBe(['DELETE /serveros-panel/install-1/20261203-031700.tar.enc']);
+
+    $settings['prefix'] = 'backups';
+    (new PanelOffsite(app(HostResolver::class)))->discard($settings, PanelOffsite::folder('install-1'), '20261203-031700');
+    expect($bucket->objects)->toBe($before);
+});
+
+test('a backup is only discarded by its own name, and the bucket’s errors are said, not swallowed', function () {
+    $bucket = FakeS3Bucket::fake();
+    $settings = offsiteDestination(Workspace::factory()->create())->settings;
+    $key = 'backups/serveros-panel/install-1/20261203-031700.tar.enc';
+    $bucket->objects = [$key => 'a backup'];
+    $offsite = new PanelOffsite(app(HostResolver::class));
+    $folder = PanelOffsite::folder('install-1');
+
+    // Not a backup's name: nothing is asked of the bucket, so a folder or a path can't be removed.
+    foreach (['../etc', '20261203-031700.tar.enc', '20261203', '', '*'] as $stamp) {
+        expect(fn () => $offsite->discard($settings, $folder, $stamp))
+            ->toThrow(RuntimeException::class, "{$stamp} isn’t a backup’s name.");
+    }
+    expect($bucket->requests)->toBe([]);
+
+    $bucket->fail = fn (Request $request) => $request->method() === 'DELETE' ? Http::response('<Error><Code>AccessDenied</Code></Error>', 403) : null;
+    expect(fn () => $offsite->discard($settings, $folder, '20261203-031700'))
+        ->toThrow(RuntimeException::class, 'The keys can\'t write to panel-test.');
+
+    $bucket->fail = fn (Request $request) => $request->method() === 'DELETE' ? Http::response('<Error><Code>NoSuchBucket</Code></Error>', 404) : null;
+    expect(fn () => $offsite->discard($settings, $folder, '20261203-031700'))
+        ->toThrow(RuntimeException::class, 'There\'s no bucket called panel-test there.');
+
+    $bucket->fail = fn () => throw new ConnectionException('timed out');
+    expect(fn () => $offsite->discard($settings, $folder, '20261203-031700'))
+        ->toThrow(RuntimeException::class, 'Couldn\'t reach storage.example.com.');
+
+    // Each failed answer left the backup where it was.
+    expect($bucket->objects)->toBe([$key => 'a backup']);
 });
