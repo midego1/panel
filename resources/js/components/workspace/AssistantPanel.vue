@@ -20,6 +20,7 @@ import {
     computed,
     nextTick,
     onBeforeUnmount,
+    onMounted,
     ref,
     useTemplateRef,
     watch,
@@ -29,6 +30,7 @@ import type { AssistantStep } from '@/composables/useAssistant';
 import { useAssistant } from '@/composables/useAssistant';
 import { useFileDrop } from '@/composables/useFileDrop';
 import AssistantModelPicker from '@/components/workspace/AssistantModelPicker.vue';
+import { listenForAssistantDrops } from '@/lib/fileDrag';
 import { imageForAi } from '@/lib/imageForAi';
 import { attachImages } from '@/lib/imageAttach';
 import { createCodeCopier, showAnswer } from '@/lib/codeCopy';
@@ -156,15 +158,18 @@ function onPaste(event: ClipboardEvent) {
     void attach(files);
 }
 
-// Dropped anywhere on the panel; the page's deploy drop leaves this panel alone.
+// Dropped anywhere on the panel or in the gap beside it; the page's deploy drop leaves both alone.
+const panel = useTemplateRef<HTMLElement>('panel');
 const {
     over: dropping,
     refused: dropRefused,
-    onDragenter,
-    onDragover,
-    onDragleave,
-    onDrop,
+    listen,
 } = useFileDrop((files) => void attach(files), { imagesOnly: true });
+let stopDrops: (() => void) | undefined;
+onMounted(() => {
+    if (panel.value) stopDrops = listenForAssistantDrops(panel.value, listen);
+});
+onBeforeUnmount(() => stopDrops?.());
 
 function onKeydown(event: KeyboardEvent) {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -316,13 +321,9 @@ const focusRing =
 
 <template>
     <section
+        ref="panel"
         class="relative isolate flex h-full min-h-0 flex-col overflow-hidden font-ui text-(--ds-text)"
         :aria-label="$t('Ask AI')"
-        data-assistant-drop
-        @dragenter="onDragenter"
-        @dragover="onDragover"
-        @dragleave="onDragleave"
-        @drop="onDrop"
     >
         <div
             class="assistant-glow pointer-events-none absolute inset-0 -z-10"

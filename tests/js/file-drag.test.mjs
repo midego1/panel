@@ -5,6 +5,7 @@ import {
     createDeployDrop,
     createFileDropZone,
     dragDepth,
+    listenForAssistantDrops,
     onlyNonImages,
     overAssistant,
     overlayInset,
@@ -537,4 +538,109 @@ await test('a zone that takes any file does not refuse a zip', () => {
     assert.equal(zone.over, true);
     assert.equal(zone.refused, false);
     assert.equal(over.dataTransfer.dropEffect, 'copy');
+});
+
+// Elements that bubble the way the DOM does, for the column Ask AI sits in and what is around it.
+function element(parent = null, attributes = {}) {
+    const listeners = new Map();
+    const node = {
+        parent,
+        attributes: new Map(Object.entries(attributes)),
+        setAttribute: (name, value) => node.attributes.set(name, value),
+        removeAttribute: (name) => node.attributes.delete(name),
+        matches: (selector) =>
+            selector.split(',').some((part) => {
+                const [, id, name] = part.trim().match(/^#(.+)$|^\[(.+)\]$/);
+
+                return id
+                    ? node.attributes.get('id') === id
+                    : node.attributes.has(name);
+            }),
+        closest: (selector) =>
+            node.matches(selector)
+                ? node
+                : (node.parent?.closest(selector) ?? null),
+        addEventListener: (type, fn) =>
+            listeners.set(type, [...(listeners.get(type) ?? []), fn]),
+        removeEventListener: (type, fn) =>
+            listeners.set(
+                type,
+                (listeners.get(type) ?? []).filter((other) => other !== fn),
+            ),
+        // Fires on this element and on every one above it.
+        send(type, event) {
+            event.target = node;
+            for (let at = node; at; at = at.parent)
+                at.heard(type).forEach((fn) => fn(event));
+
+            return event;
+        },
+        heard: (type) => listeners.get(type) ?? [],
+    };
+
+    return node;
+}
+
+// The layout: the window, the page, and the Ask AI column with the panel inset from its edge.
+function layout(columnAttributes) {
+    const window = element();
+    const page = element(window);
+    const column = element(window, columnAttributes);
+    const panel = element(element(column));
+    const got = [];
+    const zone = createFileDropZone((files) => got.push(files), {
+        imagesOnly: true,
+    });
+    const deploy = deployDrop();
+    deploy.listen(window);
+    const stop = listenForAssistantDrops(panel, zone.listen);
+
+    return { page, column, panel, zone, got, deploy, stop };
+}
+
+await test('a drop in the gap beside the Ask AI panel attaches and never opens deploy', () => {
+    const { page, column, panel, zone, got, deploy } = layout({
+        id: 'assistant-panel',
+    });
+    const files = [image()];
+    const event = () => drag({ files, items: asItems(files) });
+
+    page.send('dragenter', event());
+    assert.deepEqual(deploy.calls.changes, [true]);
+
+    // Into the 8px gap: the column itself is the target, outside the panel inside it.
+    column.send('dragenter', event());
+    page.send('dragleave', event());
+    assert.deepEqual(deploy.calls.changes, [true, false]);
+    assert.equal(zone.over, true);
+
+    // Across the panel's edge and back, then dropped in the gap.
+    panel.send('dragenter', event());
+    column.send('dragleave', event());
+    column.send('dragenter', event());
+    panel.send('dragleave', event());
+    assert.equal(zone.over, true);
+
+    const over = column.send('dragover', event());
+    assert.equal(over.dataTransfer.dropEffect, 'copy');
+    const drop = column.send('drop', event());
+
+    assert.deepEqual(got, [files]);
+    assert.deepEqual(deploy.calls.dropped, []);
+    assert.equal(drop.defaultPrevented, true, 'the browser does not open it');
+    assert.equal(zone.over, false);
+});
+
+await test('the mobile sheet is the drop zone, and closing the panel takes it away', () => {
+    const { column, got, stop } = layout({ 'data-assistant-sheet': '' });
+    const files = [image()];
+
+    column.send('drop', drag({ files }));
+    assert.deepEqual(got, [files]);
+    assert.equal(overAssistant(column), true);
+
+    stop();
+    column.send('drop', drag({ files }));
+    assert.equal(got.length, 1, 'no listener is left behind');
+    assert.equal(overAssistant(column), false, 'nor the mark');
 });

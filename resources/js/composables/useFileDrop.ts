@@ -2,7 +2,7 @@ import { ref } from 'vue';
 import { createFileDropZone } from '@/lib/fileDrag';
 
 // A drop zone for files: `over` is true while a drag with files is above it, however many
-// children it crosses. Hand the handlers to the zone's root element. `refused` is true while the
+// children it crosses. Give `listen` the zone's element. `refused` is true while the
 // drag holds only files this zone can't take (when `imagesOnly`). The drag logic is in
 // createFileDropZone; this only mirrors its state in refs.
 export function useFileDrop(
@@ -16,12 +16,5 @@ export function useFileDrop(
         refused.value = state.refused;
     });
 
-    return {
-        over,
-        refused,
-        onDragenter: zone.onDragenter,
-        onDragover: zone.onDragover,
-        onDragleave: zone.onDragleave,
-        onDrop: zone.onDrop,
-    };
+    return { over, refused, listen: zone.listen };
 }

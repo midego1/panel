@@ -3,6 +3,50 @@
 
 export const ASSISTANT_DROP = 'data-assistant-drop';
 
+// The column Ask AI sits in: the sidebar, with its gap to the page, or the mobile sheet.
+const ASSISTANT_COLUMN = '#assistant-panel, [data-assistant-sheet]';
+
+type DragHandlers = Record<
+    'onDragenter' | 'onDragover' | 'onDragleave' | 'onDrop',
+    (event: DragEvent) => void
+>;
+
+// Puts the drag handlers on `target`; the returned function takes every one off again.
+function listenForDrags(
+    target: EventTarget,
+    handlers: DragHandlers,
+): () => void {
+    const listeners: [string, (event: DragEvent) => void][] = [
+        ['dragenter', handlers.onDragenter],
+        ['dragover', handlers.onDragover],
+        ['dragleave', handlers.onDragleave],
+        ['drop', handlers.onDrop],
+    ];
+    for (const [type, listener] of listeners)
+        target.addEventListener(type, listener as EventListener);
+
+    return () => {
+        for (const [type, listener] of listeners)
+            target.removeEventListener(type, listener as EventListener);
+    };
+}
+
+// Makes the whole column around the Ask AI panel its drop zone, so a drop in the gap beside the
+// panel attaches too instead of falling through to deploy. `listen` is the zone's own.
+export function listenForAssistantDrops(
+    panel: Element,
+    listen: (target: EventTarget) => () => void,
+): () => void {
+    const column = panel.closest(ASSISTANT_COLUMN) ?? panel;
+    column.setAttribute(ASSISTANT_DROP, '');
+    const stop = listen(column);
+
+    return () => {
+        stop();
+        column.removeAttribute(ASSISTANT_DROP);
+    };
+}
+
 export function carriesFiles(
     types: Iterable<string> | null | undefined,
 ): boolean {
@@ -127,6 +171,15 @@ export function createFileDropZone(
         onFiles(Array.from(event.dataTransfer?.files ?? []));
     }
 
+    function listen(target: EventTarget): () => void {
+        return listenForDrags(target, {
+            onDragenter,
+            onDragover,
+            onDragleave,
+            onDrop,
+        });
+    }
+
     return {
         get over(): boolean {
             return state.over;
@@ -138,6 +191,7 @@ export function createFileDropZone(
         onDragover,
         onDragleave,
         onDrop,
+        listen,
     };
 }
 
@@ -205,19 +259,12 @@ export function createDeployDrop(options: DeployDropOptions) {
 
     // Listens on the window; the returned function takes every listener off again.
     function listen(target: EventTarget): () => void {
-        const listeners: [string, (event: DragEvent) => void][] = [
-            ['dragenter', onEnter],
-            ['dragover', onOver],
-            ['dragleave', onLeave],
-            ['drop', onDrop],
-        ];
-        for (const [type, listener] of listeners)
-            target.addEventListener(type, listener as EventListener);
-
-        return () => {
-            for (const [type, listener] of listeners)
-                target.removeEventListener(type, listener as EventListener);
-        };
+        return listenForDrags(target, {
+            onDragenter: onEnter,
+            onDragover: onOver,
+            onDragleave: onLeave,
+            onDrop,
+        });
     }
 
     return { onEnter, onOver, onLeave, onDrop, listen };
