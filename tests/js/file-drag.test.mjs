@@ -679,6 +679,62 @@ await test('a drop in the gap beside the Ask AI panel attaches and never opens d
     assert.equal(zone.over, false);
 });
 
+// What the browser does with a drag over an element: it fires the drop only when the last dragover
+// was cancelled and left a dropEffect other than 'none'. Anything else ends in a dragleave.
+function dragAndDrop(target, files) {
+    const event = () => drag({ files, items: asItems(files) });
+    target.send('dragenter', event());
+    const over = target.send('dragover', event());
+    if (!over.defaultPrevented || over.dataTransfer.dropEffect === 'none') {
+        target.send('dragleave', event());
+
+        return false;
+    }
+    target.send('drop', event());
+
+    return true;
+}
+
+await test('a zip dragged over the Ask AI panel is dropped, and the note says only images can be attached', async () => {
+    const { column, panel, zone, got } = layout({ id: 'assistant-panel' });
+    const files = [zip()];
+    const read = async (file) => `data:${file.name}`;
+    const attached = [];
+
+    for (const target of [panel, column]) {
+        got.length = 0;
+
+        // Over the zip the panel says it is refused, but the drop is still taken.
+        target.send('dragenter', drag({ files, items: asItems(files) }));
+        assert.equal(zone.over, true);
+        assert.equal(zone.refused, true);
+        assert.equal(dragAndDrop(target, files), true, 'the drop arrives');
+        assert.equal(got.length, 1);
+        assert.equal(zone.over, false);
+        assert.equal(zone.refused, false);
+
+        // What the panel does with the drop: nothing is attached and the note says why.
+        assert.equal(
+            await attachImages(got[0], into(attached), 4, read),
+            'only-images',
+        );
+    }
+    assert.deepEqual(attached, []);
+});
+
+await test('a zip dragged together with an image is dropped and only the image goes in', async () => {
+    const { column, got } = layout({ id: 'assistant-panel' });
+    const files = [zip(), image('b.png')];
+    const attached = [];
+
+    assert.equal(dragAndDrop(column, files), true);
+    assert.equal(
+        await attachImages(got[0], into(attached), 4, async (f) => f.name),
+        null,
+    );
+    assert.deepEqual(attached, ['b.png']);
+});
+
 await test('the mobile sheet is the drop zone, and closing the panel takes it away', () => {
     const { column, got, stop } = layout({ 'data-assistant-sheet': '' });
     const files = [image()];
