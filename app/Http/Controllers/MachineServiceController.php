@@ -34,6 +34,7 @@ use App\Support\Deploys\SiteSwitches;
 use App\Support\Files\FileJobs;
 use App\Support\Integrations\Cloudflare\CloudflareDns;
 use App\Support\Integrations\DockerHub\DockerHubApps;
+use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Integrations\Sentry\SentryReleases;
 use App\Support\Logs\LogStore;
@@ -171,9 +172,7 @@ class MachineServiceController extends Controller
                 'site' => SiteSwitches::props($machine, (string) $deploy->service, (array) ($deploy->command['job']['domains'] ?? [])),
                 'traffic' => SiteTraffic::state($machine, (string) $deploy->service, (array) ($deploy->command['job']['domains'] ?? [])),
                 'limits' => AppVersionController::limitsProps($machine, $deploy),
-                // From the release that's live: after a rollback, its settings, not the last deploy's.
-                'secrets' => ($release = AppNodes::liveRelease($machine, (string) $deploy->service)) === null ? null
-                    : SecretRotation::forApp($machine, (string) $deploy->service, (array) ($release['spec']['env'] ?? []), $release['id']),
+                'secrets' => self::secretsProps($workspace, $machine, (string) $deploy->service),
                 'versions' => array_map(fn (array $v) => [
                     'id' => $v['job']->id,
                     'commit' => $v['commit'],
@@ -235,6 +234,23 @@ class MachineServiceController extends Controller
         }
 
         return null;
+    }
+
+    /**
+     * The app's Secrets card, from the release that's live: after a rollback,
+     * its settings, not the last deploy's. Null without an OpenBao connected,
+     * and then the release isn't looked up at all.
+     *
+     * @return array{newer: list<string>, gone: list<string>, account: string|null}|null
+     */
+    private static function secretsProps(Workspace $workspace, Machine $machine, string $app): ?array
+    {
+        if (! SecretReferences::usedBy($workspace)) {
+            return null;
+        }
+        $release = AppNodes::liveRelease($machine, $app);
+
+        return $release === null ? null : SecretRotation::forApp($machine, $app, (array) ($release['spec']['env'] ?? []), $release['id']);
     }
 
     /**

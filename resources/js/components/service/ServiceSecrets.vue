@@ -46,7 +46,7 @@ const row =
             <li v-if="secrets.gone.length" :class="row">
                 <span class="min-w-0 flex-1 text-[13px]/5 text-fg-secondary">{{
                     $t(
-                        'A secret this app uses can’t be read in OpenBao (:secrets): its newest version was deleted. Deploying it again fails until there is one to read.',
+                        'A secret this app uses can’t be read in OpenBao (:secrets). Deploying it again fails until there’s a version to read.',
                         { secrets: secrets.gone.join(', ') },
                     )
                 }}</span>
