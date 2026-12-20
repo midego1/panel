@@ -13,7 +13,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import DeployServiceDialog from '@/components/workspace/DeployServiceDialog.vue';
-import { createDeployDrop, overlayInset } from '@/lib/fileDrag';
+import { createDeployDrop, overlayCutout } from '@/lib/fileDrag';
 import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
 import machinesRoutes from '@/routes/workspace/machines';
@@ -43,10 +43,10 @@ const usable = (machine: RailMachine): boolean =>
 
 const dragging = ref(false);
 
-// With Ask AI open the overlay covers only the page to its left, so the panel stays readable and
-// keeps its own drop state. `inset` is how far in from the right edge of the window the overlay stops;
-// it is read from the open panel itself, so it follows the panel being resized or expanded.
-const inset = ref(0);
+// With Ask AI open the overlay leaves the panel's column out, so the panel stays readable and keeps
+// its own drop state. The box is read from the open column itself, so it follows the panel being
+// resized or expanded.
+const cutout = ref<ReturnType<typeof overlayCutout>>(null);
 let panel: HTMLElement | null = null;
 const panelWatcher =
     typeof ResizeObserver === 'undefined'
@@ -55,9 +55,16 @@ const panelWatcher =
 
 function measurePanel(): void {
     const box = panel?.getBoundingClientRect();
-    inset.value = overlayInset(
+    cutout.value = overlayCutout(
         panel && box
-            ? { left: box.left, width: box.width, inert: panel.inert }
+            ? {
+                  left: box.left,
+                  top: box.top,
+                  right: box.right,
+                  bottom: box.bottom,
+                  width: box.width,
+                  inert: panel.inert,
+              }
             : null,
         document.documentElement.clientWidth,
     );
@@ -190,8 +197,8 @@ onBeforeUnmount(() => {
     >
         <div
             v-if="dragging"
-            class="pointer-events-none fixed inset-y-0 left-0 z-[70] flex items-center justify-center bg-black/35 p-6 backdrop-blur-[2px]"
-            :style="{ right: `${inset}px` }"
+            class="pointer-events-none fixed inset-0 z-[70] flex items-center justify-center bg-black/35 p-6 backdrop-blur-[2px]"
+            :style="cutout ?? undefined"
             aria-hidden="true"
         >
             <div

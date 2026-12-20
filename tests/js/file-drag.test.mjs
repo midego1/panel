@@ -8,7 +8,7 @@ import {
     listenForAssistantDrops,
     onlyNonImages,
     overAssistant,
-    overlayInset,
+    overlayCutout,
 } from '../../resources/js/lib/fileDrag.ts';
 import { attachImages } from '../../resources/js/lib/imageAttach.ts';
 
@@ -66,25 +66,71 @@ await test('a drop resets the count', () => {
     assert.equal(depth.active, false);
 });
 
-await test('the deploy overlay stops where the open Ask AI panel starts', () => {
+// The Ask AI column as measured in a 1440x900 window: under the top bar, left of the rail.
+const column = {
+    left: 980,
+    top: 48,
+    right: 1388,
+    bottom: 892,
+    width: 408,
+    inert: false,
+};
+
+// Is this point of the window dimmed by the overlay? Reads the clip-path the way the browser
+// fills it: with evenodd, a point is in when a ray from it crosses an odd number of edges.
+function dimmed(cutout, x, y, width = 1440, height = 900) {
+    const length = (value, whole) =>
+        value.endsWith('%')
+            ? (parseFloat(value) / 100) * whole
+            : parseFloat(value);
+    const points = cutout.clipPath
+        .match(/^polygon\(evenodd, (.+)\)$/)[1]
+        .split(', ')
+        .map((point) => point.split(' '))
+        .map(([px, py]) => [length(px, width), length(py, height)]);
+    let inside = false;
+    points.forEach(([x1, y1], i) => {
+        const [x2, y2] = points[(i + 1) % points.length];
+        if (y1 > y !== y2 > y && x < x1 + ((y - y1) / (y2 - y1)) * (x2 - x1))
+            inside = !inside;
+    });
+
+    return inside;
+}
+
+await test('the deploy overlay leaves out the box of the open Ask AI column and nothing else', () => {
+    const cutout = overlayCutout(column, 1440);
+
+    for (const [spot, x, y] of [
+        ['the column', 1180, 450],
+        ['its gap to the page', 981, 450],
+        ['its top right corner', 1387, 49],
+        ['its bottom left corner', 981, 891],
+    ])
+        assert.equal(dimmed(cutout, x, y), false, spot);
+
+    for (const [spot, x, y] of [
+        ['the page', 500, 450],
+        ['the top bar above the column', 1180, 24],
+        ['the rail beside it', 1415, 450],
+        ['the gutter under it', 1180, 896],
+        ['just left of it', 979, 450],
+        ['just right of it', 1389, 450],
+    ])
+        assert.equal(dimmed(cutout, x, y), true, spot);
+
+    // The card stays left of the column.
+    assert.equal(cutout.paddingRight, 'calc(460px + 1.5rem)');
     assert.equal(
-        overlayInset({ left: 980, width: 408, inert: false }, 1440),
-        460,
-    );
-    assert.equal(
-        overlayInset({ left: 672, width: 716, inert: false }, 1440),
-        768,
+        overlayCutout({ ...column, left: 672, width: 716 }, 1440).paddingRight,
+        'calc(768px + 1.5rem)',
     );
 });
 
 await test('the deploy overlay covers the whole page with no open panel', () => {
-    assert.equal(overlayInset(null, 1440), 0);
-    assert.equal(overlayInset({ left: 1380, width: 8, inert: true }, 1440), 0);
-    assert.equal(overlayInset({ left: 1440, width: 0, inert: false }, 1440), 0);
-    assert.equal(
-        overlayInset({ left: 1500, width: 100, inert: false }, 1440),
-        0,
-    );
+    assert.equal(overlayCutout(null, 1440), null);
+    assert.equal(overlayCutout({ ...column, inert: true }, 1440), null);
+    assert.equal(overlayCutout({ ...column, width: 0 }, 1440), null);
 });
 
 await test('a drag of files that are all known not to be images is refused', () => {
@@ -230,9 +276,11 @@ await test('files that are not images are refused while over an images-only zone
     assert.equal(zone.over, true);
     assert.equal(zone.refused, true);
 
+    // The drop is still accepted: a dropEffect of 'none' would turn it into a dragleave.
     const over = drag({ files, items: asItems(files) });
     zone.onDragover(over);
-    assert.equal(over.dataTransfer.dropEffect, 'none');
+    assert.equal(over.dataTransfer.dropEffect, 'copy');
+    assert.equal(over.defaultPrevented, true);
 
     // Leaving clears the refusal.
     zone.onDragleave(drag());
@@ -643,4 +691,33 @@ await test('the mobile sheet is the drop zone, and closing the panel takes it aw
     column.send('drop', drag({ files }));
     assert.equal(got.length, 1, 'no listener is left behind');
     assert.equal(overAssistant(column), false, 'nor the mark');
+});
+
+await test('a drop on the top bar or the rail beside the Ask AI column deploys, as the dimming says', () => {
+    for (const spot of ['top bar', 'rail']) {
+        const window = element();
+        const around = element(element(window), { 'data-part': spot });
+        const column = element(window, { id: 'assistant-panel' });
+        const zone = createFileDropZone(() => assert.fail('not attached'), {
+            imagesOnly: true,
+        });
+        const deploy = deployDrop();
+        deploy.listen(window);
+        listenForAssistantDrops(element(column), zone.listen);
+        const files = [zip()];
+
+        // Out of the column and onto the bar or the rail: the overlay comes back.
+        column.send('dragenter', drag({ files }));
+        around.send('dragenter', drag({ files }));
+        column.send('dragleave', drag({ files }));
+        assert.deepEqual(deploy.calls.changes, [true], spot);
+
+        const drop = around.send('drop', drag({ files }));
+        assert.equal(deploy.calls.dropped.length, 1, spot);
+        assert.equal(
+            drop.defaultPrevented,
+            true,
+            'the browser does not open it',
+        );
+    }
 });

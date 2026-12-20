@@ -107,24 +107,52 @@ export function dragDepth() {
     };
 }
 
-// How far in from the right edge of the window the deploy overlay stops, so it leaves the open Ask AI
-// panel alone. A closed (inert) or collapsed panel leaves it covering the whole page.
-export function overlayInset(
-    panel: { left: number; width: number; inert: boolean } | null,
+// The open Ask AI column is left out of the deploy overlay: its box and nothing else, so what is
+// above it and beside it is dimmed like the rest of the page, where a drop does deploy. `clipPath`
+// cuts that box out of the full-window overlay, `paddingRight` keeps the card to the left of it.
+// Null with no open panel: the overlay then covers the whole page.
+export function overlayCutout(
+    panel: {
+        left: number;
+        top: number;
+        right: number;
+        bottom: number;
+        width: number;
+        inert: boolean;
+    } | null,
     viewportWidth: number,
-): number {
-    if (!panel || panel.inert || panel.width <= 0) return 0;
+): { clipPath: string; paddingRight: string } | null {
+    if (!panel || panel.inert || panel.width <= 0) return null;
+    const { left, top, right, bottom } = panel;
+    // The window's corners, then the column's: `evenodd` makes the second ring a hole.
+    const points = [
+        '0 0',
+        '100% 0',
+        '100% 100%',
+        '0 100%',
+        '0 0',
+        `${left}px ${top}px`,
+        `${left}px ${bottom}px`,
+        `${right}px ${bottom}px`,
+        `${right}px ${top}px`,
+        `${left}px ${top}px`,
+    ];
 
-    return Math.max(0, Math.round(viewportWidth - panel.left));
+    return {
+        clipPath: `polygon(evenodd, ${points.join(', ')})`,
+        // The overlay's own 1.5rem of padding, on top of what the column takes.
+        paddingRight: `calc(${Math.max(0, viewportWidth - left)}px + 1.5rem)`,
+    };
 }
 
 export type FileDropState = { over: boolean; refused: boolean };
 
 // The drag handling of a drop zone for files, without a framework: `over` is true while a drag with
 // files is above the zone, however many children it crosses. `refused` is true while the drag holds
-// only files the zone can't take (when `imagesOnly`); the drop still reaches `onFiles`, which says
-// why nothing was attached. `onChange` hears
-// every change of the two, so a component can mirror them in refs.
+// only files the zone can't take (when `imagesOnly`). The drop is still accepted, so it reaches
+// `onFiles`, which says why nothing was attached: with a dropEffect of 'none' the browser would
+// send a dragleave instead of the drop. `onChange` hears every change of the two, so a component
+// can mirror them in refs.
 export function createFileDropZone(
     onFiles: (files: File[]) => void,
     options: { imagesOnly?: boolean } = {},
@@ -152,8 +180,7 @@ export function createFileDropZone(
     function onDragover(event: DragEvent): void {
         if (!carriesFiles(event.dataTransfer?.types)) return;
         event.preventDefault();
-        if (event.dataTransfer)
-            event.dataTransfer.dropEffect = state.refused ? 'none' : 'copy';
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
         set(true, state.refused);
     }
 
