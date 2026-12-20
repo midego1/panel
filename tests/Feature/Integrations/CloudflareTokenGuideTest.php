@@ -119,6 +119,13 @@ test('the hint says to add the by-hand permissions before the account and zones,
     $german = Guide::hint([Guide::LOAD_BALANCERS]);
     expect($at($german, 'von Hand'))->toBeLessThan($at($german, 'alle Konten und alle Zonen'))
         ->and($at($german, 'alle Konten und alle Zonen'))->toBeLessThan($at($german, 'Erstellen Sie dann das Token'));
+
+    // A Chinese sentence ends in a full-width 。 that already leaves room: no space goes after it.
+    app()->setLocale('zh-CN');
+    $chinese = Guide::hint([Guide::LOAD_BALANCERS]);
+    expect($chinese)->toStartWith('Cloudflare 会打开并已填好权限。')->not->toContain('。 ')->not->toContain('  ')
+        ->and($at($chinese, '手动'))->toBeLessThan($at($chinese, '所有账户和所有区域'))
+        ->and($at($chinese, '所有账户和所有区域'))->toBeLessThan($at($chinese, '创建令牌'));
 });
 
 test('every key in a link has a documented source, and every permission without one is listed to add by hand', function () {

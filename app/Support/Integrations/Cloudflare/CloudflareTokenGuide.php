@@ -125,14 +125,22 @@ final class CloudflareTokenGuide
     {
         $byHand = self::byHand($extras);
 
-        return implode(' ', array_filter([
+        $sentences = array_filter([
             __('Cloudflare opens with the permissions filled in.'),
             $byHand === [] ? null : __('The link can’t fill in :permissions. Add them by hand in Cloudflare.', ['permissions' => implode(', ', $byHand)]),
             self::needsAccount($extras)
                 ? __('The token is set to all accounts and all zones. Under Policies, set the scope to the account, and to only the zones ServerOS may change.')
                 : __('The token is set to all zones. Under Policies, set the scope to only the zones ServerOS may change.'),
             __('Then create the token. Or copy a prompt for your own AI agent.'),
-        ]));
+        ]);
+
+        // Chinese and Japanese sentences end in a full-width mark that already leaves room, so no space follows it.
+        $hint = '';
+        foreach ($sentences as $sentence) {
+            $hint .= ($hint === '' || preg_match('/[。！？]$/u', $hint) ? '' : ' ').$sentence;
+        }
+
+        return $hint;
     }
 
     /**
