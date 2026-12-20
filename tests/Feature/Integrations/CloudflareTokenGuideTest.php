@@ -89,7 +89,9 @@ test('serverless apps keep Workers Routes in the link, the prompt and the list t
     }
 });
 
-test('the hint names the permissions to add by hand before it says to create the token', function () {
+test('the hint says to add the by-hand permissions before the account and zones, and to create the token last', function () {
+    // The link has no account permission for load balancers, so the account scope only shows up in Cloudflare
+    // once the person has added it by hand: the by-hand line has to come before the line about the scope.
     $hint = Guide::hint([Guide::LOAD_BALANCERS]);
 
     // strpos() returns false for a phrase that is missing, and false sorts below any position, so a missing
@@ -100,9 +102,11 @@ test('the hint names the permissions to add by hand before it says to create the
         return strpos($text, $phrase);
     };
 
-    expect($hint)->toContain('The link can’t fill in Account › Load Balancing: Monitors and Pools › Edit, Zone › Load Balancers › Edit. Add them by hand in Cloudflare.')
-        ->and($at($hint, 'Add them by hand'))->toBeLessThan($at($hint, 'create the token'))
-        ->and($at($hint, 'Zone Resources'))->toBeLessThan($at($hint, 'Add them by hand'))
+    expect($hint)->toStartWith('Cloudflare opens with the permissions filled in. The link can’t fill in Account › Load Balancing: Monitors and Pools › Edit, Zone › Load Balancers › Edit. Add them by hand in Cloudflare. The token is set to all accounts and all zones.')
+        ->and($at($hint, 'filled in'))->toBeLessThan($at($hint, 'Add them by hand'))
+        ->and($at($hint, 'Add them by hand'))->toBeLessThan($at($hint, 'all accounts and all zones'))
+        ->and($at($hint, 'Add them by hand'))->toBeLessThan($at($hint, 'Under Policies'))
+        ->and($at($hint, 'Under Policies'))->toBeLessThan($at($hint, 'create the token'))
         ->and(substr_count($hint, 'create the token'))->toBe(1)
         ->and($hint)->toEndWith('Then create the token. Or copy a prompt for your own AI agent.')
         ->and(Guide::guide()['variants'][Guide::LOAD_BALANCERS.','.Guide::SERVERLESS]['hint'])->toBe(Guide::hint([Guide::LOAD_BALANCERS, Guide::SERVERLESS]));
@@ -113,7 +117,8 @@ test('the hint names the permissions to add by hand before it says to create the
 
     app()->setLocale('de');
     $german = Guide::hint([Guide::LOAD_BALANCERS]);
-    expect($at($german, 'von Hand'))->toBeLessThan($at($german, 'Erstellen Sie dann das Token'));
+    expect($at($german, 'von Hand'))->toBeLessThan($at($german, 'alle Konten und alle Zonen'))
+        ->and($at($german, 'alle Konten und alle Zonen'))->toBeLessThan($at($german, 'Erstellen Sie dann das Token'));
 });
 
 test('every key in a link has a documented source, and every permission without one is listed to add by hand', function () {
@@ -165,22 +170,22 @@ test('the link starts the form on all zones, and the dialog says so and where to
             ->and($query['accountId'])->toBe('*')
             ->and($variant['hint'])->toContain('set to all')
             ->and($variant['hint'])->toContain('all zones')
-            ->and($variant['hint'])->toContain('Zone Resources')
+            ->and($variant['hint'])->toContain('Under Policies, set the scope')
             ->and($variant['hint'])->toContain('only the zones ServerOS may change')
             ->and($variant['hint'])->not->toContain('—');
 
         // With an account permission the form also starts on all accounts.
         if (Guide::needsAccount($extras)) {
             expect($variant['hint'])->toContain('all accounts and all zones')
-                ->and($variant['hint'])->toContain('Under Account Resources, choose the account');
+                ->and($variant['hint'])->toContain('set the scope to the account, and to only the zones');
         } else {
             expect($variant['hint'])->not->toContain('account');
         }
     }
 
     app()->setLocale('de');
-    expect(Guide::hint([]))->toContain('alle Zonen')->toContain('Zone Resources')
-        ->and(Guide::hint([Guide::SERVERLESS]))->toContain('alle Konten und alle Zonen')->toContain('Account Resources');
+    expect(Guide::hint([]))->toContain('alle Zonen')->toContain('Policies')->not->toContain('Zone Resources')
+        ->and(Guide::hint([Guide::SERVERLESS]))->toContain('alle Konten und alle Zonen')->toContain('Policies')->not->toContain('Account Resources');
 });
 
 test('the prompt asks for the right token and holds nothing private', function () {
