@@ -140,11 +140,7 @@ const triggerClass = computed(() =>
 <template>
     <PopoverRoot v-model:open="open">
         <PopoverTrigger as-child :disabled="disabled">
-            <slot
-                name="trigger"
-                :label="chosen?.label ?? modelValue"
-                :open="open"
-            >
+            <slot name="trigger">
                 <button
                     type="button"
                     v-bind="{ ...attrs, class: undefined }"
