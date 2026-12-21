@@ -13,12 +13,15 @@ import aiRoutes from '@/routes/workspace/settings/ai';
 
 const {
     provider,
+    providerName = null,
     models,
     defaultModel = null,
     workspaceSlug,
     disabled = false,
 } = defineProps<{
     provider: string;
+    /** What the provider is called ('OpenRouter'): the search finds its models by it. */
+    providerName?: string | null;
     models: AiModelOption[];
     defaultModel?: string | null;
     workspaceSlug: string;
@@ -55,7 +58,7 @@ const choices = computed(() => {
         });
     }
 
-    return [{ label: null, options: list }];
+    return [{ label: null, name: providerName ?? provider, options: list }];
 });
 
 async function send(): Promise<void> {
