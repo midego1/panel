@@ -14,13 +14,29 @@ export function searchWords(query: string): string[] {
 }
 
 /**
+ * "gpt5" also finds "gpt-5": a dash, dot, underscore or space may sit between
+ * the letters and the number of a word, from the start of a word in the text.
+ * Nothing looser, or "o1" would find "ergo 1.0".
+ */
+function spaced(word: string): RegExp | null {
+    if (!/^[a-z]+\d[a-z\d.]*$/.test(word)) return null;
+    const pattern = word
+        .replaceAll('.', '\\.')
+        .replace(/([a-z])(?=\d)/, '$1[-_. ]?');
+
+    return new RegExp(`(?<![a-z\\d])${pattern}`);
+}
+
+/**
  * Whether a model answers a search: every word has to be somewhere in the
  * texts (its name, its id, its provider), in any order and any case.
  */
 export function matchesModel(words: string[], ...texts: string[]): boolean {
     const text = texts.join(' ').toLowerCase();
 
-    return words.every((word) => text.includes(word));
+    return words.every(
+        (word) => text.includes(word) || spaced(word)?.test(text),
+    );
 }
 
 /**

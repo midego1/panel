@@ -208,7 +208,7 @@ const triggerClass = computed(() =>
 <template>
     <PopoverRoot v-model:open="open">
         <PopoverTrigger as-child :disabled="disabled">
-            <slot name="trigger">
+            <slot name="trigger" :controls="open ? listId : undefined">
                 <button
                     type="button"
                     v-bind="{ ...attrs, class: undefined }"
@@ -217,6 +217,7 @@ const triggerClass = computed(() =>
                     :aria-label="label"
                     role="combobox"
                     aria-haspopup="listbox"
+                    :aria-controls="open ? listId : undefined"
                     data-slot="select-menu-trigger"
                 >
                     <span class="min-w-0 flex-1 truncate">{{

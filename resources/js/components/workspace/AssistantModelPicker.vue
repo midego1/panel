@@ -72,13 +72,14 @@ const focusRing =
         side="top"
         width="w-72"
     >
-        <template #trigger>
+        <template #trigger="{ controls }">
             <button
                 type="button"
                 class="flex h-8 max-w-[220px] min-w-0 cursor-pointer items-center gap-1 rounded-[7px] px-2 text-[12px]/4 text-(--ds-text-muted) hover:bg-(--ds-hover) hover:text-(--ds-text) disabled:cursor-default disabled:opacity-60"
                 :class="focusRing"
                 :disabled="streaming"
                 aria-haspopup="listbox"
+                :aria-controls="controls"
                 :title="$t('Model: :model', { model: current })"
                 :aria-label="$t('Model: :model', { model: current })"
             >
