@@ -50,10 +50,8 @@ await test('a word matches the name or the id, in any case', () => {
     assert.deepEqual(found('QWEN'), ['qwen/qwen3-coder']);
     assert.deepEqual(found('gpt-5'), ['openai/gpt-5']);
     assert.deepEqual(found('Coder'), ['qwen/qwen3-coder']);
-    assert.deepEqual(found('sonnet-5.5'), [
-        'anthropic/claude-sonnet-5.5',
-        'claude-sonnet-5-5',
-    ]);
+    assert.deepEqual(found('sonnet-5.5'), ['anthropic/claude-sonnet-5.5']);
+    assert.deepEqual(found('sonnet-5-5'), ['claude-sonnet-5-5']);
 });
 
 await test('every word has to match, in any order', () => {
@@ -74,13 +72,37 @@ await test('the provider’s name counts, so “sonnet anthropic” and “openr
     ]);
 });
 
-await test('other dashes and dots still find a model: “gpt5” finds gpt-5', () => {
-    assert.deepEqual(found('gpt5'), ['openai/gpt-5']);
-    assert.deepEqual(found('sonnet55'), [
-        'anthropic/claude-sonnet-5.5',
-        'claude-sonnet-5-5',
-    ]);
-    assert.deepEqual(found('gpt6'), []);
+await test('a word has to be in the text as typed: “o1” is not “ergo 1.0”', () => {
+    const list = [
+        {
+            label: null,
+            options: [
+                model('amazon/ergo-1.0', 'Amazon Ergo 1.0'),
+                model('openai/o1', 'OpenAI: o1'),
+            ],
+        },
+    ];
+    const ids = (query) =>
+        filterModelGroups(list, query).flatMap((g) =>
+            g.options.map((o) => o.id),
+        );
+
+    assert.deepEqual(ids('o1'), ['openai/o1']);
+    assert.deepEqual(ids('gpt5'), []);
+    assert.deepEqual(ids('-'), ['amazon/ergo-1.0']);
+});
+
+await test('a group’s name counts instead of its label', () => {
+    const named = [
+        {
+            label: 'Your OpenRouter key',
+            name: 'OpenRouter',
+            options: [model('qwen/qwen3-coder', 'Qwen: Qwen3 Coder')],
+        },
+    ];
+
+    assert.equal(filterModelGroups(named, 'key').length, 0);
+    assert.equal(filterModelGroups(named, 'openrouter qwen').length, 1);
 });
 
 await test('a group with no match disappears, and the rest keep their order', () => {

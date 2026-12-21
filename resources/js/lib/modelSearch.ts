@@ -3,6 +3,8 @@ export const SEARCH_FROM = 8;
 
 export type ModelGroup<T> = {
     label: string | null;
+    /** What the search and a screen reader call the group, when its label says more ("Your OpenRouter key"). */
+    name?: string;
     options: T[];
 };
 
@@ -11,27 +13,19 @@ export function searchWords(query: string): string[] {
     return query.toLowerCase().split(/\s+/).filter(Boolean);
 }
 
-const compact = (text: string) => text.replace(/[\s\-_./:]+/g, '');
-
 /**
  * Whether a model answers a search: every word has to be somewhere in the
- * texts (its name, its id, its provider), in any order and any case. A word
- * also finds a name written with other dashes or dots, so "gpt5" finds
- * "gpt-5".
+ * texts (its name, its id, its provider), in any order and any case.
  */
 export function matchesModel(words: string[], ...texts: string[]): boolean {
-    if (words.length === 0) return true;
-    const plain = texts.join(' ').toLowerCase();
-    const bare = compact(plain);
+    const text = texts.join(' ').toLowerCase();
 
-    return words.every(
-        (word) => plain.includes(word) || bare.includes(compact(word)),
-    );
+    return words.every((word) => text.includes(word));
 }
 
 /**
  * The groups with only the models a search finds: a group that finds
- * none is gone. The group's own label counts, so "openrouter qwen" works.
+ * none is gone. The group's name counts, so "openrouter qwen" works.
  * Options in a group with no label (like "Automatic") are matched on
  * their own.
  */
@@ -46,7 +40,12 @@ export function filterModelGroups<T extends { label: string; id?: string }>(
         .map((group) => ({
             ...group,
             options: group.options.filter((o) =>
-                matchesModel(words, group.label ?? '', o.label, o.id ?? ''),
+                matchesModel(
+                    words,
+                    group.name ?? group.label ?? '',
+                    o.label,
+                    o.id ?? '',
+                ),
             ),
         }))
         .filter((group) => group.options.length > 0);

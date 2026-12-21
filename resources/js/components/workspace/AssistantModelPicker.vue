@@ -47,6 +47,7 @@ const current = computed(() => {
 const groups = computed(() =>
     (modelOptions.value ?? []).map((option) => ({
         label: trans('Your :provider key', { provider: option.label }),
+        name: option.label,
         options: option.models.map((m) => ({
             value: `${option.provider}:${m.id}`,
             label: m.label,
@@ -77,6 +78,7 @@ const focusRing =
                 class="flex h-8 max-w-[220px] min-w-0 cursor-pointer items-center gap-1 rounded-[7px] px-2 text-[12px]/4 text-(--ds-text-muted) hover:bg-(--ds-hover) hover:text-(--ds-text) disabled:cursor-default disabled:opacity-60"
                 :class="focusRing"
                 :disabled="streaming"
+                aria-haspopup="listbox"
                 :title="$t('Model: :model', { model: current })"
                 :aria-label="$t('Model: :model', { model: current })"
             >

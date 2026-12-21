@@ -11,7 +11,15 @@ import {
     PopoverRoot,
     PopoverTrigger,
 } from 'reka-ui';
-import { computed, nextTick, ref, useAttrs, useTemplateRef, watch } from 'vue';
+import {
+    computed,
+    nextTick,
+    ref,
+    useAttrs,
+    useId,
+    useTemplateRef,
+    watch,
+} from 'vue';
 import { SEARCH_FROM, countModels, filterModelGroups } from '@/lib/modelSearch';
 import type { ModelGroup } from '@/lib/modelSearch';
 import { cn } from '@/lib/utils';
@@ -43,7 +51,11 @@ const attrs = useAttrs();
 
 const open = ref(false);
 const query = ref('');
-const list = useTemplateRef<{ highlightSelected: () => Promise<void> }>('list');
+const listId = useId();
+const list = useTemplateRef<{
+    highlightSelected: () => Promise<void>;
+    highlightFirstItem: () => void;
+}>('list');
 const field = useTemplateRef<{ $el: HTMLInputElement }>('field');
 
 const searchable = computed(() => countModels(props.groups) >= SEARCH_FROM);
@@ -60,6 +72,8 @@ type Row = {
     group?: string;
     first?: boolean;
     option?: ModelChoice;
+    /** The provider the model belongs to, for a screen reader. */
+    of?: string;
 };
 
 /**
@@ -83,6 +97,7 @@ const rows = computed<Row[]>(() =>
             height: 32,
             text: option.label.toLowerCase(),
             option,
+            of: group.name ?? group.label ?? undefined,
         })),
     ]),
 );
@@ -93,6 +108,59 @@ const byKey = computed(
     () => new Map(keys.value.map((key, i) => [key, rows.value[i]])),
 );
 const rowOf = (key: string): Row => byKey.value.get(key) ?? rows.value[0];
+const totalHeight = computed(() =>
+    rows.value.reduce((sum, row) => sum + row.height, 0),
+);
+// Heights are only measured again when the number of rows changes, so a new
+// layout with as many rows (the provider names elsewhere) needs a fresh list.
+const layout = computed(() =>
+    rows.value.flatMap((row, i) => (row.group ? [i] : [])).join(','),
+);
+
+function accessibleName(row: Row): string {
+    const option = row.option;
+    if (!option) return '';
+    const extra = option.hint && option.hint !== option.id ? option.hint : '';
+
+    return [option.label, extra, row.of].filter(Boolean).join(', ');
+}
+
+// Reka picks the first row before the virtual list has drawn any, so after a
+// search that found nothing, the first row of the next one is picked here.
+watch(found, (now, before) => {
+    if (before === 0 && now > 0) {
+        requestAnimationFrame(() =>
+            requestAnimationFrame(() => list.value?.highlightFirstItem()),
+        );
+    }
+});
+
+// A space in the middle of typing a name is part of the name, not a pick:
+// it is passed on to the type-ahead as if it came from the list itself.
+let typedAt = 0;
+function onKeydown(event: KeyboardEvent): void {
+    if (searchable.value || event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+    }
+    if (event.key !== ' ' && event.key.length === 1) {
+        typedAt = Date.now();
+    } else if (
+        event.key === ' ' &&
+        event.target !== event.currentTarget &&
+        Date.now() - typedAt < 1000
+    ) {
+        event.stopPropagation();
+        event.preventDefault();
+        typedAt = Date.now();
+        event.currentTarget?.dispatchEvent(
+            new KeyboardEvent('keydown', {
+                key: ' ',
+                bubbles: true,
+                cancelable: true,
+            }),
+        );
+    }
+}
 
 const chosen = computed(() =>
     props.groups
@@ -147,6 +215,7 @@ const triggerClass = computed(() =>
                     :class="triggerClass"
                     :disabled="disabled"
                     :aria-label="label"
+                    role="combobox"
                     aria-haspopup="listbox"
                     data-slot="select-menu-trigger"
                 >
@@ -195,6 +264,7 @@ const triggerClass = computed(() =>
                             v-model="query"
                             role="combobox"
                             aria-expanded="true"
+                            :aria-controls="listId"
                             :aria-label="$t('Search models')"
                             :placeholder="$t('Search models')"
                             spellcheck="false"
@@ -203,12 +273,15 @@ const triggerClass = computed(() =>
                         />
                     </label>
                     <ListboxContent
+                        :id="listId"
                         class="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none"
                         :aria-label="label"
+                        @keydown.capture="onKeydown"
                     >
                         <!-- Only the rows in view are drawn: a list of 500 models is slow to open otherwise. -->
                         <ListboxVirtualizer
                             v-if="drawn"
+                            :key="layout"
                             v-slot="{ option: key }"
                             :options="keys"
                             :estimate-size="(i: number) => rows[i].height"
@@ -232,6 +305,15 @@ const triggerClass = computed(() =>
                                 v-else
                                 :value="key"
                                 data-slot="select-item"
+                                :aria-label="accessibleName(rowOf(key))"
+                                :title="
+                                    [
+                                        rowOf(key).option?.label,
+                                        rowOf(key).option?.id,
+                                    ]
+                                        .filter(Boolean)
+                                        .join(' · ')
+                                "
                                 class="relative flex h-8 w-full cursor-pointer items-center pr-7 pl-2 outline-none select-none"
                             >
                                 <span class="min-w-0 truncate">{{
@@ -249,6 +331,8 @@ const triggerClass = computed(() =>
                                 />
                             </ListboxItem>
                         </ListboxVirtualizer>
+                        <!-- Until the rows are drawn, the list takes the room they will, so the popup is placed (above or below) for its real size. -->
+                        <div v-else :style="{ height: `${totalHeight}px` }" />
                     </ListboxContent>
                     <div role="status">
                         <p
