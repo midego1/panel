@@ -47,6 +47,7 @@ use App\Support\Machines\Readme\MachineReadmes;
 use App\Support\Machines\SshAccess;
 use App\Support\Machines\StaleServices;
 use App\Support\Projects\ProjectData;
+use App\Support\Projects\ProjectIcons;
 use App\Support\Projects\ProjectLinks;
 use App\Support\Projects\ProjectNetwork;
 use App\Support\Serverless\ServerlessDeploys;
@@ -692,6 +693,7 @@ class DaemonGatewayController extends Controller
             if ($job->kind === 'deploy') {
                 app(ProjectLinks::class)->deployFinished($job);
                 app(ProjectData::class)->deployFinished($job);
+                ProjectIcons::deployFinished($job);
                 Imports::jobFinished($job);
             }
             if ($job->kind === 'service_exec') {
