@@ -681,6 +681,7 @@ class DaemonGatewayController extends Controller
             }
             if (in_array($job->kind, ['deploy', 'rollback'], true) && is_string($job->service)) {
                 app(DeployOnPush::class)->release($job->machine, $job->service);
+                ProjectIcons::deployFinished($job);
             }
             // Copies on other machines move on; their trouble never stops what follows.
             if (in_array($job->kind, ['deploy', 'rollback', 'scale', 'upstreams', 'retire'], true)) {
@@ -693,7 +694,6 @@ class DaemonGatewayController extends Controller
             if ($job->kind === 'deploy') {
                 app(ProjectLinks::class)->deployFinished($job);
                 app(ProjectData::class)->deployFinished($job);
-                ProjectIcons::deployFinished($job);
                 Imports::jobFinished($job);
             }
             if ($job->kind === 'service_exec') {

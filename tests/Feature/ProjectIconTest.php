@@ -264,6 +264,22 @@ test('a deploy that worked and a new app ask for a lookup, which is queued once'
     expect($project->refresh()->icon_due_at)->not->toBeNull()->and($project->icon_misses)->toBe(0);
 });
 
+test('a rollback asks for a lookup too, as the site shows its older icon again', function () {
+    config()->set('daemon.gateway_secret', 'test-gateway-secret');
+    $project = iconProject();
+    $machine = $project->nodes()->first()->machine;
+    $machine->forceFill(['uid' => (string) Str::uuid()])->save();
+    $project->forceFill(['icon_due_at' => null])->save();
+    $job = iconDeploy($machine, 'web', [], 'running');
+    $job->forceFill(['kind' => 'rollback'])->save();
+
+    $this->postJson("/api/gateway/machines/{$machine->uid}/ingest", [
+        'envelopes' => [['v' => 1, 'kind' => 'job_update', 'payload' => ['job_id' => $job->id, 'state' => 'succeeded']]],
+    ], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
+
+    expect($project->refresh()->icon_due_at)->not->toBeNull();
+});
+
 test('a deleted project’s icon goes too', function () {
     $project = iconProject();
     Storage::disk('local')->put('project-icons/1/a.png', iconPng());

@@ -15,8 +15,8 @@ use RuntimeException;
 /**
  * A project's icon is the favicon of its site. projects:icons looks it up
  * for every project whose icon_due_at has passed: after a deploy (which is
- * also how a domain changes), when an app joins or leaves, a few more times
- * while there's no icon yet, and once a week after that.
+ * also how a domain changes) or a rollback, when an app joins or leaves, a
+ * few more times while there's no icon yet, and once a week after that.
  */
 final class ProjectIcons
 {

@@ -435,7 +435,7 @@ To manage the app in `.env` instead, set `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GI
 
 ## Project icons
 
-A project shows the favicon of its site. The panel asks the site itself, at the project's main domain, after a deploy and once a week. No favicon service is used. It needs `https://` with a certificate the panel trusts.
+A project shows the favicon of its site. The panel asks the site itself, at the project's main domain, after a deploy or a rollback and once a week. No favicon service is used. It needs `https://` with a certificate the panel trusts.
 
 If the site is on a private network, the panel doesn't ask it and the project keeps its usual icon. To allow it, set `MONITORS_ALLOW_PRIVATE=true` in `/opt/serveros/.env`, which also lets monitors and integrations use private addresses.
 
