@@ -76,6 +76,18 @@ class BackupDestinations
     }
 
     /**
+     * Whether an edit sends backups to another bucket or folder, not only
+     * there with other keys.
+     *
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>  $after
+     */
+    public function elsewhere(array $before, array $after): bool
+    {
+        return array_any(['endpoint', 'bucket', 'prefix'], fn (string $key) => ($before[$key] ?? '') !== ($after[$key] ?? ''));
+    }
+
+    /**
      * @param  array<string, mixed>  $input
      *
      * @throws ValidationException

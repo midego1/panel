@@ -647,6 +647,25 @@ test('a number for the destination is refused where it can’t be kept, and neve
     $save($second, ['destination_keep' => 5])->assertSessionHasErrors(['destination_keep' => 'Only an S3 bucket can keep a set number of backups. Everywhere else keeps them all.']);
 });
 
+test('editing a destination to another bucket or folder goes back to keeping all there, and new keys or a new name don’t', function (array $change, ?int $kept) {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'backup_destination_keep' => 5])->save();
+
+    $this->actingAs($workspace->owner)->put($base."/backup-destinations/{$destination->id}", [
+        'name' => 'R2', ...$destination->settings, 'secret_key' => '', ...$change,
+    ])->assertSessionHasNoErrors();
+
+    expect($destination->fresh()->settings)->toMatchArray(array_diff_key($change, ['name' => true]))
+        ->and($machine->fresh()->backup_destination_keep)->toBe($kept);
+})->with([
+    'another bucket' => [['bucket' => 'other-worlds'], null],
+    'another folder' => [['prefix' => 'elsewhere'], null],
+    'another provider' => [['endpoint' => 's3.eu-west-2.amazonaws.com'], null],
+    'new keys' => [['access_key' => 'AKIA2', 'secret_key' => 'new-secret'], 5],
+    'a new name' => [['name' => 'Off-site'], 5],
+]);
+
 test('only the backups a machine removed from its own folder are marked removed, and they can still be restored from the machine', function () {
     [$workspace, $machine, $base] = backupWorkspace();
     $twin = onlineMachine($workspace, 'game-box', $machine->inventory['services']);

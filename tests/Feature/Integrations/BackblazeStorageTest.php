@@ -210,7 +210,8 @@ test('how long backups stay is set as a lifecycle rule, at set up and later', fu
 
     $this->put($workspace->url("/integrations/{$integration->id}/storage/{$bucket->id}"), ['keep_days' => null])->assertSessionHasNoErrors();
     expect($this->b2->bodyOf('b2_update_bucket')['lifecycleRules'][0]['daysFromUploadingToHiding'])->toBeNull()
-        ->and($bucket->fresh()->keep_days)->toBeNull();
+        ->and($bucket->fresh()->keep_days)->toBeNull()
+        ->and(ActivityLine::describe(Activity::query()->where('action', 'integration.storage_retention')->latest('id')->first(), true)['after'])->toBe('to no time limit');
 
     $this->put($workspace->url("/integrations/{$integration->id}/storage/{$bucket->id}"), ['keep_days' => 45])->assertSessionHasErrors('keep_days');
 
