@@ -35,6 +35,7 @@ final class UpdateBackupSettings extends Tool
             .'destination: a backup destination’s id or name (list_backup_destinations shows them), or "'.self::NONE.'" to stop sending backups anywhere (which also turns the schedule off). A machine can’t keep its own backups. '
             .'schedule: off, daily or weekly; scheduled backups run once a day or week, at the first hourly check after they’re due. A schedule other than off needs a destination. '
             .'keep: how many backups of each service the machine keeps to restore from ('.BackupRunner::FEWEST_KEPT.' to '.BackupRunner::MOST_KEPT.', '.BackupRunner::KEPT_ON_MACHINE.' unless changed). The snapshot taken before a restore (trigger pre-restore) counts toward it once that restore works; a failed restore’s doesn’t. Lowering it removes the oldest from the machine at its next backup or restore. Only a daemon that supports it can keep a number other than '.BackupRunner::KEPT_ON_MACHINE.' (canChooseKeep says), and it can keep fewer only once each service has backed up since its update (cannotKeepFewer says why not). '
+            .'destination_keep: how many backups of each service an S3 destination keeps ('.BackupRunner::FEWEST_KEPT.' to '.BackupRunner::MOST_KEPT.'), or 0 for all of them, which is how it starts. After each backup the machine deletes its own oldest ones there beyond the number, for good. Only backups in its current folder, named after it and its id, count or are deleted: never another machine’s, nor its own from before the folder had the id. The newest that passed its check always stays. It needs a daemon that supports it (canKeepAtDestination says). '
             .'Give any of them; what you leave out stays as it is, except that picking a destination for a machine that had none turns on daily backups unless you pass a schedule, as the page does. '
             .'Returns the machine’s backup settings afterwards, whether anything changed, and whether it can back up now (a destination still being set up can’t take backups yet). run_backup backs it up straight away.';
     }
@@ -46,6 +47,7 @@ final class UpdateBackupSettings extends Tool
             'destination' => Schema::string('The backup destination: its id or name, or "'.self::NONE.'" for none.', maxLength: 120),
             'schedule' => Schema::string('How often to back up on their own: off, daily or weekly.', BackupController::SCHEDULES),
             'keep' => Schema::integer('How many backups of each service the machine keeps to restore from.', BackupRunner::FEWEST_KEPT, BackupRunner::MOST_KEPT),
+            'destination_keep' => Schema::integer('How many backups of each service an S3 destination keeps, the oldest deleted beyond it; 0 keeps all of them.', 0, BackupRunner::MOST_KEPT),
         ], ['machine']);
     }
 
@@ -66,8 +68,9 @@ final class UpdateBackupSettings extends Tool
             'destination' => ['nullable', 'max:120', BackupView::reference()],
             'schedule' => ['nullable', 'string', Rule::in(BackupController::SCHEDULES)],
             'keep' => ['nullable', 'integer', 'between:'.BackupRunner::FEWEST_KEPT.','.BackupRunner::MOST_KEPT],
+            'destination_keep' => ['nullable', 'integer', Rule::in([0, ...range(BackupRunner::FEWEST_KEPT, BackupRunner::MOST_KEPT)])],
         ]);
-        if (! isset($data['destination']) && ! isset($data['schedule']) && ! isset($data['keep'])) {
+        if (! isset($data['destination']) && ! isset($data['schedule']) && ! isset($data['keep']) && ! isset($data['destination_keep'])) {
             throw new ToolError('Say what to change: a destination, a schedule, how many to keep, or more than one.');
         }
 
@@ -100,18 +103,23 @@ final class UpdateBackupSettings extends Tool
         if ($keep !== null && $keep < BackupRunner::keeps($machine) && ($why = BackupRunner::cannotKeepFewer($machine)) !== null) {
             throw new ToolError($why);
         }
+        $destinationKeep = isset($data['destination_keep']) ? ((int) $data['destination_keep'] ?: null) : BackupRunner::destinationKeepAfter($machine, $destination);
+        if (isset($data['destination_keep']) && $destinationKeep !== null && ($why = BackupRunner::cannotKeepAtDestination($machine, $destination)) !== null) {
+            throw new ToolError($why);
+        }
         $keptBefore = BackupRunner::keeps($machine);
 
         $machine->forceFill([
             'backup_destination_id' => $destination?->id,
             'backup_schedule' => $schedule,
+            'backup_destination_keep' => $destinationKeep,
         ]);
         if ($keep !== null) {
             BackupRunner::keep($machine, $keep);
         }
-        $changed = $machine->isDirty(['backup_destination_id', 'backup_schedule', 'backup_keep']);
+        $changed = $machine->isDirty(['backup_destination_id', 'backup_schedule', 'backup_keep', 'backup_destination_keep']);
         if ($changed) {
-            $context->record('backups.schedule', $machine->name, $machine, ['schedule' => $schedule, 'destination' => $destination?->name, ...BackupController::keepChange($keptBefore, $keep)]);
+            $context->record('backups.schedule', $machine->name, $machine, ['schedule' => $schedule, 'destination' => $destination?->name, ...BackupController::keepChange($keptBefore, $keep), ...BackupController::destinationKeepChange($machine)]);
         } else {
             AuditContext::nothingChanged();
         }

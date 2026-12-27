@@ -9,6 +9,7 @@ use App\Models\IntegrationBucket;
 use App\Models\Machine;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\Backups\BackupRunner;
 use App\Support\Backups\S3Probe;
 use App\Support\Integrations\IntegrationCatalogue;
 use App\Support\Integrations\IntegrationFailed;
@@ -198,8 +199,8 @@ final class BackupStorage
         foreach ($machines as $machine) {
             $wanted = in_array($machine->id, $ids, true);
             $machine->forceFill($wanted
-                ? ['backup_destination_id' => $destination->id, 'backup_schedule' => $machine->backup_schedule !== 'off' ? $machine->backup_schedule : $schedule]
-                : ['backup_destination_id' => null, 'backup_schedule' => 'off']);
+                ? ['backup_destination_id' => $destination->id, 'backup_destination_keep' => BackupRunner::destinationKeepAfter($machine, $destination), 'backup_schedule' => $machine->backup_schedule !== 'off' ? $machine->backup_schedule : $schedule]
+                : ['backup_destination_id' => null, 'backup_destination_keep' => null, 'backup_schedule' => 'off']);
             if (! $machine->isDirty()) {
                 continue;
             }

@@ -74,6 +74,7 @@ const emit = defineEmits<{
             destinationId?: number | null;
             schedule?: Schedule;
             keep?: number;
+            destinationKeep?: number | null;
         },
     ];
     run: [machine: BackupMachine];
@@ -137,7 +138,16 @@ function keepOptions(machine: BackupMachine): number[] {
     return [...new Set([...keepChoices, machine.keep])].sort((a, b) => a - b);
 }
 
-function keepLabel(count: number): string {
+// null keeps them all, which is how it starts.
+function destinationKeepOptions(machine: BackupMachine): (number | null)[] {
+    const counts = new Set([...keepChoices, machine.destinationKeep ?? 7]);
+
+    return [null, ...[...counts].sort((a, b) => a - b)];
+}
+
+function keepLabel(count: number | null): string {
+    if (count === null) return trans('All of them');
+
     return trans('The last :count', { count: String(count) });
 }
 
@@ -496,6 +506,62 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                                 <DropdownMenuItem v-else disabled>
                                     <span class="flex-1">{{
                                         keepLabel(machine.keep)
+                                    }}</span>
+                                    <span class="text-fg-faint">{{
+                                        $t('Update the daemon to change')
+                                    }}</span>
+                                </DropdownMenuItem>
+                            </template>
+                            <template
+                                v-if="destinationOf(machine)?.type === 's3'"
+                            >
+                                <DropdownMenuSeparator />
+                                <DropdownMenuLabel>
+                                    {{ $t('Kept at the destination') }}
+                                </DropdownMenuLabel>
+                                <DropdownMenuSub
+                                    v-if="machine.canKeepAtDestination"
+                                >
+                                    <DropdownMenuSubTrigger>{{
+                                        keepLabel(machine.destinationKeep)
+                                    }}</DropdownMenuSubTrigger>
+                                    <DropdownMenuSubContent class="font-ui">
+                                        <p
+                                            class="max-w-52 px-2 py-1 text-[12px]/4 text-fg-tertiary"
+                                        >
+                                            {{
+                                                $t(
+                                                    'With a number, each backup deletes this machine’s oldest ones there for good. Backups in its folder from before the folder had its id stay.',
+                                                )
+                                            }}
+                                        </p>
+                                        <DropdownMenuItem
+                                            v-for="count in destinationKeepOptions(
+                                                machine,
+                                            )"
+                                            :key="count ?? 'all'"
+                                            @select="
+                                                emit('save', machine, {
+                                                    destinationKeep: count,
+                                                })
+                                            "
+                                        >
+                                            <span class="flex-1">{{
+                                                keepLabel(count)
+                                            }}</span>
+                                            <Check
+                                                v-if="
+                                                    machine.destinationKeep ===
+                                                    count
+                                                "
+                                                class="size-4"
+                                            />
+                                        </DropdownMenuItem>
+                                    </DropdownMenuSubContent>
+                                </DropdownMenuSub>
+                                <DropdownMenuItem v-else disabled>
+                                    <span class="flex-1">{{
+                                        keepLabel(null)
                                     }}</span>
                                     <span class="text-fg-faint">{{
                                         $t('Update the daemon to change')

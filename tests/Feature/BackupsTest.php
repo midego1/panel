@@ -591,6 +591,94 @@ test('backups in the folder from before it had the machine’s id are still list
     Http::assertNotSent(fn (GatewayRequest $r) => $r->method() === 'DELETE');
 });
 
+test('a number to keep at the destination is only sent once chosen, for a bucket, to a daemon that knows it', function (?int $keep, string $version, string $type, ?int $sent) {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    if ($type === 'machine') {
+        $vault = onlineMachine($workspace, 'vault');
+        $destination->forceFill(['type' => 'machine', 'machine_id' => $vault->id, 'settings' => null, 'private_key' => 'key', 'host_key' => 'host'])->save();
+    }
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => $version, 'backup_destination_keep' => $keep])->save();
+
+    $this->actingAs($workspace->owner)->postJson($base."/machines/{$machine->id}/backups/run")->assertAccepted();
+
+    $job = commandsSent()[0]['command']['job'];
+    expect($job['destination_keep'] ?? null)->toBe($sent)
+        ->and(array_key_exists('destination_keep', $job))->toBe($sent !== null)
+        ->and($job['prefix'])->toEndWith("/game-box-{$machine->uid}");
+})->with([
+    'nobody chose one' => [null, 'v0.1.1-pre.66', 's3', null],
+    'the release before' => [5, 'v0.1.1-pre.65', 's3', null],
+    'that release' => [5, 'v0.1.1-pre.66', 's3', 5],
+    'another machine as the destination' => [5, 'v0.1.1-pre.66', 'machine', null],
+    'never fewer than two' => [1, 'v0.1.1-pre.66', 's3', 2],
+]);
+
+test('a number for the destination is refused where it can’t be kept, and never follows the machine to another destination', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    [$first, $second] = [s3Destination($workspace), s3Destination($workspace)];
+    $machine->forceFill(['backup_destination_id' => $first->id, 'backup_schedule' => 'daily', 'daemon_version' => 'v0.1.1-pre.65'])->save();
+    $save = fn (BackupDestination $to, array $change = []) => $this->actingAs($workspace->owner)
+        ->put($base."/machines/{$machine->id}/backups", ['destination_id' => $to->id, 'schedule' => 'daily', ...$change]);
+    $kept = fn () => $machine->fresh()->backup_destination_keep;
+
+    $save($first, ['destination_keep' => 5])->assertSessionHasErrors(['destination_keep' => 'game-box’s daemon can’t remove backups at the destination yet, so all of them stay. Update its daemon to choose a number.']);
+    expect($kept())->toBeNull();
+
+    $machine->forceFill(['daemon_version' => 'v0.1.1-pre.66'])->save();
+    foreach ([0, 1, 91] as $wrong) {
+        $save($first, ['destination_keep' => $wrong])->assertSessionHasErrors('destination_keep');
+    }
+    $save($first, ['destination_keep' => 5])->assertSessionHasNoErrors();
+    expect($kept())->toBe(5)
+        ->and(ActivityLine::describe(Activity::query()->where('action', 'backups.schedule')->latest('id')->first(), false)['after'])->toBe('to daily to R2, keeping the last 5 at the destination');
+    $save($first)->assertSessionHasNoErrors();
+    expect($kept())->toBe(5);
+
+    $save($second)->assertSessionHasNoErrors();
+    expect($kept())->toBeNull();
+
+    $save($first, ['destination_keep' => 3])->assertSessionHasNoErrors();
+    expect($kept())->toBe(3);
+    $save($first, ['destination_keep' => null])->assertSessionHasNoErrors();
+    expect($kept())->toBeNull();
+
+    $second->forceFill(['type' => 'machine', 'machine_id' => onlineMachine($workspace, 'vault')->id])->save();
+    $save($second, ['destination_keep' => 5])->assertSessionHasErrors(['destination_keep' => 'Only an S3 bucket can keep a set number of backups. Everywhere else keeps them all.']);
+});
+
+test('only the backups a machine removed from its own folder are marked removed, and they can still be restored from the machine', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $twin = onlineMachine($workspace, 'game-box', $machine->inventory['services']);
+    $destination = s3Destination($workspace);
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => 'v0.1.1-pre.66', 'backup_destination_keep' => 2])->save();
+    $root = "s3://worlds/serveros/{$workspace->slug}/game-box";
+    $at = fn (Machine $of, string $folder, string $id) => finishedBackup($of, $id, ['backup_destination_id' => $destination->id, 'bytes' => 100, 'location' => "{$folder}/serveros-mc-mc-1/{$id}"]);
+    $before = $at($machine, $root, '100-manual');
+    $other = $at($twin, "{$root}-{$twin->uid}", '100-manual');
+    $gone = $at($machine, "{$root}-{$machine->uid}", '100-manual');
+    $stays = $at($machine, "{$root}-{$machine->uid}", '200-manual');
+
+    $this->actingAs($workspace->owner)->postJson($base."/machines/{$machine->id}/backups/run")->assertAccepted();
+    $sent = Backup::query()->latest('id')->first();
+    ingestJob($machine, DaemonJob::query()->findOrFail($sent->daemon_job_id), ['state' => 'succeeded', 'result' => [
+        'snapshot' => '300-manual', 'bytes' => 100, 'location' => "{$root}-{$machine->uid}/serveros-mc-mc-1/300-manual",
+        'removed_at_destination' => ['100-manual'], 'destination_prune_failed' => 'the storage answered 403',
+    ]]);
+
+    expect($gone->fresh()->removed_from_destination_at)->not->toBeNull();
+    foreach ([$before, $other, $stays, $sent] as $backup) {
+        expect($backup->fresh()->removed_from_destination_at)->toBeNull();
+    }
+    expect($sent->fresh())->state->toBe('succeeded')->prune_error->toBe('the storage answered 403')
+        ->and(app(BackupRunner::class)->cannotRestore($gone->fresh()))->toBeNull();
+
+    $this->actingAs($workspace->owner)->get($base.'/backups')->assertInertia(fn (Assert $page) => $page
+        ->where('destinations.0.stored', 400)->where('machines.0.canKeepAtDestination', true)->etc());
+    $this->actingAs($workspace->owner)->get($base.'/backups/history')->assertInertia(fn (Assert $page) => $page
+        ->where('history.0.pruneError', 'the storage answered 403')->where('history.2.removedFromDestination', true)->etc());
+});
+
 test('while no daemon release can keep another number, the page doesn’t offer one and a request says it can’t be chosen yet', function () {
     // Set empty: no release named.
     config()->set('daemon.backup_keep_since', null);

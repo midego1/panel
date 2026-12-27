@@ -180,6 +180,7 @@ function saveMachine(
         destinationId?: number | null;
         schedule?: Schedule;
         keep?: number;
+        destinationKeep?: number | null;
     },
 ): void {
     const destinationId =
@@ -200,6 +201,9 @@ function saveMachine(
             destination_id: destinationId,
             schedule,
             ...(change.keep === undefined ? {} : { keep: change.keep }),
+            ...(change.destinationKeep === undefined
+                ? {}
+                : { destination_keep: change.destinationKeep }),
         },
         {
             preserveScroll: true,

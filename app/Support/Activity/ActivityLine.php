@@ -735,12 +735,15 @@ final class ActivityLine
      */
     private static function keeping(Closure $t, array $meta, ?string $change): ?string
     {
-        if (! is_numeric($meta['keep'] ?? null)) {
-            return $change;
+        $there = $meta['destinationKeep'] ?? null;
+        foreach ([
+            is_numeric($meta['keep'] ?? null) ? $t('keeping the last :count', ['count' => (string) (int) $meta['keep']]) : null,
+            $there === null ? null : ($there === 'all' ? $t('keeping all at the destination') : $t('keeping the last :count at the destination', ['count' => (string) (int) $there])),
+        ] as $keeping) {
+            $change = $keeping === null || $change === null ? $change ?? $keeping : $t(':change, :keeping', ['change' => $change, 'keeping' => $keeping]);
         }
-        $keeping = $t('keeping the last :count', ['count' => (string) (int) $meta['keep']]);
 
-        return $change === null ? $keeping : $t(':change, :keeping', ['change' => $change, 'keeping' => $keeping]);
+        return $change;
     }
 
     /**

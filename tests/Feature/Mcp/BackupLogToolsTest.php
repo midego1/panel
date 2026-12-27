@@ -170,6 +170,23 @@ test('update_backup_settings sets how many backups the machine keeps, once its d
         ->and($machine->fresh()->backup_keep)->toBe(30);
 });
 
+test('update_backup_settings sets how many the destination keeps, 0 for all of them', function () {
+    [$workspace, $machine, $key] = backupLogSetup();
+    $machine->forceFill(['backup_destination_id' => backupLogS3($workspace)->id, 'backup_schedule' => 'daily', 'daemon_version' => '0.1.1-pre.65'])->save();
+    $set = fn (int $keep) => mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'destination_keep' => $keep]);
+
+    expect($set(5)['text'])->toContain('can’t remove backups at the destination yet')
+        ->and($machine->fresh()->backup_destination_keep)->toBeNull();
+
+    $machine->forceFill(['daemon_version' => '0.1.1-pre.66'])->save();
+    expect($set(1)['text'])->toContain('Invalid arguments')
+        ->and($set(5)['data']['machine'])->toMatchArray(['destinationKeep' => 5, 'canKeepAtDestination' => true, 'keep' => 7])
+        ->and(Activity::query()->where('action', 'backups.schedule')->sole()->meta)->toMatchArray(['destinationKeep' => 5])
+        ->and($set(5)['data']['changed'])->toBeFalse()
+        ->and($set(0)['data'])->toMatchArray(['changed' => true])
+        ->and($machine->fresh()->backup_destination_keep)->toBeNull();
+});
+
 test('update_backup_settings won’t keep fewer until each service has backed up since the daemon update', function () {
     config()->set('daemon.backup_keep_since', '0.1.1-pre.60');
     [$workspace, $machine, $key] = backupLogSetup();
