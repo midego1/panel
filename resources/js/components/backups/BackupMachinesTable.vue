@@ -527,11 +527,20 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                                     }}</DropdownMenuSubTrigger>
                                     <DropdownMenuSubContent class="font-ui">
                                         <p
-                                            class="max-w-52 px-2 py-1 text-[12px]/4 text-fg-tertiary"
+                                            class="max-w-64 px-2 py-1 text-[12px]/4 text-fg-tertiary"
                                         >
                                             {{
                                                 $t(
-                                                    'With a number, each backup deletes this machine’s oldest ones there for good. Backups in its folder from before the folder had its id stay.',
+                                                    'With a number, each backup deletes this machine’s oldest ones there for good.',
+                                                )
+                                            }}
+                                        </p>
+                                        <p
+                                            class="max-w-64 px-2 py-1 text-[12px]/4 text-fg-tertiary"
+                                        >
+                                            {{
+                                                $t(
+                                                    'Backups in its old folders don’t count towards the number and aren’t deleted: folders without the machine’s id in the name, or from before a rename. The same goes for backups sent before its daemon could do this.',
                                                 )
                                             }}
                                         </p>
