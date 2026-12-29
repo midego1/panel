@@ -58,6 +58,7 @@ class BackupController extends Controller
                 'canChooseKeep' => DaemonJobQueue::canChooseBackupKeep($machine),
                 'cannotKeepFewer' => DaemonJobQueue::canChooseBackupKeep($machine) ? BackupRunner::cannotKeepFewer($machine) : null,
                 'destinationKeep' => BackupRunner::destinationKeeps($machine),
+                'destinationKeepKey' => $machine->backupDestination?->keepKey(),
                 'canKeepAtDestination' => DaemonJobQueue::canKeepAtDestination($machine),
                 'lastBackup' => $machine->last_backup_at?->toIso8601String(),
                 'services' => count($machine->backupableServices()),
@@ -264,17 +265,33 @@ class BackupController extends Controller
         Gate::authorize('manageMachines', $workspace);
 
         $data = $request->validate([
-            'destination_id' => ['nullable', 'integer', Rule::exists('backup_destinations', 'id')->where('workspace_id', $workspace->id)],
-            'schedule' => ['required', Rule::in(self::SCHEDULES)],
+            'destination_id' => ['sometimes', 'nullable', 'integer', Rule::exists('backup_destinations', 'id')->where('workspace_id', $workspace->id)],
+            'schedule' => ['sometimes', Rule::in(self::SCHEDULES)],
             'keep' => ['sometimes', 'integer', 'between:'.BackupRunner::FEWEST_KEPT.','.BackupRunner::MOST_KEPT],
             'destination_keep' => ['sometimes', 'nullable', 'integer', 'between:'.BackupRunner::FEWEST_KEPT.','.BackupRunner::MOST_KEPT],
+            'expected_destination_key' => ['sometimes', 'nullable', 'string', 'max:64'],
         ]);
 
-        $destination = isset($data['destination_id']) ? BackupDestination::query()->whereKey($data['destination_id'])->first() : null;
+        $currentDestination = $machine->backupDestination;
+        if (array_key_exists('expected_destination_key', $data)
+            && $data['expected_destination_key'] !== $currentDestination?->keepKey()) {
+            throw ValidationException::withMessages(['destination_id' => 'This machine’s backup destination changed. Refresh and choose again.']);
+        }
+
+        $hasDestination = array_key_exists('destination_id', $data);
+        $destination = match (true) {
+            ! $hasDestination => $currentDestination,
+            $data['destination_id'] === null => null,
+            (int) $data['destination_id'] === ($machine->backup_destination_id === null ? null : (int) $machine->backup_destination_id) => $currentDestination,
+            default => BackupDestination::query()->whereKey($data['destination_id'])->first(),
+        };
+        $destinationChanged = $destination?->id !== ($machine->backup_destination_id === null ? null : (int) $machine->backup_destination_id);
+        $schedule = $data['schedule'] ?? ($destination === null ? 'off' : $machine->backup_schedule);
+
         if ($destination?->machine_id === $machine->id) {
             throw ValidationException::withMessages(['destination_id' => 'A machine can\'t keep its own backups; pick somewhere else.']);
         }
-        if ($destination === null && $data['schedule'] !== 'off') {
+        if ($destination === null && $schedule !== 'off') {
             throw ValidationException::withMessages(['schedule' => 'Choose where its backups go first.']);
         }
         $keep = self::keepAsked($machine, $data['keep'] ?? null);
@@ -284,7 +301,10 @@ class BackupController extends Controller
         if ($keep !== null && $keep < BackupRunner::keeps($machine) && ($why = BackupRunner::cannotKeepFewer($machine)) !== null) {
             throw ValidationException::withMessages(['keep' => $why]);
         }
-        $destinationKeep = array_key_exists('destination_keep', $data) ? $data['destination_keep'] : BackupRunner::destinationKeepAfter($machine, $destination);
+        $hasDestinationKeep = array_key_exists('destination_keep', $data);
+        $destinationKeep = $hasDestinationKeep
+            ? $data['destination_keep']
+            : ($destinationChanged ? null : $machine->backup_destination_keep);
         if (isset($data['destination_keep']) && ($why = BackupRunner::cannotKeepAtDestination($machine, $destination)) !== null) {
             throw ValidationException::withMessages(['destination_keep' => $why]);
         }
@@ -292,15 +312,20 @@ class BackupController extends Controller
 
         $machine->forceFill([
             'backup_destination_id' => $destination?->id,
-            'backup_schedule' => $data['schedule'],
-            'backup_destination_keep' => $destinationKeep,
+            'backup_schedule' => $schedule,
         ]);
+        if ($hasDestinationKeep || $destinationChanged) {
+            $machine->forceFill([
+                'backup_destination_keep' => $destinationKeep,
+                'backup_destination_keep_for' => $destinationKeep === null ? null : $destination?->keepKey(),
+            ]);
+        }
         if ($keep !== null) {
             BackupRunner::keep($machine, $keep);
         }
         if ($machine->isDirty(['backup_destination_id', 'backup_schedule', 'backup_keep', 'backup_destination_keep'])) {
             Activity::record($workspace, 'backups.schedule', $machine->name, $machine, meta: [
-                'schedule' => $data['schedule'],
+                'schedule' => $schedule,
                 'destination' => $destination?->name,
                 ...self::keepChange($keptBefore, $keep),
                 ...self::destinationKeepChange($machine),

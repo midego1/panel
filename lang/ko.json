@@ -8052,6 +8052,7 @@
     "This load balancer can’t be used for this app right now.": "이 로드 밸런서는 지금 이 앱에 사용할 수 없어요.",
     "This machine serves its apps through a Cloudflare Tunnel, so the record is a proxied CNAME to the tunnel.": "이 머신은 Cloudflare Tunnel로 앱을 서비스하므로 레코드는 터널을 가리키는 프록시 CNAME이에요.",
     "This machine uses :from now. Deploying moves every site on it to :to and stops :from, since only one of them can use ports 80 and 443.": "이 머신은 이제 :from을 사용해요. 배포하면 머신의 모든 사이트가 :to로 옮겨지고 :from은 중지돼요. 80과 443 포트는 둘 중 하나만 쓸 수 있기 때문이에요.",
+    "This machine’s backup destination changed. Refresh and choose again.": "이 머신의 백업 대상이 바뀌었어요. 새로고침한 뒤 다시 선택하세요.",
     "This machine’s daemon can fetch secrets from OpenBao, but the gateway between it and ServerOS is older and leaves that out. Update the gateway, then deploy again.": "이 머신의 데몬은 OpenBao에서 시크릿을 가져올 수 있지만, 데몬과 ServerOS 사이의 게이트웨이가 오래되어 이를 빠뜨려요. 게이트웨이를 업데이트한 뒤 다시 배포하세요.",
     "This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.": "이 머신의 데몬은 아직 OpenBao에서 시크릿을 가져올 수 없어요. 업데이트한 뒤 다시 배포하세요.",
     "This machine’s daemon doesn’t say what updates restart, so nothing is held back. Update it with “sudo serverosd update”.": "이 머신의 데몬이 어떤 업데이트가 재시작을 일으키는지 알려주지 않아 아무것도 보류되지 않아요. “sudo serverosd update”로 업데이트하세요.",

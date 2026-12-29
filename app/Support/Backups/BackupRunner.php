@@ -186,11 +186,16 @@ class BackupRunner
      * How many of each service's backups the machine's destination keeps, or
      * null for all of them: nobody chose a number, or it can't be kept there.
      */
-    public static function destinationKeeps(Machine $machine): ?int
+    public static function destinationKeeps(Machine $machine, ?BackupDestination $destination = null): ?int
     {
+        $destination ??= $machine->backupDestination;
         $keep = $machine->backup_destination_keep;
 
-        return $keep === null || self::cannotKeepAtDestination($machine, $machine->backupDestination) !== null
+        return $keep === null
+            || $machine->backup_destination_keep_for === null
+            || $destination === null
+            || $machine->backup_destination_keep_for !== $destination->keepKey()
+            || self::cannotKeepAtDestination($machine, $destination) !== null
             ? null
             : max(self::FEWEST_KEPT, min(self::MOST_KEPT, $keep));
     }
@@ -264,7 +269,7 @@ class BackupRunner
         /** @var BackupDestination $destination */
         $destination = $machine->backupDestination;
         $prefix = self::prefix($machine, $destination);
-        $destinationKeep = self::destinationKeeps($machine);
+        $destinationKeep = self::destinationKeeps($machine, $destination);
         $started = 0;
 
         foreach ($machine->backupableServices() as $service) {

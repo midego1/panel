@@ -229,10 +229,15 @@ test('choosing machines later sends exactly those there, and the ones left out s
     b2SetUp($workspace, $integration, ['machines' => [$web->id]])->assertSessionHasNoErrors();
     $bucket = IntegrationBucket::query()->sole();
     // Numbers chosen for where they go now, or went before, don't reach the new bucket.
-    Machine::query()->whereKey([$web->id, $db->id])->update(['backup_destination_keep' => 5]);
+    $destination = BackupDestination::query()->findOrFail($bucket->backup_destination_id);
+    Machine::query()->whereKey([$web->id, $db->id])->update([
+        'backup_destination_keep' => 5,
+        'backup_destination_keep_for' => $destination->keepKey(),
+    ]);
 
     $this->put($workspace->url("/integrations/{$integration->id}/storage/{$bucket->id}"), ['machines' => [$db->id], 'schedule' => 'weekly'])->assertSessionHasNoErrors();
-    expect([$web->fresh()->backup_destination_keep, $db->fresh()->backup_destination_keep])->toBe([null, null]);
+    expect([$web->fresh()->backup_destination_keep, $db->fresh()->backup_destination_keep])->toBe([null, null])
+        ->and([$web->fresh()->backup_destination_keep_for, $db->fresh()->backup_destination_keep_for])->toBe([null, null]);
 
     expect($web->fresh()->only(['backup_destination_id', 'backup_schedule']))->toBe(['backup_destination_id' => null, 'backup_schedule' => 'off'])
         ->and($db->fresh()->only(['backup_destination_id', 'backup_schedule']))->toBe(['backup_destination_id' => $bucket->backup_destination_id, 'backup_schedule' => 'weekly']);

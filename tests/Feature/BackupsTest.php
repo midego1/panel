@@ -598,7 +598,7 @@ test('a number to keep at the destination is only sent once chosen, for a bucket
         $vault = onlineMachine($workspace, 'vault');
         $destination->forceFill(['type' => 'machine', 'machine_id' => $vault->id, 'settings' => null, 'private_key' => 'key', 'host_key' => 'host'])->save();
     }
-    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => $version, 'backup_destination_keep' => $keep])->save();
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => $version, 'backup_destination_keep' => $keep, 'backup_destination_keep_for' => $keep === null ? null : $destination->keepKey()])->save();
 
     $this->actingAs($workspace->owner)->postJson($base."/machines/{$machine->id}/backups/run")->assertAccepted();
 
@@ -619,7 +619,7 @@ test('a number for the destination is refused where it can’t be kept, and neve
     [$first, $second] = [s3Destination($workspace), s3Destination($workspace)];
     $machine->forceFill(['backup_destination_id' => $first->id, 'backup_schedule' => 'daily', 'daemon_version' => 'v0.1.1-pre.65'])->save();
     $save = fn (BackupDestination $to, array $change = []) => $this->actingAs($workspace->owner)
-        ->put($base."/machines/{$machine->id}/backups", ['destination_id' => $to->id, 'schedule' => 'daily', ...$change]);
+        ->put($base."/machines/{$machine->id}/backups", ['destination_id' => $to->id, 'schedule' => 'daily', 'expected_destination_key' => $machine->fresh()->backupDestination?->keepKey(), ...$change]);
     $kept = fn () => $machine->fresh()->backup_destination_keep;
 
     $save($first, ['destination_keep' => 5])->assertSessionHasErrors(['destination_keep' => 'game-box’s daemon can’t remove backups at the destination yet, so all of them stay. Update its daemon to choose a number.']);
@@ -631,17 +631,21 @@ test('a number for the destination is refused where it can’t be kept, and neve
     }
     $save($first, ['destination_keep' => 5])->assertSessionHasNoErrors();
     expect($kept())->toBe(5)
+        ->and($machine->fresh()->backup_destination_keep_for)->toBe($first->keepKey())
         ->and(ActivityLine::describe(Activity::query()->where('action', 'backups.schedule')->latest('id')->first(), false)['after'])->toBe('to daily to R2, keeping the last 5 at the destination');
     $save($first)->assertSessionHasNoErrors();
     expect($kept())->toBe(5);
 
     $save($second)->assertSessionHasNoErrors();
-    expect($kept())->toBeNull();
+    expect($kept())->toBeNull()
+        ->and($machine->fresh()->backup_destination_keep_for)->toBeNull();
 
     $save($first, ['destination_keep' => 3])->assertSessionHasNoErrors();
-    expect($kept())->toBe(3);
+    expect($kept())->toBe(3)
+        ->and($machine->fresh()->backup_destination_keep_for)->toBe($first->keepKey());
     $save($first, ['destination_keep' => null])->assertSessionHasNoErrors();
-    expect($kept())->toBeNull();
+    expect($kept())->toBeNull()
+        ->and($machine->fresh()->backup_destination_keep_for)->toBeNull();
 
     $second->forceFill(['type' => 'machine', 'machine_id' => onlineMachine($workspace, 'vault')->id])->save();
     $save($second, ['destination_keep' => 5])->assertSessionHasErrors(['destination_keep' => 'Only an S3 bucket can keep a set number of backups. Everywhere else keeps them all.']);
@@ -650,14 +654,15 @@ test('a number for the destination is refused where it can’t be kept, and neve
 test('editing a destination to another bucket or folder goes back to keeping all there, and new keys or a new name don’t', function (array $change, ?int $kept) {
     [$workspace, $machine, $base] = backupWorkspace();
     $destination = s3Destination($workspace);
-    $machine->forceFill(['backup_destination_id' => $destination->id, 'backup_destination_keep' => 5])->save();
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'backup_destination_keep' => 5, 'backup_destination_keep_for' => $destination->keepKey()])->save();
 
     $this->actingAs($workspace->owner)->put($base."/backup-destinations/{$destination->id}", [
         'name' => 'R2', ...$destination->settings, 'secret_key' => '', ...$change,
     ])->assertSessionHasNoErrors();
 
     expect($destination->fresh()->settings)->toMatchArray(array_diff_key($change, ['name' => true]))
-        ->and($machine->fresh()->backup_destination_keep)->toBe($kept);
+        ->and($machine->fresh()->backup_destination_keep)->toBe($kept)
+        ->and($machine->fresh()->backup_destination_keep_for)->toBe($kept === null ? null : $destination->fresh()->keepKey());
 })->with([
     'another bucket' => [['bucket' => 'other-worlds'], null],
     'another folder' => [['prefix' => 'elsewhere'], null],
@@ -666,11 +671,166 @@ test('editing a destination to another bucket or folder goes back to keeping all
     'a new name' => [['name' => 'Off-site'], 5],
 ]);
 
+test('a stale machine with an edited destination keeps all at the new bucket', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill([
+        'backup_destination_id' => $destination->id,
+        'daemon_version' => 'v0.1.1-pre.66',
+        'backup_destination_keep' => 5,
+        'backup_destination_keep_for' => $destination->keepKey(),
+    ])->save();
+    $stale = Machine::query()->findOrFail($machine->id);
+
+    $this->actingAs($workspace->owner)->put($base."/backup-destinations/{$destination->id}", [
+        'name' => 'R2', ...$destination->settings, 'secret_key' => '', 'bucket' => 'other-worlds',
+    ])->assertSessionHasNoErrors();
+    expect($machine->fresh()->backup_destination_keep)->toBeNull()
+        ->and($machine->fresh()->backup_destination_keep_for)->toBeNull();
+
+    app(BackupRunner::class)->run($stale, $workspace->owner, 'manual');
+
+    $job = commandsSent()[0]['command']['job'];
+    expect($job['destination']['bucket'])->toBe('other-worlds')
+        ->and(array_key_exists('destination_keep', $job))->toBeFalse();
+});
+
+test('a stale destination object keeps its number with its own bucket and folder', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill([
+        'backup_destination_id' => $destination->id,
+        'daemon_version' => 'v0.1.1-pre.66',
+        'backup_destination_keep' => 5,
+        'backup_destination_keep_for' => $destination->keepKey(),
+    ])->save();
+    $stale = Machine::query()->with('backupDestination')->findOrFail($machine->id);
+
+    $this->actingAs($workspace->owner)->put($base."/backup-destinations/{$destination->id}", [
+        'name' => 'R2', ...$destination->settings, 'secret_key' => '', 'bucket' => 'other-worlds',
+    ])->assertSessionHasNoErrors();
+    expect($destination->fresh()->settings['bucket'])->toBe('other-worlds')
+        ->and($machine->fresh()->backup_destination_keep_for)->toBeNull();
+
+    app(BackupRunner::class)->run($stale, $workspace->owner, 'manual');
+
+    $job = commandsSent()[0]['command']['job'];
+    expect($job['destination']['bucket'])->toBe('worlds')
+        ->and($job['prefix'])->toBe("serveros/{$workspace->slug}/game-box-{$machine->uid}")
+        ->and($job['destination_keep'] ?? null)->toBe(5);
+});
+
+test('a stale page cannot save a number or schedule for a destination the machine no longer uses', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $first = s3Destination($workspace);
+    $second = s3Destination($workspace);
+    $machine->forceFill([
+        'backup_destination_id' => $first->id,
+        'backup_schedule' => 'daily',
+        'backup_destination_keep' => 5,
+        'backup_destination_keep_for' => $first->keepKey(),
+    ])->save();
+
+    $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", [
+        'destination_id' => $second->id, 'schedule' => 'off', 'expected_destination_key' => $first->keepKey(),
+    ])->assertSessionHasNoErrors();
+
+    $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", [
+        'destination_id' => $first->id,
+        'schedule' => 'daily',
+        'destination_keep' => 3,
+        'expected_destination_key' => $first->keepKey(),
+    ])->assertSessionHasErrors('destination_id');
+    expect($machine->fresh()->only(['backup_destination_id', 'backup_schedule', 'backup_destination_keep', 'backup_destination_keep_for']))
+        ->toBe(['backup_destination_id' => $second->id, 'backup_schedule' => 'off', 'backup_destination_keep' => null, 'backup_destination_keep_for' => null]);
+});
+
+test('a stale page cannot save a number after its bucket or folder changed under the same destination', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill([
+        'backup_destination_id' => $destination->id,
+        'daemon_version' => 'v0.1.1-pre.66',
+        'backup_destination_keep' => 5,
+        'backup_destination_keep_for' => $destination->keepKey(),
+    ])->save();
+    $staleKey = $destination->keepKey();
+
+    $this->actingAs($workspace->owner)->put($base."/backup-destinations/{$destination->id}", [
+        'name' => 'R2', ...$destination->settings, 'secret_key' => '', 'bucket' => 'other-worlds',
+    ])->assertSessionHasNoErrors();
+
+    $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", [
+        'destination_keep' => 3, 'expected_destination_key' => $staleKey,
+    ])->assertSessionHasErrors('destination_id');
+    expect($machine->fresh()->backup_destination_keep)->toBeNull()
+        ->and($machine->fresh()->backup_destination_keep_for)->toBeNull();
+});
+
+test('a machine moving to another workspace goes back to all at the destination', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill([
+        'backup_destination_id' => $destination->id,
+        'backup_schedule' => 'daily',
+        'daemon_version' => 'v0.1.1-pre.66',
+        'backup_destination_keep' => 5,
+        'backup_destination_keep_for' => $destination->keepKey(),
+    ])->save();
+    $to = Workspace::factory()->create(['owner_id' => $workspace->owner_id]);
+
+    app(MoveMachines::class)->move(collect([$machine->fresh()]), $to, $workspace->owner);
+
+    $moved = $machine->fresh();
+    expect($moved->workspace_id)->toBe($to->id)
+        ->and($moved->backup_destination_id)->toBe($destination->id)
+        ->and($moved->backup_destination_keep)->toBeNull()
+        ->and($moved->backup_destination_keep_for)->toBeNull();
+
+    app(BackupRunner::class)->run($moved, $workspace->owner, 'manual');
+    $job = commandsSent()[0]['command']['job'];
+    expect($job['prefix'])->toBe("serveros/{$to->slug}/game-box-{$moved->uid}")
+        ->and(array_key_exists('destination_keep', $job))->toBeFalse();
+});
+
+test('a machine moved away from a shared destination starts with all at its copy', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $stayer = onlineMachine($workspace, 'stayer', $machine->inventory['services']);
+    $destination = s3Destination($workspace);
+    // Keep the fresh workspace out of the shared destination's original path check.
+    $fromSlug = $workspace->slug;
+    foreach ([$machine, $stayer] as $each) {
+        $each->forceFill([
+            'backup_destination_id' => $destination->id,
+            'backup_schedule' => 'daily',
+            'daemon_version' => 'v0.1.1-pre.66',
+            'backup_destination_keep' => 5,
+            'backup_destination_keep_for' => $destination->keepKey(),
+        ])->save();
+    }
+    $to = Workspace::factory()->create(['owner_id' => $workspace->owner_id, 'slug' => 'moved-space']);
+
+    app(MoveMachines::class)->move(collect([$machine->fresh()]), $to, $workspace->owner);
+
+    $moved = $machine->fresh();
+    expect($fromSlug)->not->toBe($to->slug)
+        ->and($moved->backup_destination_id)->not->toBe($destination->id)
+        ->and($moved->backup_destination_keep)->toBeNull()
+        ->and($moved->backup_destination_keep_for)->toBeNull()
+        ->and($stayer->fresh()->backup_destination_keep)->toBe(5);
+
+    app(BackupRunner::class)->run($moved, $workspace->owner, 'manual');
+    $job = commandsSent()[0]['command']['job'];
+    expect($job['destination']['bucket'])->toBe('worlds')
+        ->and($job['prefix'])->toBe("serveros/moved-space/game-box-{$moved->uid}")
+        ->and(array_key_exists('destination_keep', $job))->toBeFalse();
+});
+
 test('only the backups a machine removed from its own folder are marked removed, and they can still be restored from the machine', function () {
     [$workspace, $machine, $base] = backupWorkspace();
     $twin = onlineMachine($workspace, 'game-box', $machine->inventory['services']);
     $destination = s3Destination($workspace);
-    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => 'v0.1.1-pre.66', 'backup_destination_keep' => 2])->save();
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'daemon_version' => 'v0.1.1-pre.66', 'backup_destination_keep' => 2, 'backup_destination_keep_for' => $destination->keepKey()])->save();
     $root = "s3://worlds/serveros/{$workspace->slug}/game-box";
     $at = fn (Machine $of, string $folder, string $id) => finishedBackup($of, $id, ['backup_destination_id' => $destination->id, 'bytes' => 100, 'location' => "{$folder}/serveros-mc-mc-1/{$id}"]);
     $before = $at($machine, $root, '100-manual');

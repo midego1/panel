@@ -92,7 +92,7 @@ class MoveMachines
                 $this->settleWork($machine);
 
                 PastBackup::keep($machine);
-                $machine->forceFill(['workspace_id' => $to->id, 'machine_policy_id' => null])->save();
+                $machine->forceFill(['workspace_id' => $to->id, 'machine_policy_id' => null, 'backup_destination_keep' => null, 'backup_destination_keep_for' => null])->save();
                 // Tags belong to the workspace it leaves.
                 $machine->tags()->detach();
 
@@ -212,7 +212,7 @@ class MoveMachines
         foreach ($destinations as $destination) {
             $stayers = Machine::query()->where('backup_destination_id', $destination->id)->whereNotIn('id', $movingIds)->get();
             foreach ($stayers as $stayer) {
-                $stayer->forceFill(['backup_destination_id' => null])->save();
+                $stayer->forceFill(['backup_destination_id' => null, 'backup_destination_keep' => null, 'backup_destination_keep_for' => null])->save();
                 $notes[] = "{$stayer->name}: its backups went to {$destination->machine?->name}, which moved, so they're off until you pick a destination.";
             }
             if ($stayers->isNotEmpty()) {
@@ -250,7 +250,7 @@ class MoveMachines
         }
 
         if ($destination->machine_id !== null && ! in_array($destination->machine_id, $movingIds, true)) {
-            $machine->forceFill(['backup_destination_id' => null])->save();
+            $machine->forceFill(['backup_destination_id' => null, 'backup_destination_keep' => null, 'backup_destination_keep_for' => null])->save();
             if ($destination->type === 'machine') {
                 $rotate[$destination->id] = true;
             }
@@ -276,7 +276,7 @@ class MoveMachines
         }
         $copyId = $copies[$destination->id];
 
-        $machine->forceFill(['backup_destination_id' => $copyId])->save();
+        $machine->forceFill(['backup_destination_id' => $copyId, 'backup_destination_keep' => null, 'backup_destination_keep_for' => null])->save();
         $machine->backups()->where('backup_destination_id', $destination->id)->update(['backup_destination_id' => $copyId]);
 
         return [];

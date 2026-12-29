@@ -8052,6 +8052,7 @@
     "This load balancer can’t be used for this app right now.": "此负载均衡器当前无法用于该应用。",
     "This machine serves its apps through a Cloudflare Tunnel, so the record is a proxied CNAME to the tunnel.": "此机器通过 Cloudflare Tunnel 对外提供应用，因此该记录是指向隧道的已代理 CNAME 记录。",
     "This machine uses :from now. Deploying moves every site on it to :to and stops :from, since only one of them can use ports 80 and 443.": "此机器现在使用 :from。部署会把上面的每个站点迁到 :to 并停止 :from，因为它们只能有一个使用 80 和 443 端口。",
+    "This machine’s backup destination changed. Refresh and choose again.": "此机器的备份目标已更改。请刷新后重新选择。",
     "This machine’s daemon can fetch secrets from OpenBao, but the gateway between it and ServerOS is older and leaves that out. Update the gateway, then deploy again.": "此机器的守护进程可以从 OpenBao 获取密钥，但它与 ServerOS 之间的网关版本较旧，没有传递这一信息。请更新网关，然后重新部署。",
     "This machine’s daemon can’t fetch secrets from OpenBao yet. Update it, then deploy again.": "此机器的守护进程还不能从 OpenBao 获取密钥。请更新它，然后重新部署。",
     "This machine’s daemon doesn’t say what updates restart, so nothing is held back. Update it with “sudo serverosd update”.": "这台机器的 daemon 不会报告更新会重启什么，所以不会暂缓任何更新。用 “sudo serverosd update” 更新它。",

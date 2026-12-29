@@ -184,7 +184,8 @@ test('update_backup_settings sets how many backups the machine keeps, once its d
 
 test('update_backup_settings sets how many the destination keeps, 0 for all of them', function () {
     [$workspace, $machine, $key] = backupLogSetup();
-    $machine->forceFill(['backup_destination_id' => backupLogS3($workspace)->id, 'backup_schedule' => 'daily', 'daemon_version' => '0.1.1-pre.65'])->save();
+    $destination = backupLogS3($workspace);
+    $machine->forceFill(['backup_destination_id' => $destination->id, 'backup_schedule' => 'daily', 'daemon_version' => '0.1.1-pre.65'])->save();
     $set = fn (int $keep) => mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'destination_keep' => $keep]);
 
     expect($set(5)['text'])->toContain('can’t remove backups at the destination yet')
@@ -194,9 +195,42 @@ test('update_backup_settings sets how many the destination keeps, 0 for all of t
     expect($set(1)['text'])->toContain('Invalid arguments')
         ->and($set(5)['data']['machine'])->toMatchArray(['destinationKeep' => 5, 'canKeepAtDestination' => true, 'keep' => 7])
         ->and(Activity::query()->where('action', 'backups.schedule')->sole()->meta)->toMatchArray(['destinationKeep' => 5])
-        ->and($set(5)['data']['changed'])->toBeFalse()
-        ->and($set(0)['data'])->toMatchArray(['changed' => true])
-        ->and($machine->fresh()->backup_destination_keep)->toBeNull();
+        ->and($machine->fresh()->backup_destination_keep_for)->toBe($destination->keepKey())
+        ->and($set(5)['data']['changed'])->toBeFalse();
+    mcpCall($workspace, $key, 'run_backup', ['machine' => 'game-box']);
+    expect(collect(backupLogCommands())->last()['command']['job']['destination_keep'] ?? null)->toBe(5);
+    expect($set(0)['data'])->toMatchArray(['changed' => true])
+        ->and($machine->fresh()->backup_destination_keep)->toBeNull()
+        ->and($machine->fresh()->backup_destination_keep_for)->toBeNull();
+});
+
+test('a number saved with a destination while that destination is edited takes no effect at the new bucket', function () {
+    [$workspace, $machine, $key] = backupLogSetup();
+    $destination = backupLogS3($workspace);
+    $staleKey = $destination->keepKey();
+    $machine->forceFill(['backup_destination_id' => null, 'backup_schedule' => 'off', 'daemon_version' => '0.1.1-pre.66'])->save();
+
+    $edited = false;
+    Machine::updating(function (Machine $saving) use (&$edited, $destination) {
+        if (! $edited && $saving->isDirty('backup_destination_id') && (int) $saving->backup_destination_id === $destination->id) {
+            $edited = true;
+            $destination->forceFill(['settings' => [...$destination->settings, 'bucket' => 'other-worlds']])->save();
+        }
+    });
+
+    $result = mcpCall($workspace, $key, 'update_backup_settings', [
+        'machine' => 'game-box', 'destination' => $destination->id, 'schedule' => 'daily', 'destination_keep' => 5,
+    ]);
+    expect($result['error'])->toBeFalse()
+        ->and($edited)->toBeTrue()
+        ->and($machine->fresh()->backup_destination_keep)->toBe(5)
+        ->and($machine->fresh()->backup_destination_keep_for)->toBe($staleKey)
+        ->and($destination->fresh()->keepKey())->not->toBe($staleKey);
+
+    mcpCall($workspace, $key, 'run_backup', ['machine' => 'game-box']);
+    $job = collect(backupLogCommands())->last()['command']['job'];
+    expect($job['destination']['bucket'])->toBe('other-worlds')
+        ->and(array_key_exists('destination_keep', $job))->toBeFalse();
 });
 
 test('update_backup_settings won’t keep fewer until each service has backed up since the daemon update', function () {
