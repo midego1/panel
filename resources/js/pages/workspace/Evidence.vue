@@ -13,6 +13,7 @@ import {
     DialogDescription,
     DialogTitle,
 } from '@/components/ui/dialog';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import {
     licenseSettingsPath,
     useSelfHosted,
@@ -113,6 +114,7 @@ const props = defineProps<{
 
 const upgrade = useUpgradeLink();
 const selfHosted = useSelfHosted();
+const { isNew } = useDashboardDesign();
 
 const period = ref<Period>(props.period);
 const framework = ref(props.framework);
@@ -342,11 +344,16 @@ function since(item: AccessItem): string {
     </DashHeader>
 
     <div
-        class="mx-auto flex w-full max-w-[1040px] flex-col gap-7 px-6 py-7 max-sm:px-4"
+        class="mx-auto flex w-full max-w-[1040px] flex-col gap-7 px-6 max-sm:px-4"
+        :class="isNew ? 'pt-5 pb-7' : 'py-7'"
     >
         <div class="flex flex-col gap-1.5">
             <h1
-                class="text-[22px]/7 font-medium tracking-[-0.02em] text-fg-primary"
+                :class="
+                    isNew
+                        ? 'sr-only'
+                        : 'text-[22px]/7 font-medium tracking-[-0.02em] text-fg-primary'
+                "
             >
                 {{ $t('Evidence for your audit') }}
             </h1>
