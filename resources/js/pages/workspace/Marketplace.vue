@@ -22,6 +22,7 @@ import type { StepKind } from '@/components/workflows/kinds';
 import DeployServiceDialog from '@/components/workspace/DeployServiceDialog.vue';
 import type { ServiceTemplate } from '@/components/workspace/DeployServiceDialog.vue';
 import IconTip from '@/components/workspace/IconTip.vue';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { toast } from '@/lib/toast';
 import { onWorkspace } from '@/lib/workspaceRoute';
 import machinesRoutes from '@/routes/workspace/machines';
@@ -83,6 +84,8 @@ const props = defineProps<{
     shared: Shared[];
     submissions: Shared[];
 }>();
+
+const { isNew } = useDashboardDesign();
 
 const tab = ref<Tab>('apps');
 const search = ref('');
@@ -348,11 +351,16 @@ const heading = 'text-[13px]/5 font-medium tracking-[-0.005em] text-fg-primary';
     </DashHeader>
 
     <div
-        class="mx-auto flex w-full max-w-[1040px] flex-col gap-6 px-6 py-7 max-sm:px-4"
+        class="mx-auto flex w-full max-w-[1040px] flex-col gap-6 px-6 max-sm:px-4"
+        :class="isNew ? 'pt-5 pb-7' : 'py-7'"
     >
         <div class="flex flex-col gap-1.5">
             <h1
-                class="text-[22px]/7 font-medium tracking-[-0.02em] text-fg-primary"
+                :class="
+                    isNew
+                        ? 'sr-only'
+                        : 'text-[22px]/7 font-medium tracking-[-0.02em] text-fg-primary'
+                "
             >
                 {{ $t('Marketplace') }}
             </h1>
