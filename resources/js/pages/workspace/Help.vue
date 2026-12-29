@@ -9,6 +9,7 @@ import DashHeader from '@/components/dash/DashHeader.vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import SettingsItemRow from '@/components/workspace/settings/SettingsItemRow.vue';
 import { useAssistant } from '@/composables/useAssistant';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { useWhatsNew } from '@/composables/useWhatsNew';
 import { docsUrl } from '@/lib/docs';
 import type { Workspace } from '@/types';
@@ -28,6 +29,7 @@ const fromPackage = Object.keys(slotParts).some((path) =>
 
 const page = usePage<{ changelog?: { unread: number } | null }>();
 const assistant = useAssistant();
+const { isNew } = useDashboardDesign();
 const whatsNew = useWhatsNew();
 
 const docs = computed(() => docsUrl(page.props.docsUrl));
@@ -51,15 +53,26 @@ const issues = computed(() =>
         <DashHeader :crumbs="[{ label: $t('Help') }]" />
 
         <div
-            class="mx-auto flex w-full max-w-[720px] flex-col px-5 pt-5 pb-16 font-ui sm:px-10 lg:pt-9"
+            class="mx-auto flex w-full max-w-[720px] flex-col px-5 pt-5 pb-16 font-ui sm:px-10"
+            :class="{ 'lg:pt-9': !isNew }"
         >
             <header class="flex flex-col gap-1 pb-6">
                 <h1
-                    class="text-[20px]/7 font-medium tracking-[-0.015em] text-fg-primary"
+                    :class="
+                        isNew
+                            ? 'sr-only'
+                            : 'text-[20px]/7 font-medium tracking-[-0.015em] text-fg-primary'
+                    "
                 >
                     {{ $t('Help') }}
                 </h1>
-                <p class="text-[13px]/5 tracking-[-0.005em] text-fg-tertiary">
+                <p
+                    :class="
+                        isNew
+                            ? 'text-[13.5px]/[21px] text-pretty text-fg-tertiary'
+                            : 'text-[13px]/5 tracking-[-0.005em] text-fg-tertiary'
+                    "
+                >
                     {{
                         $t(
                             'Stuck on something? Ask AI, read the docs or ask the people who make ServerOS.',
