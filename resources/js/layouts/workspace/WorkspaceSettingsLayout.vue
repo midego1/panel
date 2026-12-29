@@ -33,6 +33,14 @@ const current = computed(() => {
 
 const ownSidebar = computed(() => current.value?.group.inSidebar !== false);
 
+// Pages that open directly on a card should have no separator above it.
+const noIntro = computed(
+    () =>
+        isNew.value &&
+        current.value !== null &&
+        !current.value.item.description,
+);
+
 const settingsHref = computed(() => groups.value[0]?.items[0]?.href);
 
 const crumbs = computed<DashCrumb[] | undefined>(() => {
@@ -92,11 +100,12 @@ onBeforeUnmount(() => stopNavigate?.());
     <div
         data-theme-part="page"
         class="workspace-panel mx-auto flex min-h-full w-full font-ui text-fg-secondary"
-        :class="
+        :class="[
             isNew
-                ? 'max-w-[1160px] gap-10 px-5 pt-6 pb-16 sm:px-8 lg:pt-8'
-                : 'max-w-[940px] flex-col px-5 pt-5 pb-16 sm:px-10 lg:pt-9'
-        "
+                ? 'max-w-[1160px] gap-10 px-5 pt-5 pb-16 sm:px-8'
+                : 'max-w-[940px] flex-col px-5 pt-5 pb-16 sm:px-10 lg:pt-9',
+            { 'settings-no-intro': noIntro },
+        ]"
     >
         <aside
             v-if="isNew && ownSidebar"
@@ -128,17 +137,26 @@ onBeforeUnmount(() => stopNavigate?.());
             <header
                 v-if="current"
                 data-theme-part="page-header"
-                class="flex flex-col gap-1 pb-2"
+                class="flex flex-col gap-1"
+                :class="!isNew || current.item.description ? 'pb-2' : ''"
             >
                 <h1
                     data-theme-part="page-title"
-                    class="text-[20px]/7 font-medium tracking-[-0.015em] text-fg-primary"
+                    :class="
+                        isNew
+                            ? 'sr-only'
+                            : 'text-[20px]/7 font-medium tracking-[-0.015em] text-fg-primary'
+                    "
                 >
                     {{ current.item.label }}
                 </h1>
                 <p
                     v-if="current.item.description"
-                    class="text-[13px]/5 tracking-[-0.005em] text-fg-tertiary"
+                    :class="
+                        isNew
+                            ? 'text-[13.5px]/[21px] text-pretty text-fg-tertiary'
+                            : 'text-[13px]/5 tracking-[-0.005em] text-fg-tertiary'
+                    "
                 >
                     {{ current.item.description }}
                 </p>
@@ -168,6 +186,20 @@ onBeforeUnmount(() => stopNavigate?.());
     font-size: 14px;
     font-weight: 500;
     line-height: 20px;
+}
+
+.settings-no-intro
+    :is(.settings-body, .settings-body > div, .settings-body > form)
+    > section:first-child {
+    border-top-width: 0;
+    padding-top: 0;
+}
+
+@media (width >= 64rem) {
+    .settings-no-intro .settings-body > :first-child {
+        /* The settings search box sticks 4px below the page top padding. */
+        margin-top: 4px;
+    }
 }
 
 @media (width >= 64rem) {
