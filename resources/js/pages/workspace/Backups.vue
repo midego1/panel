@@ -181,7 +181,9 @@ type MachineChange = {
 
 const saving = ref<number | null>(null);
 const pendingDestinationKeep = ref<{
-    machine: BackupMachine;
+    machineId: number;
+    machineName: string;
+    destinationKey: string | null;
     count: number;
 } | null>(null);
 const confirmingDestinationKeep = ref(false);
@@ -194,7 +196,12 @@ function saveMachine(machine: BackupMachine, change: MachineChange): void {
         next !== null &&
         (machine.destinationKeep === null || next < machine.destinationKeep)
     ) {
-        pendingDestinationKeep.value = { machine, count: next };
+        pendingDestinationKeep.value = {
+            machineId: machine.id,
+            machineName: machine.name,
+            destinationKey: machine.destinationKeepKey,
+            count: next,
+        };
         confirmingDestinationKeep.value = true;
 
         return;
@@ -203,9 +210,21 @@ function saveMachine(machine: BackupMachine, change: MachineChange): void {
 }
 
 function confirmDestinationKeep(): void {
-    if (!pendingDestinationKeep.value) return;
-    const { machine, count } = pendingDestinationKeep.value;
-    putMachine(machine, { destinationKeep: count }, () => {
+    const pending = pendingDestinationKeep.value;
+    if (!pending) return;
+    const current = props.machines.find((m) => m.id === pending.machineId);
+    if (!current || current.destinationKeepKey !== pending.destinationKey) {
+        confirmingDestinationKeep.value = false;
+        toast.error(
+            trans(
+                'This machine’s backup destination changed. Refresh and choose again.',
+            ),
+        );
+        refresh();
+
+        return;
+    }
+    putMachine(current, { destinationKeep: pending.count }, () => {
         confirmingDestinationKeep.value = false;
     });
 }
@@ -226,17 +245,28 @@ function putMachine(
             : destinationId
               ? machine.schedule
               : 'off');
+    const onlyDestinationKeep =
+        change.destinationId === undefined &&
+        change.schedule === undefined &&
+        change.keep === undefined &&
+        change.destinationKeep !== undefined;
 
     router.put(
         workspacePath(`/machines/${machine.id}/backups`),
-        {
-            destination_id: destinationId,
-            schedule,
-            ...(change.keep === undefined ? {} : { keep: change.keep }),
-            ...(change.destinationKeep === undefined
-                ? {}
-                : { destination_keep: change.destinationKeep }),
-        },
+        onlyDestinationKeep
+            ? {
+                  destination_keep: change.destinationKeep,
+                  expected_destination_key: machine.destinationKeepKey,
+              }
+            : {
+                  destination_id: destinationId,
+                  schedule,
+                  expected_destination_key: machine.destinationKeepKey,
+                  ...(change.keep === undefined ? {} : { keep: change.keep }),
+                  ...(change.destinationKeep === undefined
+                      ? {}
+                      : { destination_keep: change.destinationKeep }),
+              },
         {
             preserveScroll: true,
             preserveState: true,
@@ -256,10 +286,15 @@ function putMachine(
                 keepProcessing.value = false;
             },
             onSuccess,
-            onError: (bag) =>
+            onError: (bag) => {
                 toast.error(
                     `${machine.name}: ${Object.values(bag)[0] ?? trans('That didn’t save.')}`,
-                ),
+                );
+                if (onSuccess) {
+                    confirmingDestinationKeep.value = false;
+                    refresh();
+                }
+            },
         },
     );
 }
@@ -1010,9 +1045,7 @@ const starterKinds = computed(() => [
             <DialogHeader>
                 <DialogTitle>{{
                     $t('Keep fewer backups of :name?', {
-                        name: String(
-                            pendingDestinationKeep?.machine.name ?? '',
-                        ),
+                        name: String(pendingDestinationKeep?.machineName ?? ''),
                     })
                 }}</DialogTitle>
                 <DialogDescription>
@@ -1021,7 +1054,7 @@ const starterKinds = computed(() => [
                             ':name keeps the last :count backups of each service at the destination from now on. After its next backup, the oldest ones beyond that are deleted for good, and this can’t be undone.',
                             {
                                 name: String(
-                                    pendingDestinationKeep?.machine.name ?? '',
+                                    pendingDestinationKeep?.machineName ?? '',
                                 ),
                                 count: String(
                                     pendingDestinationKeep?.count ?? '',

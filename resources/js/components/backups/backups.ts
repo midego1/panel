@@ -52,6 +52,8 @@ export type BackupMachine = {
     cannotKeepFewer: string | null;
     // How many its S3 destination keeps, or null for all of them.
     destinationKeep: number | null;
+    // Fingerprint of the destination and bucket or folder that number was chosen for.
+    destinationKeepKey: string | null;
     canKeepAtDestination: boolean;
     lastBackup: string | null;
     services: number;
