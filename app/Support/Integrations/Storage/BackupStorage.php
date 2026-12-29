@@ -270,7 +270,7 @@ final class BackupStorage
             $deleted++;
             $destination = $bucket->destination;
             if ($destination !== null) {
-                $destination->machines()->update(['backup_schedule' => 'off', 'backup_destination_keep' => null, 'backup_destination_keep_for' => null]);
+                $destination->machines()->update(['backup_schedule' => 'off']);
                 $destination->delete();
                 Activity::record($integration->workspace, 'backup_destination.remove', $destination->name);
             }

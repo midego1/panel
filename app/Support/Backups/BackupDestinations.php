@@ -162,7 +162,7 @@ class BackupDestinations
      */
     public function remove(BackupDestination $destination, User $by): void
     {
-        $destination->machines()->update(['backup_schedule' => 'off', 'backup_destination_keep' => null, 'backup_destination_keep_for' => null]);
+        $destination->machines()->update(['backup_schedule' => 'off']);
         $receiver = $destination->type === 'machine' ? $destination->machine : null;
         $this->storage->destinationRemoved($destination);
         $destination->delete();

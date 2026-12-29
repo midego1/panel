@@ -815,8 +815,7 @@ test('a machine moved away from a shared destination starts with all at its copy
     $moved = $machine->fresh();
     expect($fromSlug)->not->toBe($to->slug)
         ->and($moved->backup_destination_id)->not->toBe($destination->id)
-        ->and($moved->backup_destination_keep)->toBeNull()
-        ->and($moved->backup_destination_keep_for)->toBeNull()
+        ->and(BackupRunner::destinationKeeps($moved))->toBeNull()
         ->and($stayer->fresh()->backup_destination_keep)->toBe(5);
 
     app(BackupRunner::class)->run($moved, $workspace->owner, 'manual');
