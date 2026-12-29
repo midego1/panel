@@ -13,6 +13,7 @@ use App\Models\Machine;
 use App\Models\McpToken;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\Activity\ActivityLine;
 use App\Support\Logs\LogIngest;
 use App\Support\Logs\LogLevel;
 use Illuminate\Support\Facades\Http;
@@ -228,6 +229,27 @@ test('update_backup_settings sets how many the destination keeps, 0 for all of t
     expect($set(0)['data'])->toMatchArray(['changed' => true])
         ->and($machine->fresh()->backup_destination_keep)->toBeNull()
         ->and($machine->fresh()->backup_destination_keep_for)->toBeNull();
+});
+
+test('choosing the same destination number again in MCP after its fingerprint stopped matching logs the number', function () {
+    [$workspace, $machine, $key] = backupLogSetup();
+    $destination = backupLogS3($workspace);
+    $machine->forceFill([
+        'backup_destination_id' => $destination->id,
+        'backup_schedule' => 'daily',
+        'daemon_version' => '0.1.1-pre.66',
+        'backup_destination_keep' => 5,
+        'backup_destination_keep_for' => 'old-fingerprint',
+    ])->save();
+
+    $result = mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'destination_keep' => 5]);
+    $activity = Activity::query()->where('action', 'backups.schedule')->sole();
+
+    expect($result['error'])->toBeFalse()
+        ->and($result['data']['changed'])->toBeTrue()
+        ->and($machine->fresh()->backup_destination_keep_for)->toBe($destination->keepKey())
+        ->and($activity->meta)->toMatchArray(['destinationKeep' => 5])
+        ->and(ActivityLine::describe($activity, false)['after'])->toBe('to daily to R2, keeping the last 5 at the destination');
 });
 
 test('a number saved with a destination while that destination is edited takes no effect at the new bucket', function () {

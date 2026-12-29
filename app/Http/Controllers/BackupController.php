@@ -302,9 +302,7 @@ class BackupController extends Controller
             throw ValidationException::withMessages(['keep' => $why]);
         }
         $hasDestinationKeep = array_key_exists('destination_keep', $data);
-        $destinationKeep = $hasDestinationKeep
-            ? $data['destination_keep']
-            : ($destinationChanged ? null : $machine->backup_destination_keep);
+        $destinationKeep = $hasDestinationKeep ? $data['destination_keep'] : null;
         if (isset($data['destination_keep']) && ($why = BackupRunner::cannotKeepAtDestination($machine, $destination)) !== null) {
             throw ValidationException::withMessages(['destination_keep' => $why]);
         }
@@ -364,13 +362,18 @@ class BackupController extends Controller
 
     /**
      * For the activity, before the machine is saved: how many its
-     * destination keeps from now on, when that changed.
+     * destination keeps from now on, when that changed or a new fingerprint
+     * made the saved number take effect.
      *
      * @return array{destinationKeep?: int|'all'}
      */
     public static function destinationKeepChange(Machine $machine): array
     {
-        return $machine->isDirty('backup_destination_keep') ? ['destinationKeep' => $machine->backup_destination_keep ?? 'all'] : [];
+        $keep = $machine->backup_destination_keep;
+        $changed = $machine->isDirty('backup_destination_keep')
+            || ($machine->isDirty('backup_destination_keep_for') && $keep !== null);
+
+        return $changed ? ['destinationKeep' => $keep ?? 'all'] : [];
     }
 
     public static function cannotChooseKeep(Machine $machine): string

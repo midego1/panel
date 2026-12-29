@@ -841,8 +841,16 @@ test('choosing the same destination number again after its fingerprint stopped m
         'expected_destination_key' => $destination->keepKey(),
     ])->assertSessionHasNoErrors();
 
+    $activity = Activity::query()->where('action', 'backups.schedule')->where('subject', $machine->name)->sole();
     expect($machine->fresh()->backup_destination_keep_for)->toBe($destination->keepKey())
-        ->and(Activity::query()->where('action', 'backups.schedule')->where('subject', $machine->name)->count())->toBe(1);
+        ->and($activity->meta)->toMatchArray(['destinationKeep' => 5])
+        ->and(ActivityLine::describe($activity, false)['after'])->toBe('to daily to R2, keeping the last 5 at the destination');
+
+    $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", [
+        'destination_keep' => 5,
+        'expected_destination_key' => $destination->keepKey(),
+    ])->assertSessionHasNoErrors();
+    expect(Activity::query()->where('action', 'backups.schedule')->where('subject', $machine->name)->count())->toBe(1);
 });
 
 test('only the backups a machine removed from its own folder are marked removed, and they can still be restored from the machine', function () {
