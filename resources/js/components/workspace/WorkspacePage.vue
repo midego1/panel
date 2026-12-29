@@ -5,6 +5,8 @@ type Props = {
     toolbar?: boolean;
     /** The header already names the page: keep the heading for screen readers only. */
     quiet?: boolean;
+    /** Show the description and actions below the screen-reader heading when quiet. */
+    quietIntro?: boolean;
 };
 
 defineProps<Props>();
@@ -41,6 +43,30 @@ defineProps<Props>();
                 <div
                     v-if="$slots.actions && !$slots.tabs"
                     class="ds-page-actions flex flex-wrap items-center gap-2 max-sm:w-full"
+                >
+                    <slot name="actions" />
+                </div>
+            </div>
+
+            <div
+                v-if="
+                    quiet &&
+                    quietIntro &&
+                    (description ||
+                        $slots.description ||
+                        ($slots.actions && !$slots.tabs))
+                "
+                class="flex flex-wrap items-center justify-between gap-x-6 gap-y-4"
+            >
+                <p
+                    v-if="description || $slots.description"
+                    class="min-w-0 flex-1 basis-80 text-[13.5px]/[21px] text-pretty text-fg-tertiary"
+                >
+                    <slot name="description">{{ description }}</slot>
+                </p>
+                <div
+                    v-if="$slots.actions && !$slots.tabs"
+                    class="ds-page-actions ml-auto flex flex-wrap items-center gap-2 max-sm:w-full"
                 >
                     <slot name="actions" />
                 </div>
