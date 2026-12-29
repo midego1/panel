@@ -123,12 +123,24 @@ test('tools are listed by what the connection and role allow', function () {
         ->and($all['restore_backup']['inputSchema']['required'])->toBe(['backup', 'confirm'])
         ->and($all['search_logs']['annotations']['readOnlyHint'])->toBeTrue()
         ->and($all['run_backup']['annotations'])->toMatchArray(['readOnlyHint' => false, 'destructiveHint' => false, 'idempotentHint' => false])
-        ->and($all['update_backup_settings']['annotations'])->toMatchArray(['readOnlyHint' => false, 'idempotentHint' => true])
+        ->and($all['update_backup_settings']['annotations'])->toMatchArray(['readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => true])
         ->and($all['run_backup']['inputSchema']['required'])->toBe(['machine']);
 
     $reading = ['list_backups', 'list_backup_destinations', 'search_logs', 'get_log_stats'];
     expect(collect(mcpRequest($workspace, mcpKey($workspace, scopes: [Scopes::READ]), 'tools/list')->json('result.tools'))->pluck('name')->all())->toEqualCanonicalizing($reading)
         ->and(collect(mcpRequest($workspace, backupLogViewer($workspace), 'tools/list')->json('result.tools'))->pluck('name')->all())->toEqualCanonicalizing($reading);
+});
+
+test('update_backup_settings is marked destructive in MCP and the API, and tells the caller to ask first', function () {
+    [$workspace, , $key] = backupLogSetup();
+
+    $tool = collect(mcpRequest($workspace, $key, 'tools/list')->json('result.tools'))->firstWhere('name', 'update_backup_settings');
+    expect($tool['annotations']['destructiveHint'])->toBeTrue()
+        ->and($tool['description'])->toContain('ask the person first, since it can’t be undone');
+
+    [, $apiKey] = McpToken::issueKey($workspace, $workspace->owner, 'CI', Scopes::ALL, McpToken::API);
+    $listed = collect($this->withToken($apiKey)->getJson('/api/v1/tools')->assertOk()->json('data'))->firstWhere('name', 'update_backup_settings');
+    expect($listed['destructive'])->toBeTrue();
 });
 
 test('update_backup_settings sets how many backups the machine keeps, once its daemon can', function () {

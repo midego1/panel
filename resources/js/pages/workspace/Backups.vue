@@ -172,16 +172,48 @@ const coveredLine = computed(() =>
     }),
 );
 
-const saving = ref<number | null>(null);
+type MachineChange = {
+    destinationId?: number | null;
+    schedule?: Schedule;
+    keep?: number;
+    destinationKeep?: number | null;
+};
 
-function saveMachine(
+const saving = ref<number | null>(null);
+const pendingDestinationKeep = ref<{
+    machine: BackupMachine;
+    count: number;
+} | null>(null);
+const confirmingDestinationKeep = ref(false);
+const keepProcessing = ref(false);
+
+function saveMachine(machine: BackupMachine, change: MachineChange): void {
+    const next = change.destinationKeep;
+    if (
+        next !== undefined &&
+        next !== null &&
+        (machine.destinationKeep === null || next < machine.destinationKeep)
+    ) {
+        pendingDestinationKeep.value = { machine, count: next };
+        confirmingDestinationKeep.value = true;
+
+        return;
+    }
+    putMachine(machine, change);
+}
+
+function confirmDestinationKeep(): void {
+    if (!pendingDestinationKeep.value) return;
+    const { machine, count } = pendingDestinationKeep.value;
+    putMachine(machine, { destinationKeep: count }, () => {
+        confirmingDestinationKeep.value = false;
+    });
+}
+
+function putMachine(
     machine: BackupMachine,
-    change: {
-        destinationId?: number | null;
-        schedule?: Schedule;
-        keep?: number;
-        destinationKeep?: number | null;
-    },
+    change: MachineChange,
+    onSuccess?: () => void,
 ): void {
     const destinationId =
         change.destinationId !== undefined
@@ -215,8 +247,15 @@ function saveMachine(
                 'summary',
                 ...(change.keep === undefined ? [] : ['history']),
             ],
-            onStart: () => (saving.value = machine.id),
-            onFinish: () => (saving.value = null),
+            onStart: () => {
+                saving.value = machine.id;
+                if (onSuccess) keepProcessing.value = true;
+            },
+            onFinish: () => {
+                saving.value = null;
+                keepProcessing.value = false;
+            },
+            onSuccess,
             onError: (bag) =>
                 toast.error(
                     `${machine.name}: ${Object.values(bag)[0] ?? trans('That didn’t save.')}`,
@@ -959,6 +998,52 @@ const starterKinds = computed(() => [
                     variant="danger"
                     :label="$t('Remove destination')"
                     :loading="removeProcessing"
+                />
+            </form>
+        </DialogContent>
+    </Dialog>
+
+    <Dialog v-model:open="confirmingDestinationKeep">
+        <DialogContent
+            class="workspace-panel ds-modal font-ui text-foreground sm:max-w-md"
+        >
+            <DialogHeader>
+                <DialogTitle>{{
+                    $t('Keep fewer backups of :name?', {
+                        name: String(
+                            pendingDestinationKeep?.machine.name ?? '',
+                        ),
+                    })
+                }}</DialogTitle>
+                <DialogDescription>
+                    {{
+                        $t(
+                            ':name keeps the last :count backups of each service at the destination from now on. After its next backup, the oldest ones beyond that are deleted for good, and this can’t be undone.',
+                            {
+                                name: String(
+                                    pendingDestinationKeep?.machine.name ?? '',
+                                ),
+                                count: String(
+                                    pendingDestinationKeep?.count ?? '',
+                                ),
+                            },
+                        )
+                    }}
+                </DialogDescription>
+            </DialogHeader>
+            <form
+                class="flex justify-end gap-2"
+                @submit.prevent="confirmDestinationKeep"
+            >
+                <DashButton
+                    :label="$t('Cancel')"
+                    @click="confirmingDestinationKeep = false"
+                />
+                <DashButton
+                    type="submit"
+                    variant="danger"
+                    :label="$t('Delete older backups')"
+                    :loading="keepProcessing"
                 />
             </form>
         </DialogContent>
