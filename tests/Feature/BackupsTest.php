@@ -825,6 +825,26 @@ test('a machine moved away from a shared destination starts with all at its copy
         ->and(array_key_exists('destination_keep', $job))->toBeFalse();
 });
 
+test('choosing the same destination number again after its fingerprint stopped matching records the change', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $machine->forceFill([
+        'backup_destination_id' => $destination->id,
+        'backup_schedule' => 'daily',
+        'daemon_version' => 'v0.1.1-pre.66',
+        'backup_destination_keep' => 5,
+        'backup_destination_keep_for' => 'old-fingerprint',
+    ])->save();
+
+    $this->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", [
+        'destination_keep' => 5,
+        'expected_destination_key' => $destination->keepKey(),
+    ])->assertSessionHasNoErrors();
+
+    expect($machine->fresh()->backup_destination_keep_for)->toBe($destination->keepKey())
+        ->and(Activity::query()->where('action', 'backups.schedule')->where('subject', $machine->name)->count())->toBe(1);
+});
+
 test('only the backups a machine removed from its own folder are marked removed, and they can still be restored from the machine', function () {
     [$workspace, $machine, $base] = backupWorkspace();
     $twin = onlineMachine($workspace, 'game-box', $machine->inventory['services']);

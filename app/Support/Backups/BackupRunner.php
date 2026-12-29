@@ -206,7 +206,11 @@ class BackupRunner
      */
     public static function destinationKeepAfter(Machine $machine, ?BackupDestination $destination): ?int
     {
-        return $destination?->id === $machine->backup_destination_id
+        if ($destination === null) {
+            return null;
+        }
+
+        return $destination->id === $machine->backup_destination_id
             && $machine->backup_destination_keep_for === $destination->keepKey()
             ? $machine->backup_destination_keep
             : null;

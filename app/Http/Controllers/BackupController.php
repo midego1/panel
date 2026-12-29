@@ -323,7 +323,7 @@ class BackupController extends Controller
         if ($keep !== null) {
             BackupRunner::keep($machine, $keep);
         }
-        if ($machine->isDirty(['backup_destination_id', 'backup_schedule', 'backup_keep', 'backup_destination_keep'])) {
+        if ($machine->isDirty(['backup_destination_id', 'backup_schedule', 'backup_keep', 'backup_destination_keep', 'backup_destination_keep_for'])) {
             Activity::record($workspace, 'backups.schedule', $machine->name, $machine, meta: [
                 'schedule' => $schedule,
                 'destination' => $destination?->name,

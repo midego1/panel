@@ -182,6 +182,32 @@ test('update_backup_settings sets how many backups the machine keeps, once its d
         ->and($machine->fresh()->backup_keep)->toBe(30);
 });
 
+test('update_backup_settings changes keep on a machine without a destination', function () {
+    [$workspace, $machine, $key] = backupLogSetup();
+    $machine->forceFill(['daemon_version' => '0.1.1-pre.66', 'backup_destination_id' => null])->save();
+
+    $result = mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'keep' => 14]);
+
+    expect($result['error'])->toBeFalse()
+        ->and($result['data']['changed'])->toBeTrue()
+        ->and($machine->fresh()->backup_keep)->toBe(14)
+        ->and($machine->fresh()->backup_destination_keep)->toBeNull()
+        ->and($machine->fresh()->backup_destination_keep_for)->toBeNull();
+});
+
+test('update_backup_settings turns off a schedule on a machine without a destination', function () {
+    [$workspace, $machine, $key] = backupLogSetup();
+    $machine->forceFill(['backup_destination_id' => null, 'backup_schedule' => 'daily'])->save();
+
+    $result = mcpCall($workspace, $key, 'update_backup_settings', ['machine' => 'game-box', 'schedule' => 'off']);
+
+    expect($result['error'])->toBeFalse()
+        ->and($result['data']['changed'])->toBeTrue()
+        ->and($machine->fresh()->backup_schedule)->toBe('off')
+        ->and($machine->fresh()->backup_destination_keep)->toBeNull()
+        ->and($machine->fresh()->backup_destination_keep_for)->toBeNull();
+});
+
 test('update_backup_settings sets how many the destination keeps, 0 for all of them', function () {
     [$workspace, $machine, $key] = backupLogSetup();
     $destination = backupLogS3($workspace);
