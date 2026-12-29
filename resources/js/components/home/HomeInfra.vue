@@ -78,7 +78,7 @@ function open(id: number, event: MouseEvent): void {
 
 const allMachines = computed(() => onWorkspace(machinesRoutes.index(slug)).url);
 const grid =
-    'grid grid-cols-[minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(220px,1fr)_minmax(240px,1.2fr)_140px_80px] items-center gap-4 px-4 max-lg:grid-cols-[minmax(0,1fr)_auto] max-lg:gap-x-3 max-lg:gap-y-3 max-lg:py-3.5';
+    'grid grid-cols-[minmax(0,1fr)_16px_220px_105px_112px] items-center gap-4 px-4 @max-[667px]:grid-cols-[minmax(0,1fr)_auto] @max-[667px]:gap-x-3 @max-[667px]:gap-y-3 @max-[667px]:py-3.5 @min-[764px]:grid-cols-[minmax(0,1fr)_16px_220px_105px_112px_80px] @min-[811px]:grid-cols-[minmax(0,1.5fr)_minmax(0,0.8fr)_220px_105px_112px_80px] @min-[974px]:grid-cols-[minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(220px,1fr)_minmax(240px,1.2fr)_140px_80px]';
 </script>
 
 <template>
@@ -97,20 +97,34 @@ const grid =
             </Link>
         </template>
 
-        <div role="table">
+        <div class="@container" role="table">
             <div
                 :class="grid"
-                class="h-9 border-b-[0.5px] border-edge-row text-[12px]/4 text-fg-muted max-lg:hidden"
+                class="h-9 border-b-[0.5px] border-edge-row text-[12px]/4 text-fg-muted @max-[667px]:hidden"
                 role="row"
             >
-                <span role="columnheader">{{ $t('Machine') }}</span>
-                <span role="columnheader">{{ $t('Where') }}</span>
-                <span role="columnheader">{{ $t('Load') }}</span>
-                <span role="columnheader">{{ $t('Services') }}</span>
-                <span role="columnheader">{{ $t('Updates') }}</span>
-                <span role="columnheader" class="text-right">{{
-                    $t('Backup')
+                <span role="columnheader" class="min-w-0 truncate">{{
+                    $t('Machine')
                 }}</span>
+                <span role="columnheader" class="min-h-4 min-w-0 truncate">
+                    <span class="sr-only @min-[811px]:not-sr-only">{{
+                        $t('Where')
+                    }}</span>
+                </span>
+                <span role="columnheader" class="min-w-0 truncate">{{
+                    $t('Load')
+                }}</span>
+                <span role="columnheader" class="min-w-0 truncate">{{
+                    $t('Services')
+                }}</span>
+                <span role="columnheader" class="min-w-0 truncate">{{
+                    $t('Updates')
+                }}</span>
+                <span
+                    role="columnheader"
+                    class="hidden min-w-0 truncate text-right @min-[764px]:block"
+                    >{{ $t('Backup') }}</span
+                >
             </div>
 
             <div
@@ -137,28 +151,33 @@ const grid =
                             class="truncate text-[13.5px]/5 font-medium tracking-[-0.01em] text-fg-primary"
                             >{{ machine.name }}</span
                         >
-                        <span class="text-[12px]/4 text-fg-muted">{{
-                            connection(machine).label
-                        }}</span>
+                        <span
+                            class="text-[12px]/4 text-fg-muted @min-[667px]:truncate"
+                            >{{ connection(machine).label }}</span
+                        >
                     </span>
                 </Link>
 
                 <span
-                    class="flex min-w-0 items-center gap-2 text-[13px]/5 text-fg-secondary max-lg:justify-end"
+                    class="flex min-w-0 items-center gap-2 text-[13px]/5 text-fg-secondary @max-[667px]:justify-end"
                     role="cell"
+                    :title="machine.region ?? machine.provider ?? '–'"
                 >
                     <BrandLogo
                         v-if="machine.provider"
                         :name="machine.provider"
                         :size="16"
                     />
-                    <span class="truncate">{{
-                        machine.region ?? machine.provider ?? '–'
-                    }}</span>
+                    <span
+                        class="sr-only min-w-0 @max-[667px]:not-sr-only @min-[811px]:not-sr-only"
+                        ><span class="block truncate">{{
+                            machine.region ?? machine.provider ?? '–'
+                        }}</span></span
+                    >
                 </span>
 
                 <span
-                    class="grid grid-cols-3 gap-2 max-lg:col-span-2"
+                    class="grid grid-cols-3 gap-2 @max-[667px]:col-span-2"
                     role="cell"
                 >
                     <span
@@ -174,10 +193,14 @@ const grid =
                         <span
                             class="flex items-baseline justify-between text-[11px]/3.5 text-fg-muted"
                         >
-                            <span>{{ label }}</span>
-                            <span class="text-fg-secondary tabular-nums">{{
-                                value === null ? '–' : `${value}%`
-                            }}</span>
+                            <span
+                                class="@min-[667px]:min-w-0 @min-[667px]:truncate"
+                                >{{ label }}</span
+                            >
+                            <span
+                                class="text-fg-secondary tabular-nums @min-[667px]:shrink-0"
+                                >{{ value === null ? '–' : `${value}%` }}</span
+                            >
                         </span>
                         <span
                             class="h-1 overflow-hidden rounded-full bg-black/[0.06] dark:bg-white/[0.07]"
@@ -193,12 +216,12 @@ const grid =
                 </span>
 
                 <span
-                    class="flex min-w-0 items-center gap-2.5 max-lg:col-span-2"
+                    class="flex min-w-0 items-center gap-2.5 @max-[667px]:col-span-2"
                     role="cell"
                 >
                     <span
                         v-if="machine.services.length"
-                        class="flex shrink-0 items-center"
+                        class="hidden shrink-0 items-center @max-[667px]:flex @min-[974px]:flex"
                     >
                         <IconTip
                             v-for="(service, index) in machine.services"
@@ -247,7 +270,10 @@ const grid =
                     </span>
                 </span>
 
-                <span class="text-[12.5px]/4" role="cell">
+                <span
+                    class="text-[12.5px]/4 @min-[667px]:min-w-0 @min-[667px]:truncate"
+                    role="cell"
+                >
                     <span
                         v-if="machine.securityUpdates"
                         class="text-status-pending"
@@ -265,12 +291,13 @@ const grid =
                 </span>
 
                 <span
-                    class="text-right text-[12.5px]/4 tabular-nums"
+                    class="hidden text-right text-[12.5px]/4 tabular-nums @max-[667px]:block @min-[764px]:block @min-[764px]:min-w-0 @min-[764px]:truncate"
                     role="cell"
                 >
-                    <span class="mr-1 text-fg-muted lg:hidden">{{
-                        $t('Backup')
-                    }}</span>
+                    <span
+                        class="mr-1 hidden text-fg-muted @max-[667px]:inline"
+                        >{{ $t('Backup') }}</span
+                    >
                     <span
                         v-if="machine.lastBackupAt"
                         class="text-fg-tertiary"
