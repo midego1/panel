@@ -136,12 +136,12 @@ const ports = computed(() =>
 
 <template>
     <div
-        class="cursor-pointer py-2.5 pr-4 pl-4 text-left text-[13px]/4 transition-colors select-none hover:bg-(--ds-row-hover) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ds-ring)"
+        class="cursor-pointer py-2.5 pr-4 pl-4 text-left text-[13px]/4 transition-colors select-none hover:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ds-ring)"
         :class="[
             machineName === undefined
                 ? serviceColumns
                 : serviceColumnsWithMachine,
-            expanded ? 'bg-(--ds-subtle)' : '',
+            expanded ? 'bg-surface-hover' : '',
         ]"
         role="row"
         tabindex="0"
@@ -337,13 +337,10 @@ const ports = computed(() =>
                         </DropdownMenuItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
-                            class="text-(--ds-red) focus:bg-(--ds-red)/10 focus:text-(--ds-red)"
+                            variant="destructive"
                             @select="emit('delete')"
                         >
-                            <Trash2
-                                class="size-4 text-current"
-                                :stroke-width="1.75"
-                            />
+                            <Trash2 class="size-4" :stroke-width="1.75" />
                             {{ $t('Delete group') + ' ' }}
                         </DropdownMenuItem>
                     </template>
