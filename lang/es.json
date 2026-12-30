@@ -7931,6 +7931,7 @@
     "The newest commit on :branch": "El commit más reciente de :branch",
     "The next deploy uses what you save.": "El próximo despliegue usa lo que guardes.",
     "The nightly backup on :machine didn’t finish.": "La copia de seguridad nocturna de :machine no terminó.",
+    "The number of backups kept at the destination changed. Refresh and choose again.": "El número de copias que se guardan en el destino cambió. Actualiza y elige de nuevo.",
     "The official image runs with Docker.": "La imagen oficial funciona con Docker.",
     "The old machine is “:old”, stopped. Remove it once you’re happy, or roll back to it.": "La máquina antigua es “:old”, parada. Elimínala cuando estés conforme, o vuelve a ella.",
     "The one from the trigger": "El del disparador",

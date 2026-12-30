@@ -7931,6 +7931,7 @@
     "The newest commit on :branch": ":branch 上的最新提交",
     "The next deploy uses what you save.": "下次部署会使用你保存的内容。",
     "The nightly backup on :machine didn’t finish.": ":machine 的夜间备份没有完成。",
+    "The number of backups kept at the destination changed. Refresh and choose again.": "目标保留的备份数量已更改。请刷新后重新选择。",
     "The official image runs with Docker.": "官方镜像通过 Docker 运行。",
     "The old machine is “:old”, stopped. Remove it once you’re happy, or roll back to it.": "旧机器是“:old”，已停止。确认无误后删除它，或回滚到它。",
     "The one from the trigger": "来自触发器的那个",

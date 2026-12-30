@@ -270,12 +270,19 @@ class BackupController extends Controller
             'keep' => ['sometimes', 'integer', 'between:'.BackupRunner::FEWEST_KEPT.','.BackupRunner::MOST_KEPT],
             'destination_keep' => ['sometimes', 'nullable', 'integer', 'between:'.BackupRunner::FEWEST_KEPT.','.BackupRunner::MOST_KEPT],
             'expected_destination_key' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'expected_destination_keep' => ['sometimes', 'nullable', 'integer', 'between:'.BackupRunner::FEWEST_KEPT.','.BackupRunner::MOST_KEPT],
         ]);
 
         $currentDestination = $machine->backupDestination;
         if (array_key_exists('expected_destination_key', $data)
             && $data['expected_destination_key'] !== $currentDestination?->keepKey()) {
             throw ValidationException::withMessages(['destination_id' => 'This machine’s backup destination changed. Refresh and choose again.']);
+        }
+        if (array_key_exists('expected_destination_keep', $data)) {
+            $expectedKeep = $data['expected_destination_keep'] === null ? null : (int) $data['expected_destination_keep'];
+            if ($expectedKeep !== BackupRunner::destinationKeeps($machine, $currentDestination)) {
+                throw ValidationException::withMessages(['destination_keep' => 'The number of backups kept at the destination changed. Refresh and choose again.']);
+            }
         }
 
         $hasDestination = array_key_exists('destination_id', $data);

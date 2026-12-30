@@ -739,6 +739,7 @@ test('a stale page cannot save a number or schedule for a destination the machin
         'destination_id' => $first->id,
         'schedule' => 'daily',
         'destination_keep' => 3,
+        'expected_destination_keep' => 5,
         'expected_destination_key' => $first->keepKey(),
     ])->assertSessionHasErrors('destination_id');
     expect($machine->fresh()->only(['backup_destination_id', 'backup_schedule', 'backup_destination_keep', 'backup_destination_keep_for']))
@@ -765,6 +766,78 @@ test('a stale page cannot save a number after its bucket or folder changed under
     ])->assertSessionHasErrors('destination_id');
     expect($machine->fresh()->backup_destination_keep)->toBeNull()
         ->and($machine->fresh()->backup_destination_keep_for)->toBeNull();
+});
+
+test('a stale page cannot save a destination number that changed under it', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    $key = $destination->keepKey();
+    $set = function (?int $keep) use ($machine, $destination): void {
+        $machine->forceFill([
+            'backup_destination_id' => $destination->id,
+            'backup_schedule' => 'daily',
+            'daemon_version' => 'v0.1.1-pre.66',
+            'backup_destination_keep' => $keep,
+            'backup_destination_keep_for' => $keep === null ? null : $destination->keepKey(),
+        ])->save();
+    };
+    $save = fn (array $change) => $this->actingAs($workspace->owner)
+        ->put($base."/machines/{$machine->id}/backups", [
+            'destination_keep' => $change['destination_keep'],
+            'expected_destination_key' => $key,
+            ...array_diff_key($change, ['destination_keep' => true]),
+        ]);
+    $message = 'The number of backups kept at the destination changed. Refresh and choose again.';
+    $state = fn () => $machine->fresh()->only(['backup_destination_id', 'backup_schedule', 'backup_destination_keep', 'backup_destination_keep_for']);
+    $logged = fn () => Activity::query()->where('action', 'backups.schedule')->count();
+
+    // The page shows 7 and another tab sets all: choosing 14 is refused and changes nothing.
+    $set(null);
+    $save(['destination_keep' => 14, 'expected_destination_keep' => 7])
+        ->assertSessionHasErrors(['destination_keep' => $message]);
+    expect($state())->toBe([
+        'backup_destination_id' => $destination->id,
+        'backup_schedule' => 'daily',
+        'backup_destination_keep' => null,
+        'backup_destination_keep_for' => null,
+    ])->and($logged())->toBe(0);
+
+    // A stale confirmation dialog: the page showed 14 and another tab sets all, then 7 is confirmed.
+    $save(['destination_keep' => 7, 'expected_destination_keep' => 14])
+        ->assertSessionHasErrors(['destination_keep' => $message]);
+    expect($machine->fresh()->backup_destination_keep)->toBeNull()
+        ->and($logged())->toBe(0);
+
+    // The reverse: the page shows all and another tab sets 7.
+    $set(7);
+    $save(['destination_keep' => 14, 'expected_destination_keep' => null])
+        ->assertSessionHasErrors(['destination_keep' => $message]);
+    expect($state())->toBe([
+        'backup_destination_id' => $destination->id,
+        'backup_schedule' => 'daily',
+        'backup_destination_keep' => 7,
+        'backup_destination_keep_for' => $key,
+    ])->and($logged())->toBe(0);
+
+    // The number the page showed is the number in force: it saves.
+    $save(['destination_keep' => 14, 'expected_destination_keep' => 7])
+        ->assertSessionHasNoErrors();
+    expect($machine->fresh()->backup_destination_keep)->toBe(14)
+        ->and($machine->fresh()->backup_destination_keep_for)->toBe($key)
+        ->and($logged())->toBe(1);
+
+    // Keeping all matches when the page and the destination both say all.
+    $set(null);
+    $save(['destination_keep' => 3, 'expected_destination_keep' => null])
+        ->assertSessionHasNoErrors();
+    expect($machine->fresh()->backup_destination_keep)->toBe(3)
+        ->and($logged())->toBe(2);
+
+    // Requests without the new field work as before.
+    $set(null);
+    $save(['destination_keep' => 14])->assertSessionHasNoErrors();
+    expect($machine->fresh()->backup_destination_keep)->toBe(14)
+        ->and($logged())->toBe(3);
 });
 
 test('a machine moving to another workspace goes back to all at the destination', function () {

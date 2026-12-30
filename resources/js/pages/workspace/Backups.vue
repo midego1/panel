@@ -263,6 +263,7 @@ function putMachine(
         onlyDestinationKeep
             ? {
                   destination_keep: change.destinationKeep,
+                  expected_destination_keep: machine.destinationKeep,
                   expected_destination_key: machine.destinationKeepKey,
               }
             : {
@@ -272,7 +273,10 @@ function putMachine(
                   ...(change.keep === undefined ? {} : { keep: change.keep }),
                   ...(change.destinationKeep === undefined
                       ? {}
-                      : { destination_keep: change.destinationKeep }),
+                      : {
+                            destination_keep: change.destinationKeep,
+                            expected_destination_keep: machine.destinationKeep,
+                        }),
               },
         {
             preserveScroll: true,
@@ -299,8 +303,8 @@ function putMachine(
                 );
                 if (onSuccess) {
                     confirmingDestinationKeep.value = false;
-                    refresh();
                 }
+                refresh();
             },
         },
     );

@@ -7931,6 +7931,7 @@
     "The newest commit on :branch": ":branch का सबसे नया कमिट",
     "The next deploy uses what you save.": "अगला डिप्लॉय वही इस्तेमाल करेगा जो आप सेव करेंगे।",
     "The nightly backup on :machine didn’t finish.": ":machine का रात का बैकअप पूरा नहीं हुआ।",
+    "The number of backups kept at the destination changed. Refresh and choose again.": "डेस्टिनेशन पर रखे जाने वाले बैकअप की संख्या बदल गई है। रीफ़्रेश करके फिर से चुनें।",
     "The official image runs with Docker.": "Official इमेज Docker के साथ चलती है।",
     "The old machine is “:old”, stopped. Remove it once you’re happy, or roll back to it.": "पुरानी मशीन “:old” है, रुकी हुई। संतुष्ट होने पर उसे हटा दें, या उस पर रोलबैक करें।",
     "The one from the trigger": "ट्रिगर वाला",

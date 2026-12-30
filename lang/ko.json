@@ -7931,6 +7931,7 @@
     "The newest commit on :branch": ":branch의 최신 커밋",
     "The next deploy uses what you save.": "저장한 내용이 다음 배포에 쓰여요.",
     "The nightly backup on :machine didn’t finish.": ":machine의 야간 백업이 끝나지 않았어요.",
+    "The number of backups kept at the destination changed. Refresh and choose again.": "대상에 보관하는 백업 수가 바뀌었어요. 새로고침한 뒤 다시 선택하세요.",
     "The official image runs with Docker.": "공식 이미지는 Docker로 실행돼요.",
     "The old machine is “:old”, stopped. Remove it once you’re happy, or roll back to it.": "예전 머신은 중지된 “:old”예요. 만족하면 제거하거나, 그 머신으로 롤백하세요.",
     "The one from the trigger": "트리거에서 온 것",
