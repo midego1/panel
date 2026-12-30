@@ -115,20 +115,44 @@ with old sizes/props restored for other designs:
 Look A-only table fitting hides optional columns in collapse order, keeps rows one line and
 removes horizontal overflow at 1083 px; Classic and Redesign keep their original tables.
 
-## Merging upstream
+## Upstream intake checklist
 
-```sh
-git fetch upstream
-git switch midego1/old-interface
-git merge upstream/main        # or git rebase upstream/main
-php scripts/check-legacy-sync.php
-```
+Repeat this for every upstream commit that lands on `upstream/main`:
 
-**Latest merge (30 December 2026):** `upstream/main` was still at
-`3489db4c9cbaae99ecc84b755e822f8b47c8be42` (`Brand test knows the roadmap link`), the
-commit this branch already starts from, so the merge was up to date with no conflicts and
-no new upstream changes. The same commit is recorded in `resources/js/legacy/synced-upstream`
-as the last upstream commit the Look A copies were synchronised with.
+1. **Fetch and see what changed:** `git fetch upstream && git log --oneline HEAD..upstream/main`.
+2. **Merge into the fork branch:** `git switch midego1/old-interface && git merge upstream/main`.
+   Keep both sides where the fork and upstream touched the same file (for example the fork's
+   brand hooks, update source and dashboard design checks beside upstream's changes). Run
+   `php scripts/check-legacy-sync.php` and read the changed paths before resolving anything.
+3. **Port to Look A copies:** if upstream changed a page, layout or component that has a Look A
+   copy under `resources/js/legacy`, copy the upstream behaviour into the Look A copy under
+   `resources/js/legacy` (or add the missing copy there); never overwrite upstream's own page.
+   If upstream changed shared props or a shared component, update every Look A layout/page that
+   reads the old props. Shared components without a legacy copy (such as `AccountMenu.vue`) are
+   automatically used by both designs.
+4. **Sync and checks:** run `php scripts/check-legacy-sync.php` until it passes, then store the
+   merged upstream commit in `resources/js/legacy/synced-upstream`
+   (`git rev-parse upstream/main`). Run the full checks, split into parallel jobs where they do
+   not depend on each other: `composer lint:check`, `composer types:check`,
+   `php artisan test --compact --parallel --processes=2`, `node --test tests/js/*.test.mjs`,
+   `npm run check`, `npm run types:check` and `npm run build`.
+5. **Build and update the trial panel:** build the image with
+   `docker build -f docker/self-hosted/Dockerfile --build-arg SERVEROS_VERSION="$(git rev-parse --short HEAD)" -t "<fork-image>:<commit>" .`,
+   back up the trial data, refresh the host `serveros-panel` script from the new image, pin
+   `SERVEROS_IMAGE` to the new tag, `docker compose up -d --remove-orphans` (restart the trial's
+   internal `edge` proxy if it has one) and check the version, update source, data, connected
+   machines and the account menu at 1083 and 390 px on a normal page and an admin page.
+6. **Commit locally:** do not push from the worker, open a pull request or comment; keep
+   screenshots, logins and addresses out of git.
+
+**Latest merge (30 December 2026):** `upstream/main` reached
+`a2bfe09cea57213bdff46e1f4355c465ce1a4b13` (`Admin pages open again: the account menu asks
+the panel for its settings link`). It merged cleanly with no manual conflict resolution: both
+sides of `HandleInertiaRequests.php` (upstream's `accountSettingsUrl` and the fork's
+`UpdateSource`/`changelogLinks`) and `AccountMenu.vue` were kept by git's merge. The new shared
+prop and menu logic are in the shared `AccountMenu.vue`, which every Look A layout uses; there
+was no separate Look A copy of that menu to port. `resources/js/legacy/synced-upstream` is
+updated to `a2bfe09c`.
 
 ### Checking Look A copies after an upstream merge
 
@@ -219,13 +243,13 @@ rebrand (none were renamed now):
 ## Checks
 
 - `php artisan test --compact --parallel --processes=2` (with OpenSSH client available, as
-  CI has): 4513 passed, 2 skipped, 0 failed.
+  CI has): 4525 passed, 2 skipped, 0 failed.
 - `node --test tests/js/*.test.mjs`: 242 passed, 0 failed, including the Machines footer
   alignment test and the table-fit hide-order test.
-- Pint (`composer lint:check`): passed, 2381 files.
-- PHPStan (`composer types:check`): passed, 1487 files, 0 errors.
+- Pint (`composer lint:check`): passed, 2384 files.
+- PHPStan (`composer types:check`): passed, 1489 files, 0 errors.
 - `npm run check`, `npm run types:check`, `npm run build`: passed.
-- `php scripts/check-legacy-sync.php`: all Look A copies in sync with upstream `3489db4c`.
+- `php scripts/check-legacy-sync.php`: all Look A copies in sync with upstream `a2bfe09c`.
 - `tests/Feature/LegacyDashboardDesignTest.php` covers the default Look A, switching to
   classic/redesign and back, today's Home data for both Look A and Redesign, and the
   migration of accounts with no design.
