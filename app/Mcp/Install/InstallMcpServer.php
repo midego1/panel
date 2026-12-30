@@ -4,6 +4,7 @@ namespace App\Mcp\Install;
 
 use App\Mcp\McpServer;
 use App\Support\Mcp\McpAnalytics;
+use App\Support\Updates\UpdateSource;
 use Illuminate\Support\Facades\RateLimiter;
 
 /**
@@ -287,16 +288,21 @@ final class InstallMcpServer
     /** @return array<string, mixed> */
     private function release(): array
     {
+        $source = UpdateSource::info();
+        if ($source['source'] === null) {
+            return ['error' => 'This panel has no update source configured.'];
+        }
         $release = $this->releases->latest();
+        $repo = $source['repo'];
 
         return [
-            'release' => $release ?? ['version' => 'latest', 'note' => 'GitHub didn’t answer just now; the install takes the newest image anyway.'],
-            'source' => 'https://github.com/'.PanelReleases::REPO,
+            'release' => $release ?? ['version' => 'latest', 'note' => 'The release feed didn’t answer just now; the install takes the newest image anyway.'],
+            'source' => $repo === null ? null : 'https://github.com/'.$repo,
             'license' => 'AGPL-3.0',
-            'image' => PanelReleases::IMAGE,
-            'install_script' => PanelReleases::SCRIPT,
+            'image' => $source['image'],
+            'install_script' => $source['script'],
             'needs' => 'A Linux server with 2 CPUs, 4 GB of memory and 20 GB of disk, a domain you can point at it (and its subdomains), and ports 80, 443 and 8443 open. Or a computer with Docker, to try it locally.',
-            'docs' => 'https://github.com/'.PanelReleases::REPO.'/blob/main/docs/self-hosting.md',
+            'docs' => $repo === null ? null : 'https://github.com/'.$repo.'/blob/main/docs/self-hosting.md',
         ];
     }
 }

@@ -41,6 +41,10 @@ beforeEach(function () {
                 'exec -T web php artisan panel:update-claim') echo '17 2026.12.15.1' ;;
                 'exec -T web php artisan panel:update-finished 17') echo finished ;;
                 'exec -T web php artisan panel:update-finished 17 --failed='*) echo "$*" ;;
+                'exec -T web php artisan panel:update-source')
+                    ref="$(sed -n 's/^SERVEROS_IMAGE=//p' .env | tail -n1 | tr -d '\"' | cut -d@ -f1)"
+                    case "${ref##*/}" in *:*) ref="${ref%:*}" ;; esac
+                    printf 'source=%s\nimage=%s\nrepo=%s\n' "${FAKE_DOCKER_SOURCE-official}" "${FAKE_DOCKER_SOURCE_IMAGE-$ref}" "serveroshq/panel" ;;
                 'exec -T web cat /app/VERSION') echo "${FAKE_DOCKER_VERSION:-2026.12.15.1}" ;;
                 'exec -T db '*) echo "$*" ;;
                 'ps -q web') echo web ;;
@@ -55,7 +59,7 @@ beforeEach(function () {
 
 afterEach(fn () => File::deleteDirectory($this->install));
 
-function upgradeTo(string $version, string $registry = '', string $local = '', string $running = 'serveros/panel:3.11.0', string $pullStatus = '', string $retryStatus = '', string $unreadable = ''): ProcessResult
+function upgradeTo(string $version, string $registry = '', string $local = '', string $running = 'serveros/panel:3.11.0', string $pullStatus = '', string $retryStatus = '', string $unreadable = '', string $source = 'official', ?string $sourceImage = null): ProcessResult
 {
     $install = test()->install;
 
@@ -69,6 +73,8 @@ function upgradeTo(string $version, string $registry = '', string $local = '', s
         'FAKE_DOCKER_PULL_STATUS' => $pullStatus,
         'FAKE_DOCKER_RETRY_STATUS' => $retryStatus,
         'FAKE_DOCKER_UNREADABLE' => $unreadable,
+        'FAKE_DOCKER_SOURCE' => $source,
+        ...($sourceImage === null ? [] : ['FAKE_DOCKER_SOURCE_IMAGE' => $sourceImage]),
     ])->run(['bash', "{$install}/serveros-panel", 'upgrade', $version]);
 }
 
@@ -191,6 +197,28 @@ test('the updater reports a failed rollback when the newer version is still runn
 
     expect($result->successful())->toBeTrue($result->errorOutput())
         ->and($result->output())->toContain('panel:update-finished 17 --failed=The panel is running 2026.12.16. Expected 2026.12.15.1.');
+})->onlyOnLinux();
+
+test('a build with no update source of its own is never upgraded', function () {
+    $env = File::get("{$this->install}/.env");
+    $result = upgradeTo('3.12.0', registry: 'serveros/panel:3.12.0', source: '');
+
+    expect($result->failed())->toBeTrue()
+        ->and($result->errorOutput())->toContain('no update source of its own')
+        ->and($result->output())->not->toContain('Backing up first')
+        ->and(File::get("{$this->install}/.env"))->toBe($env)
+        ->and(File::get("{$this->install}/compose.yaml"))->toBe("name: serveros\n");
+})->onlyOnLinux();
+
+test('an upgrade refuses an image that is not from the configured source', function () {
+    $env = File::get("{$this->install}/.env");
+    $result = upgradeTo('3.12.0', registry: 'serveros/panel:3.12.0', sourceImage: 'ghcr.io/serveroshq/panel');
+
+    expect($result->failed())->toBeTrue()
+        ->and($result->errorOutput())->toContain("isn't from its update source")
+        ->and($result->output())->not->toContain('Backing up first')
+        ->and(File::get("{$this->install}/.env"))->toBe($env)
+        ->and(File::get("{$this->install}/compose.yaml"))->toBe("name: serveros\n");
 })->onlyOnLinux();
 
 test('a restore recreates the database before loading it', function () {

@@ -210,11 +210,11 @@ rebrand (none were renamed now):
   still says ServerOS; `resources/js/pages/welcome/Welcome.vue` uses `ServerosLogo` and
   ServerOS copy; `app/Support/Install/MailSetup.php` and `app/Http/Controllers/PanelInstallScriptController.php`
   carry installer links/copy. `app/Support/Docs/DocsUrl.php` now reads `brand.docs_url`;
-  `PanelReleases::REPO` still names the upstream GitHub repository for release links and
-  MCP install docs.
+  `PanelReleases::REPO` and `config/serveros.php` `updates.official` still name the upstream GitHub repository for release links and
+  MCP install docs. The fork image leaves `SERVEROS_UPDATE_SOURCE` empty (see `config/serveros.php` `updates`), so the panel shows its own `VERSION`, offers no one-click update, and `serveros-panel upgrade` refuses to change its image unless a source of its own is configured.
 - **Shared links:** account menu, What's new, command palette and Help read `brand.discord`,
   `brand.roadmap`, `brand.source`, `brand.terms`, `brand.privacy`; `config/serveros.php`
-  still has the `donate_url`, `license.url`, `telemetry.url` and `feed_url` defaults.
+  still has the `donate_url`, `license.url`, `telemetry.url` and `updates.official.feed_url` defaults.
 
 ## Checks
 

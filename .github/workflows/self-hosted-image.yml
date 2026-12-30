@@ -135,7 +135,9 @@ jobs:
                   file: docker/self-hosted/Dockerfile
                   platforms: linux/${{ matrix.arch }}
                   secret-envs: composer_auth=COMPOSER_AUTH
-                  build-args: SERVEROS_VERSION=${{ needs.prepare.outputs.version }}
+                  build-args: |
+                      SERVEROS_VERSION=${{ needs.prepare.outputs.version }}
+                      SERVEROS_UPDATE_SOURCE=official
                   outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
                   cache-from: type=gha,scope=self-hosted-${{ matrix.arch }}
                   cache-to: type=gha,mode=max,scope=self-hosted-${{ matrix.arch }}

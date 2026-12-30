@@ -18,6 +18,7 @@ use App\Support\Mobile\MobileLayout;
 use App\Support\SetupGuide;
 use App\Support\Theme\DashboardTheme;
 use App\Support\Updates\PanelUpdates;
+use App\Support\Updates\UpdateSource;
 use App\Support\Workspaces\Dashboard;
 use App\Support\Workspaces\DashboardRail;
 use Illuminate\Http\Request;
@@ -198,7 +199,8 @@ class HandleInertiaRequests extends Middleware
     private function changelogLinks(): array
     {
         if (Edition::selfHosted()) {
-            $releases = 'https://github.com/'.PanelReleases::REPO.'/releases';
+            $repo = UpdateSource::repo() ?? PanelReleases::REPO;
+            $releases = 'https://github.com/'.$repo.'/releases';
 
             return ['page' => $releases.'/latest', 'feed' => $releases.'.atom'];
         }

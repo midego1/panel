@@ -2,6 +2,8 @@
 
 namespace App\Mcp\Install;
 
+use App\Support\Updates\UpdateSource;
+
 /**
  * What the install MCP's plan_install answers: the questions still open,
  * then, once they're answered, every step with the exact command to run.
@@ -150,7 +152,7 @@ class InstallPlan
      */
     private static function steps(string $target, ?array $ssh, ?string $domain, ?string $email, ?string $gateway, ?string $version): array
     {
-        $script = PanelReleases::SCRIPT;
+        $script = UpdateSource::script() ?? PanelReleases::SCRIPT;
         $local = $target === 'local';
         $domain = $local ? ($domain ?? 'serveros.localhost') : (string) $domain;
         $versionFlag = $version === null ? '' : " --version={$version}";

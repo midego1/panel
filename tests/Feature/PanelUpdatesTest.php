@@ -12,6 +12,7 @@ use App\Support\Entitlements\Entitlements;
 use App\Support\Entitlements\SelfHostedEntitlements;
 use App\Support\Machines\MachinePolicies;
 use App\Support\Updates\PanelUpdates;
+use App\Support\Updates\UpdateSource;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
@@ -513,4 +514,108 @@ test('a missed schedule expires thirty minutes after its start', function () {
     $this->travel(2)->minutes();
     expect(PanelUpdates::claim())->toBeNull()
         ->and($update->refresh()->status)->toBe(PanelUpdate::FAILED);
+});
+
+test('a build with no update source of its own shows its version and offers no update', function () {
+    selfHostedPanel();
+    file_put_contents($this->versionFile, "790483f3\n");
+    config([
+        'serveros.updates.source' => '',
+        'serveros.updates.feed_url' => 'https://api.github.com/repos/serveroshq/panel/releases?per_page=100',
+    ]);
+    $workspace = Workspace::factory()->create();
+    panelReleases('v9.0.0');
+
+    $this->actingAs($workspace->owner)->get(panelSettingsUrl($workspace, 'general'))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('panelUpdate.current', '790483f3')
+            ->where('panelUpdate.source', false)
+            ->where('panelUpdate.latest', null)
+            ->where('panelUpdate.available', false)
+            ->where('panelUpdate.upgrades', [])
+            ->where('panelUpdate.rollback', null)
+            ->where('panelUpdate.checkedAt', null));
+    $this->actingAs($workspace->owner)->get($workspace->url())
+        ->assertInertia(fn (Assert $page) => $page->where('panelUpdate', null));
+
+    $this->artisan('panel:check-updates')->expectsOutput('This build has no update source of its own.')->assertSuccessful();
+    $this->actingAs($workspace->owner)->post(panelSettingsUrl($workspace, 'panel-update/check'))->assertRedirect();
+    $this->actingAs($workspace->owner)->post(panelSettingsUrl($workspace, 'panel-update'))->assertSessionHasErrors('update');
+    $this->artisan('panel:update-source')
+        ->expectsOutput('source=')
+        ->expectsOutput('feed=')
+        ->expectsOutput('image=')
+        ->expectsOutput('repo=')
+        ->assertSuccessful();
+
+    Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'github.com'));
+    expect(PanelUpdates::available())->toBeNull()
+        ->and(PanelUpdates::whatsNew())->toBe([])
+        ->and(PanelUpdate::query()->count())->toBe(0);
+});
+
+test('a feed cached for one source is not used after the source changes', function () {
+    selfHostedPanel();
+    PanelUpdates::check();
+    expect(PanelUpdates::available()['version'] ?? null)->toBe('1.4.0');
+
+    config(['serveros.updates.source' => '']);
+    expect(PanelUpdates::lastCheck())->toBeNull()
+        ->and(PanelUpdates::available())->toBeNull();
+});
+
+test('a build can configure its own update source for versions, links and the image', function () {
+    selfHostedPanel();
+    config([
+        'serveros.updates.source' => 'fork',
+        'serveros.updates.feed_url' => 'https://releases.example.test/panel.json',
+        'serveros.updates.image' => 'registry.example.test/fork/panel',
+        'serveros.updates.repo' => 'example/old-interface',
+        'serveros.updates.script' => 'https://example.test/install.sh',
+    ]);
+    $workspace = Workspace::factory()->create();
+    Http::swap(new Factory);
+    Http::fake([
+        'https://releases.example.test/panel.json' => Http::response([
+            'tag_name' => 'v1.4.0',
+            'html_url' => 'https://github.com/example/old-interface/releases/tag/v1.4.0',
+            'published_at' => '2026-12-30T09:00:00Z',
+            'draft' => false,
+            'prerelease' => false,
+        ]),
+    ]);
+
+    $this->artisan('panel:check-updates')->assertSuccessful();
+    expect(PanelUpdates::available()['version'] ?? null)->toBe('1.4.0')
+        ->and(PanelUpdates::whatsNew()[0]['url'])->toBe('https://github.com/example/old-interface/releases/tag/v1.4.0');
+    $this->artisan('panel:update-source')
+        ->expectsOutput('source=fork')
+        ->expectsOutput('feed=https://releases.example.test/panel.json')
+        ->expectsOutput('image=registry.example.test/fork/panel')
+        ->expectsOutput('repo=example/old-interface')
+        ->assertSuccessful();
+    Http::assertSent(fn (Request $request) => $request->url() === 'https://releases.example.test/panel.json');
+    Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'serveroshq'));
+
+    $this->actingAs($workspace->owner)->get(panelSettingsUrl($workspace, 'general'))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('panelUpdate.source', true)
+            ->where('panelUpdate.available', true)
+            ->where('panelUpdate.latest.version', '1.4.0'));
+});
+
+test('an officially sourced install can turn its feed off with an empty URL', function () {
+    selfHostedPanel();
+    config(['serveros.updates.source' => 'official', 'serveros.updates.feed_url' => '']);
+    panelReleases('v9.0.0');
+    $workspace = Workspace::factory()->create();
+
+    expect(PanelUpdates::hasSource())->toBeFalse()
+        ->and(UpdateSource::feedUrl())->toBeNull();
+    $this->actingAs($workspace->owner)->get(panelSettingsUrl($workspace, 'general'))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('panelUpdate.source', false)
+            ->where('panelUpdate.available', false));
+    $this->artisan('panel:check-updates')->assertSuccessful();
+    Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'github.com'));
 });

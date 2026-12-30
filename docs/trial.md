@@ -64,7 +64,15 @@ The trial runs a locally built image. Nothing is pulled from a registry.
     mv compose.yaml.new compose.yaml
     ```
 
-4. Pin the new image in `.env` and recreate the services. Migrations run as the web container
+4. Refresh the host command from the new image too, so it has the current update guard:
+
+    ```sh
+    docker run --rm --entrypoint cat "old-interface-trial/panel:<new-commit>" \
+      /app/docker/self-hosted/serveros-panel > serveros-panel.new
+    chmod 755 serveros-panel.new && mv serveros-panel.new serveros-panel
+    ```
+
+5. Pin the new image in `.env` and recreate the services. Migrations run as the web container
    starts; the volumes stay in place.
 
     ```sh
@@ -74,64 +82,296 @@ The trial runs a locally built image. Nothing is pulled from a registry.
     docker compose ps
     ```
 
-5. Check the panel, workspace and a deploy/backup operation again. To roll back, set
+6. Check the panel, workspace and a deploy/backup operation again. To roll back, set
    `SERVEROS_IMAGE` back to the previous local tag and run `docker compose up -d`; this does not
    undo database migrations, so restore the backup from step 2 if a migration is incompatible.
 
-## Switching an existing ServerOS install to this fork and back
+## Update source and one-click updates
 
-Make a backup before changing images, and keep the previous image tag/version written down.
-The fork's self-hosted image is the community edition (AGPL-3.0): paid features from
-`panel-ee` are off until an official image is restored. It is built from this fork's source;
-build it on the target host or transfer the built image with `docker save` / `docker load`.
+The source of panel versions and update images is one setting tree, `updates` in
+`config/serveros.php`. The official image and the cloud edition use the `official` source
+(`SERVEROS_UPDATE_SOURCE=official`). A fork image built from this repository leaves
+`SERVEROS_UPDATE_SOURCE` empty by default: it shows the version written to `/app/VERSION`, says
+"This build isn't updated from here." in Settings > General, hides the Update and Check buttons,
+and the home page has no update notice. `panel:check-updates` and the hourly check do not call a
+feed. `serveros-panel upgrade` and the updater read `panel:update-source` from the running panel
+and refuse to change an install with no source, so an old official tag cannot replace the fork by
+accident.
 
-### Onto the fork
+A fork that publishes its own releases sets a source name and the matching image, feed, repo and
+install script in that same `updates` tree (through the `SERVEROS_UPDATE_*` variables or
+`config/serveros.php`). Only then does it get update checks and one-click updates, and
+`serveros-panel upgrade` only accepts an image from the configured source's repository. The
+install MCP reads the same source for its release, image and script. The machine MCP update tools
+(`check_updates`, `install_updates`, `get_updates_result`, `list_package_updates`) only queue
+package jobs on machines; they never change the panel image or create a panel update.
 
-1. Confirm the existing install is not behind a newer upstream schema than the fork commit
-   contains (the fork is based on upstream `3489db4c`; merge newer upstream and rebuild first if
-   needed). Run `serveros-panel upgrade latest` only if you intend to move upstream first.
-2. Back up: `sudo serveros-panel backup` (or run the install script's backup command for the
-   install's data folder).
-3. Build or load the fork image under a tag, e.g. `old-interface-trial/panel:<commit>`.
-4. Edit `/opt/serveros/.env` (or the install's own `.env`) and set
-   `SERVEROS_IMAGE=old-interface-trial/panel:<commit>`. If the install is current, keep all other
-   settings such as `SERVEROS_BIND`, port mappings and tunnel settings.
-5. In the install directory run `docker compose up -d --remove-orphans`. The web entrypoint runs
-   `php artisan migrate --force` and clears/rebuilds config cache automatically. Check
-   `docker compose ps`, `docker compose logs web`, and that workspaces open. Run
-   `docker compose exec web php artisan workspaces:reserved-slugs` before/after upgrading to
-   catch workspace names that became reserved.
-6. The fork's extra migration `2027_01_20_000000_default_accounts_to_look_a` changes every user
-   with `dashboard_design = null` to `'new'`, which in this fork means Look A. Users already on
-   the old redesign (`'new'`) also see Look A in the fork.
+## Switching an existing ServerOS install to a fork image and back
 
-### Back to upstream ServerOS
+Make a backup before changing images and write down the previous image tag and digest. The fork
+image is the community build (AGPL-3.0 only): paid features are off while it runs. The general
+steps below use placeholders: `<install-dir>`, `<project>`, `<fork-image>` and `<commit>`.
 
-1. Leave the fork migration row in the `migrations` table; do not run
-   `php artisan migrate:rollback` on the production database just to switch images. The fork
-   added no schema columns, only a data backfill.
-2. Set `SERVEROS_IMAGE=ghcr.io/serveroshq/panel:<previous-tag>` in `.env` (or run
-   `serveros-panel upgrade <version>` with the existing official install tooling) and run
-   `docker compose up -d --remove-orphans`.
-3. Upstream treats `dashboard_design = 'new'` as its redesign and `'redesign'` as unknown
-   (falling back to classic). Users who were switched to Look A by the backfill will therefore
-   land in the upstream redesign after switching back; users who chose Classic in the fork are
-   stored as `null` and stay classic; users who chose Redesign in the fork (`'redesign'`) show
-   classic upstream. Everyone can repick in **Settings › Appearance** after switching back.
-   The data is still valid; no schema rollback is required.
+### Before you start and stop/go-back point
 
-### Migrations that are one-way or lossy
+1. Check the running version (`docker compose exec -T web cat /app/VERSION`) and that the fork
+   commit contains every database migration the install has already run. If the official release
+   is newer than the fork commit, stop and merge upstream first. Never point an older fork at a
+   newer schema.
+2. Record the Compose files the running project uses, including any override with memory limits
+   or ports:
+   `docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' <project>-web-1`.
+   Also list `compose*.y*ml` and keep the existing override untouched.
+3. In Settings > General check there is no waiting or running panel update (or query
+   `select id, version, status, run_at from panel_updates where status in ('requested','running');`
+   read-only). If one is waiting, cancel it and confirm the query is empty.
+4. Make the backup below and copy it off the server. Stop here and do not switch if the backup is
+   missing any of its three files, the fork image is not present locally, its checksum does not
+   match, or disk space is low.
+5. Define the stop/go-back point after the fork checks below, before anyone uses the fork for new
+   work. If any check fails, or you are unsure, go back first and investigate on a copy. Do not
+   try to repair the production database in place.
 
-- `2027_01_02_000000_add_dashboard_design_to_users_table` (upstream, already in both): its
-  `down()` drops the column, losing every account's dashboard choice. Avoid rolling it back.
-- `2027_01_20_000000_default_accounts_to_look_a` (this fork, data only): `up()` sets all `null`
-  designs to `'new'`; `down()` sets every `'new'` to `null`, merging Look A and any stored
-  Redesign choices into classic. Treat it as one-way; restoring the pre-switch backup is the
-  only lossless reversal of preferences.
-- Migrations added by an upstream release newer than the fork commit cannot be undone by
-  running an older fork image. If you switch an install that has run newer upstream migrations
-  back to an older fork image, restore the pre-upgrade backup instead of expecting the older
-  code to understand the newer schema.
+### Backup
+
+```sh
+cd <install-dir>
+sudo serveros-panel backup
+BACKUP="$(ls -1dt backups/*/ | head -1)"
+sudo sha256sum "$BACKUP"/* | sudo tee "$BACKUP/SHA256SUMS"
+# Copy "$BACKUP" (database.dump, storage.tar.gz, env) somewhere else too.
+```
+
+Each backup directory holds `database.dump` (whole database), `storage.tar.gz` (uploads,
+settings and the daemon CA private key) and `env` (including `APP_KEY`). Keep its permissions
+private. The backup does not contain the `caddy-data` or `gateway` volumes, Docker volumes for
+machines, or the host's `serveros-panel` script; save the script separately before replacing it.
+
+### Build, transfer and verify the image
+
+Build on a checkout of this fork (the version string is what Settings and the account menu show):
+
+```sh
+git rev-parse --short HEAD
+docker build -f docker/self-hosted/Dockerfile \
+  --build-arg SERVEROS_VERSION="<commit>" \
+  -t "<fork-image>:<commit>" .
+docker save "<fork-image>:<commit>" | gzip > "fork-panel-<commit>.tar.gz"
+sha256sum "fork-panel-<commit>.tar.gz" | tee "fork-panel-<commit>.tar.gz.sha256"
+```
+
+Transfer the `.tar.gz` and `.sha256` to the panel host (for example with `scp`; never push to a
+registry for this operation), then on the host:
+
+```sh
+cd <transfer-dir>
+sha256sum -c "fork-panel-<commit>.tar.gz.sha256"
+gunzip -c "fork-panel-<commit>.tar.gz" | docker load
+docker image inspect "<fork-image>:<commit>" --format '{{.Id}}'
+```
+
+The build leaves `SERVEROS_UPDATE_SOURCE` empty. The image's `/app/VERSION` is `<commit>` and
+`docker image inspect <fork-image>:<commit> --format '{{json .Config.Env}}'` shows the empty
+source.
+
+### Override file and switch
+
+Keep the install's Compose file and existing override. Save a copy of `.env`, then set the fork
+image and the empty update source there too; this keeps an older host script from ever deriving
+an official image name from `.env`. All other `.env` settings stay as they are.
+
+```sh
+cd <install-dir>
+sudo cp -p .env .env.before-fork
+sudo sed -i 's|^SERVEROS_IMAGE=.*|SERVEROS_IMAGE=<fork-image>:<commit>|' .env
+if sudo grep -q '^SERVEROS_UPDATE_SOURCE=' .env; then
+    sudo sed -i 's|^SERVEROS_UPDATE_SOURCE=.*|SERVEROS_UPDATE_SOURCE=|' .env
+else
+    echo 'SERVEROS_UPDATE_SOURCE=' | sudo tee -a .env >/dev/null
+fi
+```
+
+Create `<install-dir>/compose.fork.yaml` next to `.env`; it pins only the panel services to the
+fork image and pins the empty update source for the PHP services. Existing service memory limits,
+ports, network aliases and tunnel settings in `compose.yaml` and the existing override remain in
+effect below it.
+
+```yaml
+services:
+    web:
+        image: <fork-image>:<commit>
+        environment:
+            SERVEROS_UPDATE_SOURCE: ''
+    queue:
+        image: <fork-image>:<commit>
+        environment:
+            SERVEROS_UPDATE_SOURCE: ''
+    scheduler:
+        image: <fork-image>:<commit>
+        environment:
+            SERVEROS_UPDATE_SOURCE: ''
+    gateway:
+        image: <fork-image>:<commit>
+```
+
+Keep the host command in step with the image being switched to, as the installer does. Save the
+old one first, then extract the fork's copy:
+
+```sh
+cd <install-dir>
+sudo cp -p /usr/local/bin/serveros-panel /root/serveros-panel.before-fork
+docker run --rm --entrypoint cat "<fork-image>:<commit>" /app/docker/self-hosted/serveros-panel \
+  | sudo tee /usr/local/bin/serveros-panel.new >/dev/null
+sudo chmod 755 /usr/local/bin/serveros-panel.new
+sudo mv /usr/local/bin/serveros-panel.new /usr/local/bin/serveros-panel
+```
+
+List the existing Compose files from the label recorded above (usually `compose.yaml` and an
+override, for example `compose.override.yaml`). Pass all of them explicitly, then the fork
+override, so automatic override discovery cannot be skipped:
+
+```sh
+cd <install-dir>
+COMPOSE=(docker compose -p <project> -f compose.yaml)
+# Add each existing override: COMPOSE+=(-f compose.override.yaml)
+COMPOSE+=(-f compose.fork.yaml)
+sudo "${COMPOSE[@]}" up -d --remove-orphans
+sudo "${COMPOSE[@]}" ps
+sudo "${COMPOSE[@]}" exec -T web curl -fsS http://127.0.0.1:8081/up
+```
+
+The web container runs pending migrations during startup. In this fork the only new migration
+compared with 2026.12.29.2 is the data backfill `2027_01_20_000000_default_accounts_to_look_a`
+(`users.dashboard_design`: `null` becomes `new`). The panel is briefly unavailable while web,
+queue, scheduler and gateway are recreated; databases and volumes stay up.
+
+### Checks after the switch
+
+```sh
+sudo "${COMPOSE[@]}" exec -T web cat /app/VERSION                 # <commit>
+sudo "${COMPOSE[@]}" exec -T web php artisan panel:update-source # source=, feed=, image=, repo=
+sudo "${COMPOSE[@]}" exec -T web php artisan panel:check-updates  # no update source of its own
+```
+
+In the browser, Settings > General shows `ServerOS <commit>` and "This build isn't updated from
+here.", with no Update or Check button; the home page has no update notice. Check the data still
+matches expectations: users/workspaces, machines, services, monitors, backups, activity; accounts
+with `dashboard_design` `null` now have `new` (Look A in this fork), `new` stays Look A and
+`redesign` stays Redesign. Check a connected machine shows online again (its daemon reconnects),
+an app container on it is still running, a monitor checks on schedule, and an existing signed-in
+browser session still works. Check `docker compose logs web` for fatal errors and confirm no
+panel update row was created or claimed. If any of these fail, or paid features or a critical
+workflow is needed, use the stop/go-back point and go back now.
+
+### Going back to the official image
+
+To return to the official image without restoring data, run without the fork override and put the
+saved host script back. Leave the fork's migration row in `migrations`; do not run
+`migrate:rollback` on production. The fork added no schema columns, only the backfill.
+
+```sh
+cd <install-dir>
+sudo cp -p /root/serveros-panel.before-fork /usr/local/bin/serveros-panel
+sudo cp -p .env.before-fork .env
+COMPOSE=(docker compose -p <project> -f compose.yaml)
+# Add the same existing override(s) as before, but NOT compose.fork.yaml.
+sudo "${COMPOSE[@]}" up -d --remove-orphans
+```
+
+`compose.fork.yaml` can stay on disk unused, or be removed after going back.
+
+An older official image does not know the fork migration row but ignores it. `dashboard_design`
+values are now reinterpreted by the official image: `new` (including every user moved from `null`
+by the fork backfill) is its redesign, `redesign` falls back to classic, and `null` stays classic.
+Everyone can pick again in Settings > Appearance. Apps, monitors, machine connections and
+sessions stayed intact across this direction in the rehearsal because only panel containers were
+recreated and databases/volumes remained.
+
+If a check fails or exact pre-switch state is wanted, restore the backup with the official image
+instead. `serveros-panel restore` replaces the database and `storage` with the backup, so the fork
+migration row and its preference changes are gone; data written after the backup is lost.
+
+### Restoring the backup into a clean install
+
+A clean install uses empty database, storage, caddy and gateway volumes on the official image,
+then restores the backup:
+
+```sh
+# same official image and .env secrets (APP_KEY must match the backup)
+sudo serveros-panel restore <backup-dir>
+```
+
+After restore, the database and storage are as of the backup, so pre-backup sessions remain
+usable with cookies, sessions created after the backup are gone, apps keep running on machines,
+and monitor history is restored. Verify users/workspaces, machines, services, monitors, backups
+and `dashboard_design` values against the backup.
+
+A clean install creates a new daemon CA and a gateway certificate in its fresh `gateway` volume
+before the restore replaces `storage` with the backup's old daemon CA. The old certificate and
+new CA then do not match, and enrolled machines report TLS handshake errors and stay reconnecting
+even though their certificates and the restored CA match. Fix it by making the panel issue a new
+gateway certificate from the restored daemon CA:
+
+```sh
+sudo "${COMPOSE[@]}" exec -T web sh -c \
+  'rm -f /gateway/gateway.crt /gateway/gateway.key /gateway/ca.crt /gateway/panel-ca.crt'
+sudo "${COMPOSE[@]}" restart web gateway
+# wait for web healthy; restart edge/any internal proxy if one is used
+```
+
+Machines reconnect on their next retry after the gateway is back; restart `serverosd` on a
+machine only if the retry wait is too long. An in-place restore on an existing install keeps its
+`gateway` and `caddy-data` volumes and does not hit this mismatch. With Caddy `local_certs`, a
+clean install also creates a new Caddy CA for the panel's own HTTPS certificate; browsers and
+tools using the old `panel-ca.crt` need the new one, while the gateway uses the restored daemon
+CA. Restoring `env` from the backup is not automatic: the install's current `.env` must have the
+same `APP_KEY`.
+
+### Paid features on the community build
+
+From the open code only, without a license key or panel-ee code:
+
+- Settings > License is the community License page; it lists your own domains, your own log
+  storage, the all-machines status page and evidence packs as paid features of the official image.
+- `SelfHostedEntitlements::FREE_FEATURES` excludes `custom_domains`, `own_log_storage`,
+  `fleet_status_page` and `evidence_packs`. The community build never reads the old
+  `workspace_licenses` rows and does not call a license server.
+- Your own domains: the Domains settings page shows "Your own domains need a ServerOS license."
+  and disables adding, checking and removing domains; attempts return that error. Existing
+  `workspace_domains` rows are not deleted and existing active domain routing and TLS checks in
+  open code do not consult the feature flag, so a previously connected domain can keep resolving.
+- Your own log storage: Log storage shows the no-license banner (or the paused banner if it was
+  enabled) and refuses changes and enabling with "Logs in your own database need a ServerOS
+  license." New log lines go to the panel's own database; the `workspace_log_stores` row and all
+  lines already in the external database remain untouched. After switching back to an official
+  image with a valid license, the stored store can be used again.
+- All-machines status page: its settings page shows the license banner; saving `enabled = true`
+  is rejected with "One status page for every machine needs a ServerOS license." The
+  `workspace_status_pages` row is kept, but `live()` requires the feature, so an existing fleet
+  page stops being served publicly (returns not found) while desired settings remain; per-machine
+  status pages are free and keep working.
+- No data or database rows are deleted by the community build. The license rows and all feature
+  data stay in the backup/database; whether features come back after switching back to the
+  official image depends on that official image's license validation, not on the community build.
+
+### Large databases and start-up
+
+Compared with official `2026.12.29.2`, this fork's image contains exactly one extra migration:
+`2027_01_20_000000_default_accounts_to_look_a`, a single `UPDATE users SET dashboard_design =
+'new' WHERE dashboard_design IS NULL`. The `users` table is tiny, so a 19 GB database does not
+make that migration or startup slow. Every other migration in the fork is byte-for-byte the same
+set already run by `2026.12.29.2`; `migrate --force` only checks already-recorded migrations, and
+the entrypoint's other start steps (`optimize`, storage link, CA/gateway certificate check) do not
+read large tables. Pull/import of the new image and recreating four containers dominates the
+short outage, not the database size.
+
+For reference, if an older install still has pending upstream migrations (not the case for
+`2026.12.29.2`), the large-table migrations in this codebase are: `activities` gets its
+`machine_name` column backfilled with an `UPDATE`; `daemon_jobs` and `machines`/`service_samples`
+get indexes; `machine_samples` gets a concurrent covering index plus autovacuum settings;
+`log_counts` gets a concurrent minute index and `log_count_hours` table; `projects` gets a small
+`UPDATE`. The concurrent indexes on PostgreSQL avoid blocking writes but can take a long time on
+large tables, so allow for that when upgrading from a release older than 2026.12.29.2.
 
 ## Stopping the trial panel
 

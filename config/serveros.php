@@ -63,7 +63,24 @@ return [
 
     'updates' => [
         'version_file' => base_path('VERSION'),
-        'feed_url' => env('SERVEROS_UPDATE_FEED_URL', 'https://api.github.com/repos/serveroshq/panel/releases?per_page=100'),
+
+        // Where panel versions and images come from. Empty on a build of its
+        // own (a fork): it shows its version and offers no update. The
+        // official image sets SERVEROS_UPDATE_SOURCE=official (serveros.com,
+        // the cloud edition, does too). Any other name needs its own feed_url,
+        // image, repo and script set below.
+        'source' => env('SERVEROS_UPDATE_SOURCE', env('SERVEROS_EDITION', 'self-hosted') === 'cloud' ? 'official' : ''),
+        'feed_url' => env('SERVEROS_UPDATE_FEED_URL'),
+        'image' => env('SERVEROS_UPDATE_IMAGE'),
+        'repo' => env('SERVEROS_UPDATE_REPO'),
+        'script' => env('SERVEROS_UPDATE_SCRIPT'),
+
+        'official' => [
+            'feed_url' => 'https://api.github.com/repos/serveroshq/panel/releases?per_page=100',
+            'image' => 'ghcr.io/serveroshq/panel',
+            'repo' => 'serveroshq/panel',
+            'script' => 'https://raw.githubusercontent.com/serveroshq/panel/main/docker/self-hosted/install.sh',
+        ],
     ],
 
     // The card on a self-hosted install's home page asking its admins to

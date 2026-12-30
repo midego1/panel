@@ -1,6 +1,7 @@
 <?php
 
 use App\Mcp\Install\InstallChecks;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
 
@@ -203,4 +204,46 @@ test('it isn’t there on self-hosted panels, and answers POST only', function (
 
     config()->set('serveros.edition', 'cloud');
     test()->getJson('https://serveros.test/mcp')->assertStatus(405);
+});
+
+test('the install MCP reads the release, image and script from the configured update source', function () {
+    config([
+        'serveros.updates.source' => 'fork',
+        'serveros.updates.feed_url' => 'https://releases.example.test/panel.json',
+        'serveros.updates.repo' => 'example/old-interface',
+        'serveros.updates.image' => 'registry.example.test/fork/panel',
+        'serveros.updates.script' => 'https://example.test/install.sh',
+    ]);
+    Http::swap(new Factory);
+    Http::fake([
+        'https://api.github.com/repos/example/old-interface/releases/latest' => Http::response([
+            'tag_name' => 'v1.9.0',
+            'published_at' => '2026-12-30T09:00:00Z',
+            'html_url' => 'https://github.com/example/old-interface/releases/tag/v1.9.0',
+            'body' => 'A fork release.',
+        ]),
+    ]);
+
+    $release = installTool('get_release');
+    expect($release['release']['version'])->toBe('1.9.0')
+        ->and($release['source'])->toBe('https://github.com/example/old-interface')
+        ->and($release['image'])->toBe('registry.example.test/fork/panel')
+        ->and($release['install_script'])->toBe('https://example.test/install.sh')
+        ->and($release['docs'])->toBe('https://github.com/example/old-interface/blob/main/docs/self-hosting.md');
+    Http::assertSent(fn ($request) => $request->url() === 'https://api.github.com/repos/example/old-interface/releases/latest');
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), 'serveroshq'));
+
+    $plan = installTool('plan_install', ['target' => 'local']);
+    expect($plan['steps'][1]['run'])->toBe('curl -fsSL https://example.test/install.sh | bash -s -- --local --version=1.9.0');
+});
+
+test('the install MCP advertises no release or official image without an update source', function () {
+    config(['serveros.updates.source' => '']);
+    Http::swap(new Factory);
+    Http::fake();
+
+    $release = installTool('get_release');
+    expect($release['error'])->toBe('This panel has no update source configured.')
+        ->and(json_encode($release))->not->toContain('ghcr.io/serveroshq/panel');
+    Http::assertNothingSent();
 });

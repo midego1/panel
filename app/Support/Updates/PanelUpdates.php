@@ -42,9 +42,23 @@ final class PanelUpdates
         return InstallPing::version();
     }
 
+    public static function hasSource(): bool
+    {
+        return UpdateSource::configured() && UpdateSource::feedUrl() !== null;
+    }
+
     /** @return Check */
     public static function check(): array
     {
+        if (! UpdateSource::configured()) {
+            return [
+                'release' => null,
+                'versions' => [],
+                'notes' => [],
+                'checkedAt' => now()->getTimestamp(),
+                'reached' => true,
+            ];
+        }
         $releases = self::fetch();
         $previous = is_array($releases) ? null : self::lastCheck();
         $check = [
@@ -54,7 +68,7 @@ final class PanelUpdates
             'checkedAt' => now()->getTimestamp(),
             'reached' => $releases !== false,
         ];
-        Cache::forever(self::LATEST, $check);
+        Cache::forever(self::LATEST, [...$check, 'source' => UpdateSource::fingerprint()]);
 
         return $check;
     }
@@ -62,8 +76,12 @@ final class PanelUpdates
     /** @return Check|null */
     public static function lastCheck(): ?array
     {
+        if (! self::hasSource()) {
+            return null;
+        }
         $check = Cache::get(self::LATEST);
-        if (! is_array($check) || ! is_int($check['checkedAt'] ?? null)) {
+        if (! is_array($check) || ! is_int($check['checkedAt'] ?? null)
+            || ($check['source'] ?? null) !== UpdateSource::fingerprint()) {
             return null;
         }
         $release = $check['release'] ?? null;
@@ -107,7 +125,7 @@ final class PanelUpdates
                 'linkLabel' => null,
                 'publishedAt' => $note['publishedAt'],
                 // Links go to github.com only, even with a custom feed.
-                'url' => str_starts_with($note['url'] ?? '', 'https://github.com/') ? $note['url'] : 'https://github.com/'.PanelReleases::REPO.'/releases',
+                'url' => str_starts_with($note['url'] ?? '', 'https://github.com/') ? $note['url'] : 'https://github.com/'.(UpdateSource::repo() ?? PanelReleases::REPO).'/releases',
                 'new' => false,
             ];
         }
@@ -142,7 +160,7 @@ final class PanelUpdates
     private static function choices(array $versions): array
     {
         $current = self::current();
-        if ($current === 'dev') {
+        if (! self::hasSource() || ! self::validVersion($current)) {
             return ['upgrades' => [], 'rollback' => null];
         }
 
@@ -161,7 +179,7 @@ final class PanelUpdates
         $current = self::current();
         $release = self::lastCheck()['release'] ?? null;
 
-        return $current !== 'dev' && $release !== null && DaemonUpdates::newer($release['version'], $current) ? $release : null;
+        return self::hasSource() && self::validVersion($current) && $release !== null && DaemonUpdates::newer($release['version'], $current) ? $release : null;
     }
 
     /** @return array{version: string, current: string}|null */
@@ -196,6 +214,9 @@ final class PanelUpdates
         if (PanelUpdate::query()->whereIn('status', [PanelUpdate::REQUESTED, PanelUpdate::RUNNING])->exists()) {
             throw new RuntimeException(__('An update is already on its way.'));
         }
+        if (! self::hasSource()) {
+            throw new RuntimeException(__('This build isn’t updated from here.'));
+        }
         if (! (bool) config('serveros.install.docker') || ! self::updaterSeen()) {
             throw new RuntimeException(__('The server isn’t running the updater, so this install can’t update from here yet.'));
         }
@@ -229,6 +250,9 @@ final class PanelUpdates
     {
         Cache::forever(self::UPDATER_SEEN, now()->getTimestamp());
         self::expireStale();
+        if (! self::hasSource()) {
+            return null;
+        }
 
         $update = PanelUpdate::query()->where('status', PanelUpdate::REQUESTED)
             ->where(fn ($query) => $query->whereNull('run_at')->orWhere('run_at', '<=', now()))
@@ -338,6 +362,7 @@ final class PanelUpdates
         return [
             ...self::choices($check['versions'] ?? []),
             'current' => self::current(),
+            'source' => self::hasSource(),
             'docker' => (bool) config('serveros.install.docker'),
             'latest' => $check['release'] ?? null,
             'available' => self::available() !== null,
@@ -366,8 +391,8 @@ final class PanelUpdates
     /** @return list<Note>|false|null */
     private static function fetch(): array|false|null
     {
-        $feed = (string) config('serveros.updates.feed_url');
-        if (! filter_var($feed, FILTER_VALIDATE_URL)) {
+        $feed = UpdateSource::feedUrl();
+        if ($feed === null) {
             return [];
         }
         try {

@@ -9,6 +9,7 @@ use App\Support\Audit\Audited;
 use App\Support\Audit\NotAudited;
 use App\Support\Edition;
 use App\Support\Updates\PanelUpdates;
+use App\Support\Updates\UpdateSource;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -31,10 +32,16 @@ class PanelUpdateController extends Controller
     {
         abort_unless(Edition::installAdmin($request->user(), $workspace), 404);
 
+        if (! PanelUpdates::hasSource()) {
+            Inertia::flash('toast', ['type' => 'warning', 'message' => __('This build isn’t updated from here.')]);
+
+            return back();
+        }
+
         $check = PanelUpdates::check();
         $available = PanelUpdates::available();
         Inertia::flash('toast', match (true) {
-            ! $check['reached'] => ['type' => 'warning', 'message' => __('Couldn’t reach :host to check for updates.', ['host' => (string) parse_url((string) config('serveros.updates.feed_url'), PHP_URL_HOST)])],
+            ! $check['reached'] => ['type' => 'warning', 'message' => __('Couldn’t reach :host to check for updates.', ['host' => (string) parse_url((string) UpdateSource::feedUrl(), PHP_URL_HOST)])],
             $available !== null => ['type' => 'success', 'message' => __('ServerOS :version is out.', ['version' => $available['version']])],
             default => ['type' => 'success', 'message' => __('ServerOS is up to date.')],
         });

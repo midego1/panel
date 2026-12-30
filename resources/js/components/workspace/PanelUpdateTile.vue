@@ -21,6 +21,7 @@ import panelUpdateRoutes from '@/routes/workspace/panel-update';
 
 export type PanelUpdateState = {
     current: string;
+    source?: boolean;
     docker: boolean;
     latest: {
         version: string;
@@ -105,8 +106,11 @@ watch(versions, (options) => {
     }
 });
 
+const hasSource = computed(() => state.value.source !== false);
+
 const canUpdate = computed(
     () =>
+        hasSource.value &&
         versions.value.length > 0 &&
         state.value.docker &&
         state.value.updater &&
@@ -121,6 +125,7 @@ const UPDATE_COMMAND =
 
 const needsUpdater = computed(
     () =>
+        hasSource.value &&
         state.value.upgrades.length > 0 &&
         state.value.docker &&
         !state.value.updater &&
@@ -173,7 +178,7 @@ const details = computed(() => {
     }
 
     const lines: string[] = [];
-    if (current === 'dev') {
+    if (!hasSource.value || current === 'dev') {
         lines.push(trans('This build isn’t updated from here.'));
     } else if (state.value.available) {
         lines.push(trans('This install runs :version.', { version: current }));
@@ -190,7 +195,7 @@ const details = computed(() => {
                       { time: timeAgo(checkedAt) },
                   ),
         );
-    } else if (current !== 'dev') {
+    } else if (hasSource.value && current !== 'dev') {
         lines.push(trans('Not checked yet.'));
     }
 
@@ -474,6 +479,7 @@ onBeforeUnmount(() => clearInterval(timer));
                 </AppButton>
                 <AppButton
                     v-if="
+                        hasSource &&
                         (!state.available || !state.reached) &&
                         state.current !== 'dev'
                     "

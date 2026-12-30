@@ -104,6 +104,12 @@ RUN rm -rf .env public/build public/hot bootstrap/cache/*.php \
 # What runs.
 FROM php AS panel
 ARG SERVEROS_VERSION=dev
+# Where panel updates come from: empty on a build of its own (the fork
+# shows its version and offers no update). The official release passes
+# SERVEROS_UPDATE_SOURCE=official; any fork with its own releases passes a
+# name with SERVEROS_UPDATE_FEED_URL, SERVEROS_UPDATE_IMAGE,
+# SERVEROS_UPDATE_REPO and SERVEROS_UPDATE_SCRIPT, or sets them in .env.
+ARG SERVEROS_UPDATE_SOURCE=
 COPY --from=gateway /usr/local/bin/serveros-gateway /usr/local/bin/serveros-gateway
 COPY --from=build /app /app
 COPY docker/self-hosted/Caddyfile /etc/caddy/Caddyfile
@@ -130,6 +136,7 @@ RUN useradd --uid 1000 --user-group --home-dir /app --no-create-home serveros \
 USER serveros
 WORKDIR /app
 ENV SERVEROS_EDITION=self-hosted \
+    SERVEROS_UPDATE_SOURCE=${SERVEROS_UPDATE_SOURCE} \
     SERVEROS_DOCKER=true \
     APP_ENV=production \
     APP_DEBUG=false \

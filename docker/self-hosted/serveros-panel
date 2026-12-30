@@ -49,6 +49,14 @@ image() {
     printf '%s' "${value:-ghcr.io/serveroshq/panel:latest}"
 }
 
+image_repo() {
+    # An image reference without its tag or digest, keeping a registry port.
+    local ref="${1%%@*}" tail
+    tail="${ref##*/}"
+    if [[ "$tail" == *:* ]]; then ref="${ref%:*}"; fi
+    printf '%s' "$ref"
+}
+
 set_env() {
     # set_env KEY VALUE: replace or add a line in .env.
     local key="$1" value="$2"
@@ -325,12 +333,24 @@ pull_images() {
 }
 
 upgrade() {
-    local version="${1:-}" target
+    local version="${1:-}" target source_info source_name source_image target_repo
+    # A build with no update source of its own (a fork) must never be moved
+    # to the image the official feed names. The running panel is the one
+    # that knows its source, not .env.
+    source_info="$(compose exec -T web php artisan panel:update-source 2>/dev/null)" \
+        || fail "couldn't read this install's update source, so it wasn't changed. If this runs an older image, update it with the compose file and script from that image."
+    source_name="$(printf '%s\n' "$source_info" | sed -n 's/^source=//p' | tail -n1)"
+    [ -n "$source_name" ] || fail "this install has no update source of its own, so it isn't updated from here. Nothing changed."
+    source_image="$(printf '%s\n' "$source_info" | sed -n 's/^image=//p' | tail -n1)"
+    [ -n "$source_image" ] || fail "this install's update source ($source_name) has no image configured. Nothing changed."
     target="$(image)"
     if [ -n "$version" ]; then
         [[ "${target##*/}" != *:* ]] || target="${target%:*}"
         target="$target:${version#v}"
     fi
+    target_repo="$(image_repo "$target")"
+    [ "$target_repo" = "$(image_repo "$source_image")" ] \
+        || fail "the image this install runs ($target_repo) isn't from its update source ($(image_repo "$source_image")). Nothing changed: edit SERVEROS_IMAGE and compose.yaml yourself to change image."
     say "Backing up first"
     backup quiet
     pull_images "$target"

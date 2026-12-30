@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Support\Updates\PanelUpdates;
+use App\Support\Updates\UpdateSource;
 use Illuminate\Console\Command;
 
 class CheckPanelUpdates extends Command
@@ -13,9 +14,15 @@ class CheckPanelUpdates extends Command
 
     public function handle(): int
     {
+        if (! PanelUpdates::hasSource()) {
+            $this->line('This build has no update source of its own.');
+
+            return self::SUCCESS;
+        }
+
         $check = PanelUpdates::check();
         if (! $check['reached']) {
-            $this->warn('Couldn’t reach '.config('serveros.updates.feed_url').'.');
+            $this->warn('Couldn’t reach '.UpdateSource::feedUrl().'.');
 
             return self::FAILURE;
         }
