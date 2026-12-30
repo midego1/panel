@@ -4,11 +4,12 @@ import { Link } from '@inertiajs/vue3';
 import { Check, LoaderCircle } from '@lucide/vue';
 import { computed, ref } from 'vue';
 import type { Component } from 'vue';
-import DashButton from '@/components/dash/DashButton.vue';
+import BoxSection from '@/components/dash/BoxSection.vue';
 import DashTable from '@/components/dash/DashTable.vue';
 import DashTd from '@/components/dash/DashTd.vue';
 import DashTh from '@/components/dash/DashTh.vue';
 import DashTr from '@/components/dash/DashTr.vue';
+import FilterPills from '@/components/dash/FilterPills.vue';
 import SearchWell from '@/components/dash/SearchWell.vue';
 import ToolbarButton from '@/components/dash/ToolbarButton.vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
@@ -28,6 +29,7 @@ import {
     DropdownMenuItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { jobReason } from '@/lib/errors';
 import { jobStatus } from '@/lib/jobStatus';
 import type { Tone } from '@/lib/jobStatus';
@@ -144,7 +146,7 @@ const visibleJobs = computed(() => {
             (job) =>
                 !needle || (job.service ?? '').toLowerCase().includes(needle),
         )
-        .toSorted((a, b) =>
+        .sort((a, b) =>
             jobSort.value === 'service'
                 ? (a.service ?? '').localeCompare(b.service ?? '')
                 : jobSort.value === 'oldest'
@@ -153,13 +155,23 @@ const visibleJobs = computed(() => {
         );
 });
 
+// A deploy that worked is the usual case, so it stays plain; colour is for the ones to look at.
+const { isNew } = useDashboardDesign();
+
 const jobTone: Record<Tone, string> = {
-    green: 'text-status-live',
+    green: 'text-fg-tertiary',
     red: 'text-status-down',
     amber: 'text-status-pending',
     blue: 'text-status-deploying',
     neutral: 'text-fg-faint',
 };
+
+/** The new design keeps amber for warnings, so work in progress is blue. */
+function toneOf(state: string): string {
+    const { tone } = jobStatus(state);
+
+    return jobTone[isNew.value && tone === 'amber' ? 'blue' : tone];
+}
 
 function jobIcon(job: DaemonJob): Component {
     const { tone, busy } = jobStatus(job.state);
@@ -200,27 +212,25 @@ function serviceUrl(key: string): string {
             }}
         </div>
 
-        <section class="flex flex-col gap-3" :aria-label="$t('Services')">
-            <div class="flex flex-wrap items-center gap-2">
-                <h2
-                    class="text-[14px]/5 font-medium tracking-[-0.01em] text-fg-primary"
-                >
-                    {{ $t('Running and discovered services') }}
-                </h2>
-                <span class="grow" />
+        <BoxSection
+            icon="layers-fill"
+            :title="$t('Running and discovered services')"
+            classic-class="flex flex-col gap-3"
+            classic-head="flex flex-wrap items-center gap-2"
+        >
+            <template #actions>
                 <span class="text-[12px]/4 text-fg-muted">{{
                     $t('Last scan: :value', {
                         value: formatDate(machine.inventory?.scanned_at),
                     })
                 }}</span>
-                <DashButton
-                    size="sm"
-                    icon="history"
+                <ToolbarButton
+                    icon="update-fill"
                     :label="$t('Scan again')"
-                    :loading="refreshing"
+                    :disabled="refreshing"
                     @click="emit('refresh')"
                 />
-            </div>
+            </template>
             <p
                 v-if="machine.inventory && !machine.inventory.complete"
                 class="text-[13px]/5 text-status-pending"
@@ -252,45 +262,22 @@ function serviceUrl(key: string): string {
                         : $t('Waiting for the daemon’s first discovery scan.')
                 }}
             </p>
-        </section>
+        </BoxSection>
 
-        <section
+        <BoxSection
             id="deployments"
-            class="flex flex-col gap-3"
-            :aria-label="$t('Deployments')"
+            icon="upload-fill"
+            :title="$t('Deployments')"
+            classic-class="flex flex-col gap-3"
+            classic-head="flex flex-wrap items-center gap-2"
         >
-            <div class="flex flex-wrap items-center gap-2">
-                <h2
-                    class="text-[14px]/5 font-medium tracking-[-0.01em] text-fg-primary"
-                >
-                    {{ $t('Deployments') }}
-                </h2>
-                <span class="grow" />
+            <template #actions>
                 <template v-if="deployJobs.length">
-                    <div
-                        class="flex gap-0.5 rounded-[7px] border-[0.5px] border-edge-row bg-surface-well p-0.5"
-                        role="group"
-                        :aria-label="$t('Filter by status')"
-                    >
-                        <button
-                            v-for="option in jobTabs"
-                            :key="option.value"
-                            type="button"
-                            class="flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[5px] px-2.5 text-[12.5px]/4 font-medium focus-visible:outline-2 focus-visible:outline-(--ds-ring)"
-                            :class="
-                                jobFilter === option.value
-                                    ? 'border-[0.5px] border-[#dcdcdc] bg-white text-fg-primary shadow-card dark:border-[#363636] dark:bg-[#262626]'
-                                    : 'text-fg-tertiary hover:text-fg-secondary'
-                            "
-                            :aria-pressed="jobFilter === option.value"
-                            @click="jobFilter = option.value"
-                        >
-                            {{ option.label }}
-                            <span class="text-fg-faint tabular-nums">{{
-                                option.count
-                            }}</span>
-                        </button>
-                    </div>
+                    <FilterPills
+                        v-model="jobFilter"
+                        :options="jobTabs"
+                        :label="$t('Filter by status')"
+                    />
                     <SearchWell
                         v-model="jobSearch"
                         :placeholder="$t('Search by service')"
@@ -325,7 +312,7 @@ function serviceUrl(key: string): string {
                     v-if="canManage && deployWorkflows.count === 0"
                     :available="deployWorkflows.available"
                 />
-            </div>
+            </template>
             <ul
                 v-if="visibleJobs.length"
                 class="dash-card flex flex-col overflow-hidden"
@@ -351,7 +338,7 @@ function serviceUrl(key: string): string {
                             :is="jobIcon(job)"
                             class="size-4 shrink-0"
                             :class="[
-                                jobTone[jobStatus(job.state).tone],
+                                toneOf(job.state),
                                 { 'animate-spin': jobStatus(job.state).busy },
                             ]"
                             :stroke-width="2"
@@ -370,7 +357,7 @@ function serviceUrl(key: string): string {
                         >
                             <span
                                 class="hidden sm:inline"
-                                :class="jobTone[jobStatus(job.state).tone]"
+                                :class="toneOf(job.state)"
                                 >{{
                                     jobStatus(
                                         job.state,
@@ -411,23 +398,20 @@ function serviceUrl(key: string): string {
                           )
                 }}
             </p>
-        </section>
+        </BoxSection>
 
-        <section
+        <BoxSection
             id="scheduled"
-            class="flex flex-col gap-3"
-            :aria-label="$t('Scheduled tasks')"
+            icon="history"
+            :title="$t('Scheduled tasks')"
+            classic-class="flex flex-col gap-3"
+            classic-head="flex flex-wrap items-center gap-2"
         >
-            <div class="flex flex-wrap items-baseline gap-2">
-                <h2
-                    class="text-[14px]/5 font-medium tracking-[-0.01em] text-fg-primary"
-                >
-                    {{ $t('Scheduled tasks') }}
-                </h2>
+            <template #actions>
                 <span class="text-[12px]/4 text-fg-muted">{{
                     $t('Cron jobs and systemd timers, from the last scan')
                 }}</span>
-            </div>
+            </template>
             <div v-if="scheduled.length" class="dash-card overflow-hidden">
                 <DashTable>
                     <template #head>
@@ -538,6 +522,6 @@ function serviceUrl(key: string): string {
                         : $t('Waiting for the daemon’s first discovery scan.')
                 }}
             </p>
-        </section>
+        </BoxSection>
     </div>
 </template>

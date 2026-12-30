@@ -13,6 +13,7 @@ use App\Support\DaemonJobQueue;
 use App\Support\Deploys\AppReleases;
 use App\Support\Deploys\BuildSettings;
 use App\Support\Deploys\DeployFailure;
+use App\Support\ServiceTemplates\Runtimes;
 use Closure;
 use Illuminate\Support\Arr;
 use Illuminate\Validation\ValidationException;
@@ -247,10 +248,15 @@ final class Deploys
                 'name' => Schema::string('Lowercase letters, digits, dots, dashes and underscores, like data.', maxLength: 63),
                 'path' => Schema::string('The folder in the container, like /data.', maxLength: 500),
             ], ['name', 'path']), 'Named volumes kept between deploys.', BuildSettings::MAX_VOLUMES),
+            'overlap' => Schema::boolean('Keep the live version running while a new one starts, though both can write to its volumes (default off: an app that writes to a volume is stopped first, so it’s down while the new version starts). Only for an app that’s safe to run twice on the same files, like a site that keeps uploads. Never turn it on for a database: it loses data.'),
             'release_command' => $text('Run once in the new version before it serves (migrations, say). If it fails, the deploy fails and the live version keeps serving.'),
             'post_deploy_command' => $text('Run in the new container once it’s live. A failure is only a warning.'),
             'submodules' => Schema::boolean('Fetch the repository’s submodules (default on).'),
             'lfs' => Schema::boolean('Fetch its Git LFS files (default on).'),
+            'versions' => [...Schema::object(array_combine(Runtimes::keys(), array_map(
+                fn (string $key) => Schema::string(Runtimes::label($key).'’s version.', Runtimes::versions($key)),
+                Runtimes::keys(),
+            ))), 'description' => 'The language versions to build on, like {"php": "8.4", "node": "22"}. For apps built from a framework template (and, as they’re first deployed, by Railpack); an app with its own Dockerfile sets them there.'],
         ]), 'description' => $description];
     }
 

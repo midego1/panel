@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue';
 
 type Props = {
@@ -22,6 +23,8 @@ const {
     long = false,
     label,
 } = defineProps<Props>();
+
+const { isNew } = useDashboardDesign();
 
 const PITCH = 6;
 const ROWS = 10;
@@ -180,7 +183,7 @@ onBeforeUnmount(() => observer?.disconnect());
                 v-if="width"
                 :width="width"
                 :height="HEIGHT"
-                class="absolute inset-0 text-[#151515] dark:text-white"
+                class="absolute inset-0 text-(color:--dark-15) dark:text-white"
                 aria-hidden="true"
             >
                 <circle
@@ -189,7 +192,13 @@ onBeforeUnmount(() => observer?.disconnect());
                     :cx="dot.x"
                     :cy="dot.y"
                     :r="dot.r"
-                    :fill="dot.blue ? '#4d7dff' : 'currentColor'"
+                    :fill="
+                        dot.blue
+                            ? isNew
+                                ? '#7e8cf2'
+                                : '#4d7dff'
+                            : 'currentColor'
+                    "
                     :fill-opacity="dot.o"
                 />
                 <line

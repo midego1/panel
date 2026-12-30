@@ -12,10 +12,26 @@ import { useAppearance } from '@/composables/useAppearance';
 import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { forcedAppearance } from '@/lib/workspaceTheme';
 import type { WorkspaceTheme } from '@/lib/workspaceTheme';
+import type { Auth } from '@/types';
 
 const { appearance, updateAppearance } = useAppearance();
 const { design, setDesign } = useDashboardDesign();
-const page = usePage<{ workspaceTheme?: WorkspaceTheme | null }>();
+const props = defineProps<{ classicAvailable: boolean }>();
+const page = usePage<{
+    auth: Auth;
+    workspaceTheme?: WorkspaceTheme | null;
+}>();
+// The original is only offered to someone on it, or who we moved off it: switching away yourself is for good.
+const designs = computed(() => [
+    { value: 'new' as const, label: 'New' },
+    ...(props.classicAvailable
+        ? [{ value: 'classic' as const, label: 'Classic' }]
+        : []),
+    ...(design.value === 'original' ||
+    page.props.auth.user.moved_to_new_dashboard_at
+        ? [{ value: 'original' as const, label: 'Original' }]
+        : []),
+]);
 const forced = computed(() =>
     forcedAppearance(page.props.workspaceTheme?.css ?? null),
 );
@@ -47,10 +63,7 @@ const slotParts = import.meta.glob<Component>(
                 :aria-label="$t('Dashboard')"
             >
                 <button
-                    v-for="[value, label] in [
-                        ['new', 'New'],
-                        ['classic', 'Classic'],
-                    ] as const"
+                    v-for="{ value, label } in designs"
                     :key="value"
                     type="button"
                     class="cursor-pointer"

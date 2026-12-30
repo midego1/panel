@@ -143,6 +143,9 @@ use App\Support\WorkspaceSlugs;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Http\Request;
 
+// Jobs go by UUID. Anything else is a 404 here, not an error from the database.
+Route::pattern('job', '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}');
+
 if (app()->isLocal()) {
     Route::get('/__dev/login/{id}', function (int $id, Request $request) {
         auth()->loginUsingId($id, true);
@@ -323,10 +326,12 @@ Route::domain(Dashboard::host())
         Route::post('backups/{backup}/restore', [BackupController::class, 'restore'])->withoutScopedBindings()->middleware('throttle:10,1')->name('workspace.backups.restore');
         Route::post('backup-destinations', [BackupDestinationController::class, 'store'])->name('workspace.backup-destinations.store');
         Route::put('backup-destinations/{destination}', [BackupDestinationController::class, 'update'])->withoutScopedBindings()->name('workspace.backup-destinations.update');
+        Route::post('backup-destinations/{destination}/machines', [BackupDestinationController::class, 'cover'])->withoutScopedBindings()->name('workspace.backup-destinations.cover');
         Route::post('backup-destinations/{destination}/retry', [BackupDestinationController::class, 'retry'])->withoutScopedBindings()->middleware('throttle:10,1')->name('workspace.backup-destinations.retry');
         Route::delete('backup-destinations/{destination}', [BackupDestinationController::class, 'destroy'])->withoutScopedBindings()->name('workspace.backup-destinations.destroy');
         Route::get('services', [ServiceController::class, 'index'])->name('workspace.services.index');
         Route::get('deployments', [DeploymentController::class, 'index'])->name('workspace.deployments.index');
+        Route::post('deployments/dismiss', [DeploymentController::class, 'dismiss'])->name('workspace.deployments.dismiss');
         Route::get('projects', [ProjectController::class, 'index'])->name('workspace.projects.index');
         Route::post('projects', [ProjectController::class, 'store'])->name('workspace.projects.store');
         Route::post('imports', [ImportController::class, 'store'])->middleware('throttle:10,1')->name('workspace.imports.store');
@@ -750,3 +755,9 @@ Route::domain(Dashboard::host())
             Route::get('settings/license', CommunityLicenseController::class)->name('workspace.settings.license');
         }
     });
+
+// An address on the dashboard that no page has. Without a route there's no session either, and the
+// 404 couldn't tell who's signed in or offer them the way back.
+Route::domain(Dashboard::host())->group(function () {
+    Route::match(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], '{missing}', fn () => abort(404))->where('missing', '.*')->fallback();
+});

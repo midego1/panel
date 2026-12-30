@@ -55,8 +55,10 @@ use App\Support\Traffic\ExistingSites;
 use App\Support\Traffic\TrafficSwitch;
 use App\Support\Workflows\WorkflowEngine;
 use App\Support\Workflows\WorkflowEvents;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use RuntimeException;
 use Throwable;
 
@@ -190,8 +192,28 @@ class DaemonGatewayController extends Controller
         }
         $machine = Machine::query()->where('uid', $uid)->first();
         if ($machine === null) {
-            return response()->json(['error' => 'Machine not found.', 'code' => 'machine_unknown'], 404);
+            return self::machineUnknown();
         }
+
+        try {
+            return $this->take($request, $machine);
+        } catch (QueryException $e) {
+            // Removed while its report was being saved: there's nothing left to save it to.
+            if (Machine::query()->whereKey($machine->id)->doesntExist()) {
+                return self::machineUnknown();
+            }
+
+            throw $e;
+        }
+    }
+
+    private static function machineUnknown(): JsonResponse
+    {
+        return response()->json(['error' => 'Machine not found.', 'code' => 'machine_unknown'], 404);
+    }
+
+    private function take(Request $request, Machine $machine): JsonResponse
+    {
         $data = $request->validate([
             'envelopes' => ['required', 'array', 'max:200'],
             'envelopes.*.v' => ['required', 'integer', 'in:1'],
@@ -205,6 +227,7 @@ class DaemonGatewayController extends Controller
         $traffic = [];
         $firstInventory = $machine->inventory === null;
         $vitals = MachineVitals::of($machine);
+        $jobs = self::reportedJobs($machine, $data['envelopes']);
         foreach ($data['envelopes'] as $envelope) {
             $payload = $envelope['payload'];
             switch ($envelope['kind']) {
@@ -298,7 +321,7 @@ class DaemonGatewayController extends Controller
                     if (! is_string($jobId) || ! is_string($state) || ! in_array($state, ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'timed_out', 'refused'], true)) {
                         return response()->json(['error' => 'Invalid job update.', 'code' => 'job_update_invalid'], 422);
                     }
-                    $job = DaemonJob::query()->where('machine_id', $machine->id)->whereKey($jobId)->first();
+                    $job = $jobs->get($jobId);
                     if ($job === null) {
                         return response()->json(['error' => 'Job not found for this machine.', 'code' => 'job_unknown'], 404);
                     }
@@ -654,6 +677,29 @@ class DaemonGatewayController extends Controller
         }
 
         return [...$usage($other), 'at' => now()->getTimestamp(), 'top' => $top];
+    }
+
+    /**
+     * The jobs a report has news of, by id, fetched together. Each one shares the machine already loaded.
+     *
+     * @param  array<array-key, mixed>  $envelopes
+     * @return Collection<string, DaemonJob>
+     */
+    private static function reportedJobs(Machine $machine, array $envelopes): Collection
+    {
+        $ids = [];
+        foreach ($envelopes as $envelope) {
+            if (is_array($envelope) && ($envelope['kind'] ?? null) === 'job_update' && is_string($envelope['payload']['job_id'] ?? null)) {
+                $ids[] = $envelope['payload']['job_id'];
+            }
+        }
+        if ($ids === []) {
+            return new Collection;
+        }
+
+        return DaemonJob::query()->where('machine_id', $machine->id)->whereKey(array_values(array_unique($ids)))->get()
+            ->each(fn (DaemonJob $job) => $job->setRelation('machine', $machine))
+            ->keyBy('id');
     }
 
     public function closed(Request $request, string $uid): JsonResponse

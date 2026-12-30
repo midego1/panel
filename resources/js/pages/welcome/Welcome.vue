@@ -1,21 +1,12 @@
 <script setup lang="ts">
 import { Head, router } from '@inertiajs/vue3';
-import {
-    ArrowLeft,
-    Briefcase,
-    Check,
-    CodeXml,
-    Copy,
-    Eye,
-    LoaderCircle,
-    LockKeyhole,
-    Server,
-} from '@lucide/vue';
+import { ArrowLeft, Check, Copy, LoaderCircle, LockKeyhole } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { Component } from 'vue';
 import ExtensionSlot from '@/components/ExtensionSlot.vue';
 import ShellCommand from '@/components/workspace/ShellCommand.vue';
+import ServerosLogo from '@/components/dash/ServerosLogo.vue';
 import WelcomeBand from '@/components/welcome/WelcomeBand.vue';
 import { updateTheme } from '@/composables/useAppearance';
 import { track } from '@/lib/analytics';
@@ -71,48 +62,20 @@ const step = ref<Step>(
 );
 const stepIndex = computed(() => steps.indexOf(step.value));
 // "Setting up :workspace", split around the name so it can stand out in any language.
-const settingUp = trans('Setting up :workspace', { workspace: '\u0000' }).split(
-    '\u0000',
-);
 
-const segments: {
-    key: Segment;
-    icon: Component;
-    title: string;
-    body: string;
-}[] = [
-    {
-        key: 'own',
-        icon: CodeXml,
-        title: trans('My own apps and sites'),
-        body: trans('A product, side projects or a company’s servers'),
-    },
-    {
-        key: 'agency',
-        icon: Briefcase,
-        title: trans('Client sites'),
-        body: trans('An agency or freelancer looking after clients'),
-    },
-    {
-        key: 'hosting',
-        icon: Server,
-        title: trans('Hosting for customers'),
-        body: trans('VPS, game servers or web hosting you sell'),
-    },
-    {
-        key: 'exploring',
-        icon: Eye,
-        title: trans('Just looking around'),
-        body: trans('Trying it out on a test server'),
-    },
+const segments: { key: Segment; title: string }[] = [
+    { key: 'own', title: trans('My own apps and sites') },
+    { key: 'agency', title: trans('Client sites') },
+    { key: 'hosting', title: trans('Hosting for customers') },
+    { key: 'exploring', title: trans('Just looking around') },
 ];
 const serverBands: Servers[] = ['1', '2-5', '6-20', '20+'];
 
 // The band's picture for each step: real screens from the dashboard.
 const shots: { step: Step; src: string; shown: number }[] = [
-    { step: 'about', src: '/images/welcome/dashboard.webp', shown: 1200 },
-    { step: 'control', src: '/images/welcome/services.webp', shown: 690 },
-    { step: 'connect', src: '/images/welcome/machines.webp', shown: 1200 },
+    { step: 'about', src: '/images/welcome/dashboard.webp?v=2', shown: 1200 },
+    { step: 'control', src: '/images/welcome/services.webp?v=2', shown: 690 },
+    { step: 'connect', src: '/images/welcome/machines.webp?v=2', shown: 1200 },
 ];
 
 const busy = ref(false);
@@ -532,17 +495,7 @@ onBeforeUnmount(() =>
             class="flex min-w-0 flex-1 flex-col px-5 pt-6 pb-8 sm:px-8 sm:pt-7"
         >
             <header class="flex items-center justify-between gap-4">
-                <span class="flex items-center gap-[9px] text-white">
-                    <img
-                        src="/images/landing/serveros-logo.svg"
-                        alt=""
-                        class="size-[20px] object-contain"
-                    />
-                    <span
-                        class="text-[19px]/[22px] font-semibold tracking-[-0.03em]"
-                        >ServerOS</span
-                    >
-                </span>
+                <ServerosLogo class="w-[125px]! text-white" />
                 <button type="button" class="wl-quiet" @click="signOut">
                     {{ $t('Sign out') }}
                 </button>
@@ -553,35 +506,23 @@ onBeforeUnmount(() =>
             >
                 <div class="w-full max-w-[400px]">
                     <!-- Where they are: the workspace, and this step out of three -->
-                    <div class="mb-8">
-                        <div
-                            class="flex items-center justify-between gap-3 text-[12px]/4 text-(--wl-muted)"
-                        >
-                            <span class="min-w-0 truncate"
-                                >{{ settingUp[0]
-                                }}<span class="text-white">{{
-                                    workspace.name
-                                }}</span
-                                >{{ settingUp[1] }}</span
-                            >
-                            <span class="shrink-0 tabular-nums">
-                                {{
-                                    $t('Step :step of :total', {
-                                        step: String(stepIndex + 1),
-                                        total: String(steps.length),
-                                    })
-                                }}
-                            </span>
-                        </div>
-                        <div class="mt-2.5 flex gap-1.5" aria-hidden="true">
-                            <span
-                                v-for="(name, index) in steps"
-                                :key="name"
-                                class="wl-bar"
-                                :data-on="index <= stepIndex || undefined"
-                            />
-                        </div>
-                    </div>
+                    <p
+                        class="mb-6 flex items-center justify-between gap-3 text-[12px]/4 text-(--wl-muted)"
+                    >
+                        <span class="min-w-0 truncate">{{
+                            $t('Setting up :workspace', {
+                                workspace: workspace.name,
+                            })
+                        }}</span>
+                        <span class="shrink-0 tabular-nums">
+                            {{
+                                $t('Step :step of :total', {
+                                    step: String(stepIndex + 1),
+                                    total: String(steps.length),
+                                })
+                            }}
+                        </span>
+                    </p>
 
                     <!-- 1. What they run -->
                     <section v-if="step === 'about'" aria-labelledby="wl-about">
@@ -604,14 +545,14 @@ onBeforeUnmount(() =>
                             novalidate
                             @submit.prevent="saveAbout"
                         >
-                            <fieldset class="wl-card">
-                                <legend class="sr-only">
-                                    {{ $t('What are you running?') }}
-                                </legend>
+                            <div
+                                class="wl-choices grid-cols-2"
+                                role="radiogroup"
+                                aria-labelledby="wl-about"
+                            >
                                 <label
                                     v-for="option in segments"
                                     :key="option.key"
-                                    class="wl-option"
                                 >
                                     <input
                                         v-model="segment"
@@ -620,85 +561,58 @@ onBeforeUnmount(() =>
                                         :value="option.key"
                                         class="sr-only"
                                     />
-                                    <span class="wl-icon">
-                                        <component
-                                            :is="option.icon"
-                                            class="size-4"
-                                            aria-hidden="true"
-                                        />
-                                    </span>
-                                    <span class="min-w-0 flex-1">
-                                        <span class="wl-row-title">{{
-                                            option.title
-                                        }}</span>
-                                        <span class="wl-row-body">{{
-                                            option.body
-                                        }}</span>
-                                    </span>
-                                    <span class="wl-radio" aria-hidden="true" />
+                                    {{ option.title }}
                                 </label>
-                            </fieldset>
+                            </div>
 
-                            <div class="wl-card mt-3">
-                                <div
-                                    class="wl-row"
-                                    role="radiogroup"
-                                    aria-labelledby="wl-servers"
-                                >
-                                    <span
-                                        id="wl-servers"
-                                        class="text-[13px]/5 text-(--wl-soft)"
-                                        >{{ $t('How many servers') }}</span
-                                    >
-                                    <div class="wl-seg">
-                                        <label
-                                            v-for="band in serverBands"
-                                            :key="band"
-                                        >
-                                            <input
-                                                v-model="servers"
-                                                type="radio"
-                                                name="servers"
-                                                :value="band"
-                                                class="sr-only"
-                                            />
-                                            {{ band.replace('-', '–') }}
-                                        </label>
-                                    </div>
-                                </div>
-                                <div
-                                    class="wl-row"
-                                    role="radiogroup"
-                                    aria-labelledby="wl-team"
-                                >
-                                    <span
-                                        id="wl-team"
-                                        class="text-[13px]/5 text-(--wl-soft)"
-                                        >{{ $t('Who’ll use it') }}</span
-                                    >
-                                    <div class="wl-seg">
-                                        <label>
-                                            <input
-                                                v-model="team"
-                                                type="radio"
-                                                name="team"
-                                                :value="false"
-                                                class="sr-only"
-                                            />
-                                            {{ $t('Just me') }}
-                                        </label>
-                                        <label>
-                                            <input
-                                                v-model="team"
-                                                type="radio"
-                                                name="team"
-                                                :value="true"
-                                                class="sr-only"
-                                            />
-                                            {{ $t('A team') }}
-                                        </label>
-                                    </div>
-                                </div>
+                            <p id="wl-servers" class="wl-label">
+                                {{ $t('How many servers?') }}
+                            </p>
+                            <div
+                                class="wl-choices grid-cols-4"
+                                role="radiogroup"
+                                aria-labelledby="wl-servers"
+                            >
+                                <label v-for="band in serverBands" :key="band">
+                                    <input
+                                        v-model="servers"
+                                        type="radio"
+                                        name="servers"
+                                        :value="band"
+                                        class="sr-only"
+                                    />
+                                    {{ band.replace('-', '–') }}
+                                </label>
+                            </div>
+
+                            <p id="wl-team" class="wl-label">
+                                {{ $t('Who’ll use it?') }}
+                            </p>
+                            <div
+                                class="wl-choices grid-cols-2"
+                                role="radiogroup"
+                                aria-labelledby="wl-team"
+                            >
+                                <label>
+                                    <input
+                                        v-model="team"
+                                        type="radio"
+                                        name="team"
+                                        :value="false"
+                                        class="sr-only"
+                                    />
+                                    {{ $t('Just me') }}
+                                </label>
+                                <label>
+                                    <input
+                                        v-model="team"
+                                        type="radio"
+                                        name="team"
+                                        :value="true"
+                                        class="sr-only"
+                                    />
+                                    {{ $t('A team') }}
+                                </label>
                             </div>
 
                             <p
@@ -710,7 +624,7 @@ onBeforeUnmount(() =>
                             </p>
                             <button
                                 type="submit"
-                                class="wl-btn wl-btn-primary mt-6 w-full"
+                                class="wl-btn wl-btn-primary mt-8 w-full"
                                 :disabled="busy"
                             >
                                 <LoaderCircle
@@ -761,7 +675,7 @@ onBeforeUnmount(() =>
                                 <label
                                     v-for="item in switches"
                                     :key="item.key"
-                                    class="wl-row wl-row-switch cursor-pointer"
+                                    class="wl-row cursor-pointer"
                                 >
                                     <span class="min-w-0">
                                         <span class="wl-row-title">{{
@@ -795,7 +709,7 @@ onBeforeUnmount(() =>
 
                             <button
                                 type="submit"
-                                class="wl-btn wl-btn-primary mt-6 w-full"
+                                class="wl-btn wl-btn-primary mt-8 w-full"
                                 :disabled="busy"
                             >
                                 <LoaderCircle
@@ -860,7 +774,7 @@ onBeforeUnmount(() =>
 
                         <div v-else class="mt-6">
                             <div
-                                class="wl-seg wl-seg-full"
+                                class="wl-choices grid-cols-2"
                                 role="radiogroup"
                                 :aria-label="$t('How to connect')"
                             >
@@ -954,7 +868,7 @@ onBeforeUnmount(() =>
                             <!-- Provisioning API -->
                             <div v-else class="mt-3">
                                 <div
-                                    class="wl-card flex items-center gap-3 px-3.5 py-3"
+                                    class="wl-card flex items-center gap-3 py-3"
                                 >
                                     <p
                                         class="min-w-0 flex-1 text-[12px]/4"
@@ -1159,10 +1073,10 @@ onBeforeUnmount(() =>
 
 <style scoped>
 .welcome {
-    --wl-ground: #14131e;
-    --wl-surface: #1a1927;
-    --wl-sunk: #0f0e18;
-    --wl-royal: #4455d9;
+    --font-ui: 'Spline Sans', ui-sans-serif, system-ui, sans-serif;
+    --font-ui-mono: 'Spline Sans Mono', ui-monospace, monospace;
+    --wl-ground: #090915;
+    --wl-royal: #4c5ee6;
     --wl-muted: #8b8e98;
     --wl-soft: #b4b6c0;
     --wl-ok: #7ee2a8;
@@ -1246,7 +1160,7 @@ onBeforeUnmount(() =>
 }
 .wl-btn-secondary {
     color: #fff;
-    background: linear-gradient(to bottom, #262536, #1f1e2d);
+    background: linear-gradient(to bottom, #252537, #1e1e2e);
     border-color: #343349;
 }
 .wl-btn-sm {
@@ -1271,8 +1185,8 @@ onBeforeUnmount(() =>
 }
 @media (hover: hover) and (pointer: fine) {
     .wl-btn-primary:hover:not(:disabled) {
-        background: #5566e3;
-        border-color: #5566e3;
+        background: #6072f0;
+        border-color: #6072f0;
     }
     .wl-btn-secondary:hover:not(:disabled) {
         filter: brightness(1.12);
@@ -1290,42 +1204,67 @@ onBeforeUnmount(() =>
     outline-offset: 2px;
 }
 
-/* Progress */
-.wl-bar {
-    flex: 1 1 0%;
-    height: 3px;
-    border-radius: 999px;
-    background: rgb(255 255 255 / 0.1);
-    transition: background-color 300ms var(--wl-ease);
+/* One kind of choice on every step: a plain button that turns blue when picked */
+.wl-choices {
+    display: grid;
+    gap: 8px;
 }
-.wl-bar[data-on] {
-    background: #6d7cf0;
+.wl-choices > label {
+    display: grid;
+    place-items: center;
+    min-height: 44px;
+    padding: 6px 10px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+    letter-spacing: -0.01em;
+    text-align: center;
+    color: var(--wl-soft);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.11);
+    cursor: pointer;
+    transition:
+        color 150ms var(--wl-ease),
+        background-color 150ms var(--wl-ease),
+        box-shadow 150ms var(--wl-ease);
+}
+.wl-choices > label:has(:checked) {
+    color: #fff;
+    background: rgb(76 94 230 / 0.22);
+    box-shadow: inset 0 0 0 1.5px #6d7cf0;
+}
+.wl-choices > label:has(:focus-visible) {
+    outline: 2px solid var(--wl-muted);
+    outline-offset: 2px;
+}
+@media (hover: hover) and (pointer: fine) {
+    .wl-choices > label:hover:not(:has(:checked)) {
+        color: #fff;
+        box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.24);
+    }
+}
+.wl-label {
+    margin: 28px 0 10px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+    letter-spacing: -0.01em;
 }
 
-/* Cards on the navy: a raised surface, rows split by hairlines */
+/* Rows on the page itself, split by hairlines */
 .wl-card {
     min-width: 0;
-    overflow: hidden;
-    border-radius: 10px;
-    background: var(--wl-surface);
-    box-shadow:
-        inset 0 0 0 0.5px rgb(255 255 255 / 0.1),
-        0 1px 2px rgb(0 0 0 / 0.35);
+    border-block: 1px solid rgb(255 255 255 / 0.09);
 }
-.wl-card > :not(legend) + :not(legend) {
-    border-top: 0.5px solid rgb(255 255 255 / 0.07);
+.wl-card > * + * {
+    border-top: 1px solid rgb(255 255 255 / 0.09);
 }
 .wl-row {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px 16px;
-    padding: 10px 10px 10px 14px;
-}
-.wl-row-switch {
-    flex-wrap: nowrap;
-    padding-right: 14px;
+    gap: 16px;
+    padding-block: 14px;
 }
 .wl-row-title {
     display: block;
@@ -1340,126 +1279,6 @@ onBeforeUnmount(() =>
     font-size: 12px;
     line-height: 16px;
     color: var(--wl-muted);
-}
-
-/* What they run: one row each, picked like a radio */
-.wl-option {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 11px 14px 11px 12px;
-    cursor: pointer;
-    transition: background-color 150ms var(--wl-ease);
-}
-.wl-option:has(:checked) {
-    background: rgb(68 85 217 / 0.14);
-}
-.wl-option:has(:focus-visible) {
-    outline: 2px solid var(--wl-muted);
-    outline-offset: -2px;
-}
-.wl-icon {
-    display: grid;
-    flex-shrink: 0;
-    place-items: center;
-    width: 30px;
-    height: 30px;
-    border-radius: 8px;
-    color: var(--wl-muted);
-    background: #222132;
-    box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.1);
-    transition:
-        color 150ms var(--wl-ease),
-        background-color 150ms var(--wl-ease);
-}
-.wl-option:has(:checked) .wl-icon {
-    color: #fff;
-    background: var(--wl-royal);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16);
-}
-.wl-radio {
-    position: relative;
-    flex-shrink: 0;
-    width: 16px;
-    height: 16px;
-    border-radius: 999px;
-    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.22);
-    transition: background-color 150ms var(--wl-ease);
-}
-.wl-radio::after {
-    content: '';
-    position: absolute;
-    inset: 5px;
-    border-radius: 999px;
-    background: #fff;
-    scale: 0;
-    transition: scale 200ms var(--wl-ease);
-}
-.wl-option:has(:checked) .wl-radio {
-    background: var(--wl-royal);
-    box-shadow: none;
-}
-.wl-option:has(:checked) .wl-radio::after {
-    scale: 1;
-}
-
-/* Segmented control: a well, with the choice raised in it */
-.wl-seg {
-    display: inline-flex;
-    gap: 2px;
-    padding: 2px;
-    border-radius: 9px;
-    background: var(--wl-sunk);
-    box-shadow:
-        inset 0 0 0 0.5px rgb(255 255 255 / 0.08),
-        inset 0 1px 2px rgb(0 0 0 / 0.45);
-}
-.wl-seg-full {
-    display: flex;
-    width: 100%;
-}
-.wl-seg-full > label {
-    flex: 1 1 0%;
-}
-.wl-seg > label {
-    display: grid;
-    place-items: center;
-    height: 28px;
-    min-width: 38px;
-    padding-inline: 10px;
-    border-radius: 7px;
-    font-size: 12px;
-    line-height: 16px;
-    color: var(--wl-muted);
-    white-space: nowrap;
-    cursor: pointer;
-    transition: color 150ms var(--wl-ease);
-}
-.wl-seg > label:has(:checked) {
-    color: #fff;
-    background: linear-gradient(to bottom, #2c2b3e, #252434);
-    box-shadow:
-        inset 0 0 0 0.5px #3a3950,
-        inset 0 1px 0 rgb(255 255 255 / 0.06),
-        0 1px 2px rgb(0 0 0 / 0.4);
-}
-.wl-seg > label:has(:focus-visible) {
-    outline: 2px solid var(--wl-muted);
-    outline-offset: 1px;
-}
-@media (hover: hover) and (pointer: fine) {
-    .wl-option:hover:not(:has(:checked)) {
-        background: rgb(255 255 255 / 0.025);
-    }
-    .wl-seg > label:hover {
-        color: #fff;
-    }
-}
-@media (pointer: coarse) {
-    .wl-seg > label {
-        height: 40px;
-        font-size: 14px;
-    }
 }
 
 /* Switch */
@@ -1508,10 +1327,8 @@ onBeforeUnmount(() =>
 .wl-well {
     overflow: hidden;
     border-radius: 10px;
-    background: var(--wl-sunk);
-    box-shadow:
-        inset 0 0 0 0.5px rgb(255 255 255 / 0.1),
-        inset 0 1px 2px rgb(0 0 0 / 0.45);
+    background: #10101c;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.11);
 }
 .wl-well-foot {
     display: flex;
@@ -1527,7 +1344,7 @@ onBeforeUnmount(() =>
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 11px 10px 11px 14px;
+    padding-block: 13px;
     color: #fff;
 }
 .wl-stage[data-state='idle'] {
@@ -1563,10 +1380,10 @@ onBeforeUnmount(() =>
     overflow: hidden;
     border: 1px solid rgb(255 255 255 / 0.16);
     border-right: 0;
-    background: #181818;
+    background: #161625;
     box-shadow:
-        0 1px 2px rgb(20 19 30 / 0.5),
-        0 32px 80px -24px rgb(20 19 30 / 0.85);
+        0 1px 2px rgb(9 9 21 / 0.5),
+        0 32px 80px -24px rgb(9 9 21 / 0.85);
     opacity: 0;
     translate: 0 12px;
     transition:

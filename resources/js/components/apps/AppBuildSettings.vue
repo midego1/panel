@@ -21,6 +21,7 @@ import DashUnitField from '@/components/dash/DashUnitField.vue';
 import DashTray from '@/components/dash/DashTray.vue';
 import FieldSelect from '@/components/machines/settings/FieldSelect.vue';
 import type { FieldOption } from '@/components/machines/settings/FieldSelect.vue';
+import { runtimeOptions } from '@/components/deploy/runtimes';
 import SettingsRow from '@/components/machines/settings/SettingsRow.vue';
 import { describe, errorMessage } from '@/lib/errors';
 import { toast } from '@/lib/toast';
@@ -60,10 +61,12 @@ type Draft = {
     healthStatus: string;
     startPeriod: string;
     volumes: { name: string; path: string; read_only?: boolean }[];
+    overlap: boolean;
     releaseCommand: string;
     postDeployCommand: string;
     submodules: boolean;
     lfs: boolean;
+    versions: Record<string, string>;
 };
 
 function draftOf(build: BuildSettings): Draft {
@@ -87,10 +90,12 @@ function draftOf(build: BuildSettings): Draft {
                 : String(build.health.expectedStatus),
         startPeriod: String(build.health.startPeriodSecs),
         volumes: build.volumes.map((volume) => ({ ...volume })),
+        overlap: build.overlap,
         releaseCommand: build.releaseCommand ?? '',
         postDeployCommand: build.postDeployCommand ?? '',
         submodules: build.submodules,
         lfs: build.lfs,
+        versions: { ...build.versions },
     };
 }
 
@@ -173,8 +178,17 @@ const changes = computed<Record<string, unknown>>(() => {
     if (JSON.stringify(volumes) !== JSON.stringify(was.volumes)) {
         out.volumes = volumes;
     }
+    if (now.overlap !== was.overlap) out.overlap = now.overlap;
     if (now.submodules !== was.submodules) out.submodules = now.submodules;
     if (now.lfs !== was.lfs) out.lfs = now.lfs;
+    const versions = Object.fromEntries(
+        Object.entries(now.versions).filter(
+            ([key, version]) => version !== was.versions[key],
+        ),
+    );
+    if (now.method === 'template' && Object.keys(versions).length) {
+        out.versions = versions;
+    }
 
     return out;
 });
@@ -318,10 +332,25 @@ function volumeError(index: number): string | null {
     );
 }
 
+/** The live version is stopped before a new one starts: both would write to its volumes. */
+const pauses = computed(
+    () =>
+        props.deploy.stopsForVolumes &&
+        method.value !== 'compose' &&
+        !draft.value.overlap &&
+        draft.value.volumes.some((volume) => !volume.read_only),
+);
+
 /* Saving deploys again. */
 const what = computed(() => {
     const live = shortSha(props.deploy.liveCommit);
     const app = props.deploy.service;
+    if (pauses.value) {
+        return trans(
+            'Saving deploys :app again with these settings. It’s down while the new version starts, because the two can’t write to its volumes at once.',
+            { app },
+        );
+    }
     if (isImage.value) {
         return trans(
             'Saving pulls :image again and starts :app with these settings. The live version keeps serving until the new one is healthy.',
@@ -476,6 +505,22 @@ const group =
                     />
                 </div>
             </SettingsRow>
+            <template v-if="method === 'template'">
+                <SettingsRow
+                    v-for="runtime in deploy.runtimes ?? []"
+                    :key="runtime.key"
+                    :label="$t(':name version', { name: runtime.label })"
+                    :error="errors[`versions.${runtime.key}`]"
+                    :stack="narrow"
+                >
+                    <FieldSelect
+                        v-model="draft.versions[runtime.key]"
+                        :options="runtimeOptions(runtime)"
+                        :label="$t(':name version', { name: runtime.label })"
+                        :disabled="!editable"
+                    />
+                </SettingsRow>
+            </template>
             <SettingsRow
                 v-if="show.image"
                 :label="$t('Image')"
@@ -696,9 +741,13 @@ const group =
                 :label="$t('Check it answers before switching over')"
                 :hint="
                     draft.healthEnabled
-                        ? $t(
-                              'A new version only takes over once it answers. Until then the live one keeps serving.',
-                          )
+                        ? pauses
+                            ? $t(
+                                  'A new version has to answer. If it doesn’t, the old one is started again.',
+                              )
+                            : $t(
+                                  'A new version only takes over once it answers. Until then the live one keeps serving.',
+                              )
                         : $t(
                               'Off: a new version takes over once its container keeps running.',
                           )
@@ -899,6 +948,27 @@ const group =
                     </div>
                 </SettingsRow>
 
+                <SettingsRow
+                    v-if="!deploy.isDatabase || draft.overlap"
+                    :label="$t('Keep the old version running')"
+                    :hint="
+                        deploy.stopsForVolumes
+                            ? $t(
+                                  'An app that writes to a volume stops before its new version starts, so the two never write at once. Turn this on if both can, like a site that keeps uploads. Never for a database: it loses data.',
+                              )
+                            : $t(
+                                  'This machine’s daemon keeps both running until it updates. After that, an app that writes to a volume stops before its new version starts, unless this is on. Never turn it on for a database: it loses data.',
+                              )
+                    "
+                    :error="errors.overlap"
+                >
+                    <DashSwitch
+                        v-model="draft.overlap"
+                        :label="$t('Keep the old version running')"
+                        :disabled="!editable || old"
+                    />
+                </SettingsRow>
+
                 <h3 :class="group">{{ $t('Commands') }}</h3>
                 <SettingsRow
                     :label="$t('Before it serves')"
@@ -981,7 +1051,9 @@ const group =
             v-if="dirty && canManage"
             class="dash-card sticky bottom-4 z-10 flex flex-wrap items-center gap-x-4 gap-y-2 px-[18px] py-3 shadow-lg"
         >
-            <p class="min-w-0 flex-1 text-[12.5px]/[18px] text-fg-secondary">
+            <p
+                class="min-w-0 flex-1 text-[12.5px]/[18px] text-fg-secondary max-sm:basis-full"
+            >
                 <span
                     v-if="errorSummary"
                     class="block text-status-down"

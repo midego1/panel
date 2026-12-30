@@ -5,6 +5,7 @@ namespace App\Support\Deploys;
 use App\Models\Machine;
 use App\Support\DaemonJobQueue;
 use App\Support\ServiceTemplates\RepositoryDetector;
+use App\Support\ServiceTemplates\Runtimes;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -60,6 +61,8 @@ final class BuildSettings
 
     public const int MAX_VOLUMES = 20;
 
+    public const string NO_OVERLAP = 'This is a database, and two running on the same files lose data. It has to stop before a new version starts.';
+
     /** @var array{enabled: bool, path: string, expected_status: int, timeout_secs: int, retries: int, start_period_secs: int, interval_secs: int|null} */
     public const array CUSTOM_HEALTH = ['enabled' => true, 'path' => '/', 'expected_status' => 0, 'timeout_secs' => 10, 'retries' => 5, 'start_period_secs' => 60, 'interval_secs' => 3];
 
@@ -67,6 +70,8 @@ final class BuildSettings
      * @param  array{enabled: bool, path: string, expected_status: int, timeout_secs: int, retries: int, start_period_secs: int, interval_secs: int|null}  $health
      * @param  list<array{name: string, path: string, read_only?: bool}>  $volumes
      * @param  array<string, array{build: bool, runtime: bool}>  $flags  each setting's switches, by name
+     * @param  array<string, string>  $versions  the languages a template's Dockerfile builds on, by Runtimes key
+     * @param  bool  $overlap  whether two versions may write to its volumes at once, so the live one keeps running while a new one starts
      */
     public function __construct(
         public string $method,
@@ -87,6 +92,8 @@ final class BuildSettings
         public bool $lfs = true,
         public ?string $network = null,
         public array $flags = [],
+        public array $versions = [],
+        public bool $overlap = false,
     ) {}
 
     /**
@@ -128,10 +135,12 @@ final class BuildSettings
             $prefix.'volumes.*.name' => ['required', 'string', 'regex:'.self::VOLUME_NAME_PATTERN, 'distinct'],
             $prefix.'volumes.*.path' => ['required', 'string', 'max:500', 'regex:'.self::VOLUME_PATH_PATTERN, 'distinct'],
             $prefix.'volumes.*.read_only' => ['sometimes', 'boolean'],
+            $prefix.'overlap' => ['sometimes', 'boolean'],
             $prefix.'release_command' => ['sometimes', ...$command],
             $prefix.'post_deploy_command' => ['sometimes', ...$command],
             $prefix.'submodules' => ['sometimes', 'boolean'],
             $prefix.'lfs' => ['sometimes', 'boolean'],
+            ...Runtimes::rules($prefix.'versions'),
         ];
     }
 
@@ -150,6 +159,7 @@ final class BuildSettings
             $prefix.'volumes.*.name.distinct' => 'Two volumes have that name.',
             $prefix.'volumes.*.path.regex' => 'Give a folder in the container, like /data.',
             $prefix.'volumes.*.path.distinct' => 'Two volumes go to that folder.',
+            ...Runtimes::messages($prefix.'versions'),
         ];
     }
 
@@ -213,6 +223,8 @@ final class BuildSettings
             lfs: (bool) ($build['lfs'] ?? true),
             network: $text($spec['network'] ?? null),
             flags: self::flagsOf($spec),
+            versions: $method === self::TEMPLATE ? Runtimes::in(self::map($spec['files'] ?? null)) : [],
+            overlap: ($spec['overlap'] ?? false) === true,
         );
     }
 
@@ -291,13 +303,23 @@ final class BuildSettings
                 'read_only' => ! empty($v['read_only']) ? true : null,
             ], fn ($val) => $val !== null), $data['volumes']));
         }
-        foreach (['submodules', 'lfs'] as $key) {
+        foreach (['submodules', 'lfs', 'overlap'] as $key) {
             if (array_key_exists($key, $data)) {
                 $next->{$key} = (bool) $data[$key];
             }
         }
 
+        // Only the languages the template builds on: a version for another one changes nothing.
+        foreach (is_array($data['versions'] ?? null) ? $data['versions'] : [] as $key => $version) {
+            if (isset($this->versions[$key]) && is_string($version) && $version !== '') {
+                $next->versions[$key] = $version;
+            }
+        }
+
         // Fields that only mean something for one method are dropped with it.
+        if ($next->method !== self::TEMPLATE) {
+            $next->versions = [];
+        }
         if ($next->method !== self::RAILPACK) {
             $next->installCommand = $next->buildCommand = $next->startCommand = null;
         }
@@ -306,6 +328,9 @@ final class BuildSettings
         }
         if ($next->method === self::DOCKERFILE) {
             $next->dockerfile ??= 'Dockerfile';
+        }
+        if ($next->method === self::COMPOSE) {
+            $next->overlap = false;
         }
 
         return $next;
@@ -394,6 +419,9 @@ final class BuildSettings
         if (! $hasRepo && $this->method !== self::IMAGE) {
             $errors[$prefix.'method'] = 'This app runs a prebuilt image, so there’s no code to build. Deploy the repository as a new app instead.';
         }
+        if ($this->overlap && $this->method === self::IMAGE && $this->image !== null && AppScaling::isDatabaseImage($this->image)) {
+            $errors[$prefix.'overlap'] = self::NO_OVERLAP;
+        }
         if (in_array($this->method, [self::COMPOSE, self::IMAGE], true) && $this->baseDir !== null) {
             $errors[$prefix.'base_dir'] = $this->method === self::COMPOSE ? 'A Compose file is named by its path instead: leave the folder empty.' : 'An image has no folder to build from: leave it empty.';
         }
@@ -426,7 +454,7 @@ final class BuildSettings
      */
     public function apply(array $spec, bool $new): array
     {
-        unset($spec['build'], $spec['volumes'], $spec['release_command'], $spec['post_deploy_command'], $spec['network']);
+        unset($spec['build'], $spec['volumes'], $spec['overlap'], $spec['release_command'], $spec['post_deploy_command'], $spec['network']);
         $files = self::map($spec['files'] ?? null);
 
         switch ($this->method) {
@@ -448,6 +476,7 @@ final class BuildSettings
             case self::TEMPLATE:
                 unset($spec['compose_file']);
                 $spec['dockerfile'] ??= '.serveros/Dockerfile';
+                $files = Runtimes::apply($files, $this->versions);
                 break;
             default:
                 unset($spec['compose_file']);
@@ -488,6 +517,11 @@ final class BuildSettings
                 }
                 if ($this->volumes !== []) {
                     $spec['volumes'] = $this->volumes;
+                }
+                // Daemons before daemon.overlap_since always overlap, so
+                // one that leaves this field out does what it asks for.
+                if ($this->overlap) {
+                    $spec['overlap'] = true;
                 }
             }
             if ($this->releaseCommand !== null) {
@@ -667,11 +701,13 @@ final class BuildSettings
                 'intervalSecs' => $this->health['interval_secs'],
             ],
             'volumes' => $this->volumes,
+            'overlap' => $this->overlap,
             'releaseCommand' => $this->releaseCommand,
             'postDeployCommand' => $this->postDeployCommand,
             'submodules' => $this->submodules,
             'lfs' => $this->lfs,
             'network' => $this->network,
+            'versions' => $this->versions,
             'variables' => array_map(fn (string $name, array $flags) => [
                 'name' => $name,
                 'build' => $flags['build'],

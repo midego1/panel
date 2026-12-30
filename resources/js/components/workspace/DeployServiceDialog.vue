@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Check, LoaderCircle } from '@lucide/vue';
+import { ArrowUpRight, ArrowLeft, Check, LoaderCircle } from '@lucide/vue';
 import { usePage } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
 import {
@@ -48,6 +48,8 @@ import type {
     GitHubRepositories,
     GitLabRepositories,
 } from '@/components/deploy/RepoList.vue';
+import RuntimePickers from '@/components/deploy/RuntimePickers.vue';
+import type { Runtime } from '@/components/deploy/runtimes';
 import ScanSummary from '@/components/deploy/ScanSummary.vue';
 import type { ScanDetection } from '@/components/deploy/ScanSummary.vue';
 import {
@@ -86,7 +88,6 @@ import { describe, errorMessage } from '@/lib/errors';
 import {
     SolarCircleAlert as CircleAlert,
     SolarCopy as Copy,
-    SolarLockKeyhole as LockKeyhole,
 } from '@/lib/solarIcons';
 import { toast } from '@/lib/toast';
 import { onWorkspace, workspacePath } from '@/lib/workspaceRoute';
@@ -129,6 +130,8 @@ export type ServiceTemplate = {
     compose?: string | null;
     notes: string | null;
     env: TemplateField[];
+    /** The languages it builds on, with the versions to pick from. */
+    runtimes?: Runtime[];
 };
 
 type DeployResult = {
@@ -201,9 +204,7 @@ function request(url: string, body?: unknown): Promise<Response> {
 const sleep = (ms: number) =>
     new Promise((resolve) => window.setTimeout(resolve, ms));
 
-const step = ref<'pick' | 'destination' | 'configure' | 'follow' | 'done'>(
-    'pick',
-);
+const step = ref<'pick' | 'destination' | 'configure' | 'follow'>('pick');
 
 // The machine it deploys to, and what its daemon can do.
 const target = ref(props.machineId);
@@ -239,6 +240,8 @@ const canUseExternalProxy = ref(false);
 const canChooseHttps = ref(false);
 // Like 203-0-113-5.sslip.io: names under it resolve to the machine's public address.
 const freeAddress = ref<string | null>(null);
+// Whether the machine has a proxy to serve one, with ports 80 and 443 to itself.
+const canServeDomain = ref(true);
 
 // The catalogue.
 const query = ref('');
@@ -1018,7 +1021,7 @@ const form = ref({
     branch: null as string | null,
     base_dir: '',
     compose_file: '',
-    php: '',
+    versions: {} as Record<string, string>,
     domain: '',
     wildcard: false,
     proxy: '',
@@ -1067,11 +1070,7 @@ const showFlags = computed(
         ['railpack', 'dockerfile', 'template'].includes(method.value),
 );
 const offersFree = computed(
-    () =>
-        Boolean(selected.value?.web) &&
-        isAppLike.value &&
-        canDeployBuild.value &&
-        freeAddress.value !== null,
+    () => selected.value !== null && offersFreeFor(selected.value),
 );
 const buildOptions = computed(() => ({
     canDeployBuild: canDeployBuild.value,
@@ -1144,10 +1143,12 @@ async function loadTaken(): Promise<void> {
             docker?: { installed: boolean | null; canInstall: boolean };
             domains?: { domain: string; app: string }[];
             freeAddress?: string | null;
+            canServeDomain?: boolean;
             machines?: DeployMachine[];
         };
         taken.value = { services: body.services, ports: body.ports };
         freeAddress.value = body.freeAddress ?? null;
+        canServeDomain.value = body.canServeDomain ?? true;
         machineProxy.value = body.proxy ?? null;
         canChooseProxy.value = Boolean(body.canChooseProxy);
         canChooseHttps.value = Boolean(body.canChooseHttps);
@@ -1284,8 +1285,19 @@ function applyTemplate(template: ServiceTemplate): void {
         : '';
     // A Compose file is named by its path from the root instead.
     form.value.base_dir = template.compose ? '' : (found?.baseDir ?? '');
-    form.value.php =
-        found?.php && found.template === template.slug ? found.php : '';
+    form.value.versions = Object.fromEntries(
+        (template.runtimes ?? []).map((runtime) => {
+            const asked =
+                runtime.version === '' ? '' : found?.versions?.[runtime.key];
+
+            return [
+                runtime.key,
+                runtime.versions.some((v) => v.value === asked)
+                    ? asked!
+                    : runtime.version,
+            ];
+        }),
+    );
     // Looking at another branch or folder keeps what was typed in.
     if (!same) form.value.env = templateEnv(template);
     const path =
@@ -1300,18 +1312,56 @@ function applyTemplate(template: ServiceTemplate): void {
     };
     if (offersFreeFor(template)) {
         addressMode.value =
-            methodOf(template) === 'compose' && form.value.port === ''
+            (methodOf(template) === 'compose' && form.value.port === '') ||
+            keepsPrivate(template)
                 ? 'none'
                 : 'free';
     }
     errors.value = {};
 }
 
+// Railpack is offered every language it takes: only the one it found applies.
+const runtimes = computed<Runtime[]>(() =>
+    (selected.value?.runtimes ?? []).filter(
+        (runtime) =>
+            !runtime.language ||
+            (fromScan.value &&
+                runtime.language === detection.value?.railpack?.language),
+    ),
+);
+
+/** The versions that aren't the template's own, sent along with the build. */
+function withVersions(
+    payload: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+    const versions = Object.fromEntries(
+        runtimes.value
+            .map((r) => [r.key, form.value.versions[r.key] ?? ''] as const)
+            .filter(
+                ([key, version]) =>
+                    version !== '' &&
+                    version !==
+                        runtimes.value.find((r) => r.key === key)?.version,
+            ),
+    );
+
+    return Object.keys(versions).length ? { ...payload, versions } : payload;
+}
+
+/** A ready-made service that would only be turned down for asking: nothing here can serve an address. */
+function keepsPrivate(template: ServiceTemplate): boolean {
+    return (
+        template.kind !== 'app' &&
+        template.kind !== 'image' &&
+        !canServeDomain.value
+    );
+}
+
 function offersFreeFor(template: ServiceTemplate): boolean {
     return (
         template.web &&
-        (template.kind === 'app' || template.kind === 'image') &&
-        canDeployBuild.value &&
+        (canDeployBuild.value ||
+            (template.kind !== 'app' && template.kind !== 'image')) &&
         freeAddress.value !== null
     );
 }
@@ -1355,7 +1405,7 @@ function choose(
         branch: from?.branch ?? null,
         base_dir: from?.baseDir ?? '',
         compose_file: '',
-        php: '',
+        versions: {},
         domain: '',
         wildcard: false,
         proxy: '',
@@ -1658,7 +1708,6 @@ async function deploy(): Promise<void> {
                     code && !template.compose
                         ? form.value.base_dir || null
                         : null,
-                php: code && form.value.php ? form.value.php : null,
                 domain,
                 wildcard: Boolean(
                     domain &&
@@ -1690,11 +1739,13 @@ async function deploy(): Promise<void> {
                     : {}),
                 ...(isAppLike.value
                     ? {
-                          build: buildPayload(
-                              build.value,
-                              method.value,
-                              healthDefaults.value,
-                              buildOptions.value,
+                          build: withVersions(
+                              buildPayload(
+                                  build.value,
+                                  method.value,
+                                  healthDefaults.value,
+                                  buildOptions.value,
+                              ),
                           ),
                       }
                     : {}),
@@ -1737,9 +1788,9 @@ async function deploy(): Promise<void> {
         }
 
         result.value = { ...(body as DeployResult), machineId };
-        followJob.value = result.value.appUrl ? result.value.jobId : null;
+        followJob.value = result.value.jobId;
         followed.value = null;
-        step.value = followJob.value ? 'follow' : 'done';
+        step.value = 'follow';
         emit('deployed', result.value);
     } catch (cause) {
         errors.value = { form: errorMessage(cause) };
@@ -1752,6 +1803,17 @@ const result = ref<DeployResult | null>(null);
 const followJob = ref<string | null>(null);
 const followed = ref<FollowedJob | null>(null);
 const copied = ref<string | null>(null);
+
+const placeUrl = computed(() => {
+    const url = onWorkspace(
+        machinesRoutes.show({
+            workspace: page.props.workspace.slug,
+            machine: result.value?.machineId ?? target.value,
+        }),
+    ).url;
+
+    return `${url}/services`;
+});
 
 const followState = computed(() => {
     const state = followed.value?.state;
@@ -1791,6 +1853,14 @@ watch(canDeployBuild, (now) => {
         build.value.health = { ...healthDefaults.value, path: health.path };
     }
     if (form.value.port === '' && !now) form.value.port = template.port;
+});
+
+watch([canServeDomain, target], () => {
+    const template = selected.value;
+    if (step.value !== 'configure' || !template) return;
+    if (addressMode.value === 'free' && keepsPrivate(template)) {
+        addressMode.value = 'none';
+    }
 });
 
 function onDragEnter(): void {
@@ -1859,7 +1929,7 @@ watch(
                 class="fixed inset-0 z-50 bg-black/[0.62] backdrop-blur-[3px] data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0"
             />
             <DialogContent
-                class="workspace-panel fixed top-1/2 left-1/2 z-50 flex h-[min(680px,calc(100dvh-2rem))] w-[min(920px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-clip rounded-[12px] border-[0.5px] border-[#e2e2e2] bg-white font-ui text-fg-primary shadow-[0_24px_48px_-12px_rgb(0_0_0/0.25),0_1px_2px_rgb(0_0_0/0.1)] outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.98] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.98] dark:border-[#2c2c2c] dark:bg-[#161616] dark:shadow-[0_24px_48px_-12px_rgb(0_0_0/0.55),0_1px_2px_rgb(0_0_0/0.5)]"
+                class="workspace-panel fixed top-1/2 left-1/2 z-50 flex h-[min(680px,calc(100dvh-2rem))] w-[min(920px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-clip rounded-[12px] border-[0.5px] border-(color:--light-e2) bg-white font-ui text-fg-primary shadow-[0_24px_48px_-12px_rgb(0_0_0/0.25),0_1px_2px_rgb(0_0_0/0.1)] outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.98] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.98] dark:border-(color:--dark-2c) dark:bg-(color:--dark-16) dark:shadow-[0_24px_48px_-12px_rgb(0_0_0/0.55),0_1px_2px_rgb(0_0_0/0.5)]"
                 @open-auto-focus.prevent="focusFirst"
             >
                 <input
@@ -1883,7 +1953,7 @@ watch(
 
                 <!-- Header -->
                 <header
-                    class="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-3 border-b-[0.5px] border-[#e8e8e8] py-[18px] pr-[18px] pl-5 dark:border-[#262626]"
+                    class="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-3 border-b-[0.5px] border-(color:--light-e8) py-[18px] pr-[18px] pl-5 dark:border-(color:--dark-26)"
                 >
                     <button
                         v-if="step === 'configure' || step === 'destination'"
@@ -1899,20 +1969,16 @@ watch(
                     <span
                         class="flex size-[38px] shrink-0 items-center justify-center rounded-[7px] shadow-[0_1px_2px_rgb(0_0_0/0.08),0_0_0_0.5px_rgb(0_0_0/0.08)] dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.06),0_3px_6px_-2px_rgb(0_0_0/0.35),0_1px_1.5px_rgb(0_0_0/0.55)]"
                         :class="
-                            step === 'done' ||
-                            (step === 'follow' && followState === 'live')
+                            step === 'follow' && followState === 'live'
                                 ? 'bg-[#3ec46d]/15 text-[#3ec46d]'
                                 : step === 'follow' && followState === 'failed'
                                   ? 'bg-status-down/12 text-status-down'
-                                  : 'bg-[#f2f2f2] text-fg-tertiary dark:bg-[#222]'
+                                  : 'bg-(color:--light-f2) text-fg-tertiary dark:bg-(color:--dark-22)'
                         "
                         aria-hidden="true"
                     >
                         <svg
-                            v-if="
-                                step === 'done' ||
-                                (step === 'follow' && followState === 'live')
-                            "
+                            v-if="step === 'follow' && followState === 'live'"
                             viewBox="0 0 24 24"
                             class="size-[18px]"
                             fill="none"
@@ -1996,18 +2062,6 @@ watch(
                                             })
                                 }}
                             </template>
-                            <template v-else-if="step === 'done' && result">
-                                {{
-                                    result.commit
-                                        ? $t('Deploying :service at :commit', {
-                                              service: form.service,
-                                              commit: result.commit.slice(0, 7),
-                                          })
-                                        : $t('Deploying :service', {
-                                              service: form.service,
-                                          })
-                                }}
-                            </template>
                             <template v-else-if="isOwnCode">{{
                                 $t('Deploy your code')
                             }}</template>
@@ -2044,13 +2098,6 @@ watch(
                                           })
                                 }}
                             </template>
-                            <template v-else-if="step === 'done'">
-                                {{
-                                    $t(
-                                        'Follow it in the Deployments tab. The first deploy pulls images, so give it a minute.',
-                                    )
-                                }}
-                            </template>
                             <template v-else-if="isOwnCode">
                                 {{
                                     $t(
@@ -2077,7 +2124,7 @@ watch(
                     </div>
                     <label
                         v-if="step === 'pick'"
-                        class="order-last flex h-[34px] w-full items-center gap-2 rounded-[6px] border-[0.5px] border-[#dcdcdc] bg-[#f5f5f5] px-2.5 shadow-[inset_0_1px_2px_rgb(0_0_0/0.06)] focus-within:border-[#a3a3a3] sm:order-none sm:w-[272px] dark:border-[#2a2a2a] dark:bg-[#101010] dark:shadow-[inset_0_1px_2px_rgb(0_0_0/0.5)] dark:focus-within:border-[#4a4a4a]"
+                        class="order-last flex h-[34px] w-full items-center gap-2 rounded-[6px] border-[0.5px] border-(color:--light-dc) bg-(color:--light-f5) px-2.5 shadow-[inset_0_1px_2px_rgb(0_0_0/0.06)] focus-within:border-[#a3a3a3] sm:order-none sm:w-[272px] dark:border-(color:--dark-2a) dark:bg-(color:--dark-10) dark:shadow-[inset_0_1px_2px_rgb(0_0_0/0.5)] dark:focus-within:border-(color:--dark-4a)"
                     >
                         <FilledIcon
                             name="search-fill"
@@ -2106,7 +2153,7 @@ watch(
                         />
                     </label>
                     <kbd
-                        class="hidden shrink-0 rounded-[5px] border-[0.5px] border-[#dcdcdc] bg-[#f7f7f7] px-[7px] py-0.5 font-ui-mono text-[11px]/4 text-fg-tertiary shadow-[0_1px_1.5px_rgb(0_0_0/0.08)] sm:block dark:border-[#333] dark:bg-[#1f1f1f] dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.05),0_1px_1.5px_rgb(0_0_0/0.5)]"
+                        class="hidden shrink-0 rounded-[5px] border-[0.5px] border-(color:--light-dc) bg-(color:--light-f7) px-[7px] py-0.5 font-ui-mono text-[11px]/4 text-fg-tertiary shadow-[0_1px_1.5px_rgb(0_0_0/0.08)] sm:block dark:border-(color:--dark-33) dark:bg-(color:--dark-1f) dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.05),0_1px_1.5px_rgb(0_0_0/0.5)]"
                         aria-hidden="true"
                         >Esc</kbd
                     >
@@ -2118,7 +2165,7 @@ watch(
                     class="flex min-h-0 flex-1 flex-col sm:flex-row"
                 >
                     <div
-                        class="flex shrink-0 gap-1 overflow-x-auto border-b-[0.5px] border-[#e8e8e8] px-3 py-2 sm:hidden dark:border-[#262626]"
+                        class="flex shrink-0 gap-1 overflow-x-auto border-b-[0.5px] border-(color:--light-e8) px-3 py-2 sm:hidden dark:border-(color:--dark-26)"
                         role="group"
                         :aria-label="$t('Category')"
                     >
@@ -2126,7 +2173,7 @@ watch(
                             v-for="option in railOptions"
                             :key="option"
                             type="button"
-                            class="h-7 shrink-0 cursor-pointer rounded-[6px] px-2.5 text-[12.5px]/4 font-medium whitespace-nowrap text-fg-tertiary aria-pressed:bg-[#f2f2f2] aria-pressed:text-fg-primary dark:aria-pressed:bg-[#212121]"
+                            class="h-7 shrink-0 cursor-pointer rounded-[6px] px-2.5 text-[12.5px]/4 font-medium whitespace-nowrap text-fg-tertiary aria-pressed:bg-(color:--light-f2) aria-pressed:text-fg-primary dark:aria-pressed:bg-(color:--dark-21)"
                             :aria-pressed="category === option"
                             @click="category = option"
                         >
@@ -2183,7 +2230,7 @@ watch(
                             <!-- SSH: a deploy key for a private repository -->
                             <div
                                 v-if="ssh"
-                                class="flex flex-col gap-3 rounded-[10px] border-[0.5px] border-[#e2e2e2] bg-[#fafafa] p-4 text-[13px]/5 dark:border-[#2a2a2a] dark:bg-[#1a1a1a]"
+                                class="flex flex-col gap-3 rounded-[10px] border-[0.5px] border-(color:--light-e2) bg-(color:--light-fa) p-4 text-[13px]/5 dark:border-(color:--dark-2a) dark:bg-(color:--dark-1a)"
                             >
                                 <p class="break-all text-fg-secondary">
                                     {{
@@ -2356,7 +2403,7 @@ watch(
                             <!-- Looking inside -->
                             <div
                                 v-else-if="scanning || uploadPhase"
-                                class="flex items-center gap-3 rounded-[10px] border-[0.5px] border-[#e2e2e2] bg-[#fafafa] px-4 py-3.5 dark:border-[#2a2a2a] dark:bg-[#1a1a1a]"
+                                class="flex items-center gap-3 rounded-[10px] border-[0.5px] border-(color:--light-e2) bg-(color:--light-fa) px-4 py-3.5 dark:border-(color:--dark-2a) dark:bg-(color:--dark-1a)"
                                 role="status"
                                 aria-live="polite"
                             >
@@ -2505,11 +2552,11 @@ watch(
                                             :class="
                                                 dragging
                                                     ? 'border-[rgb(77_123_255/0.9)] bg-[rgb(51_97_255/0.06)]'
-                                                    : 'border-[#e2e2e2] bg-white dark:border-[#2a2a2a] dark:bg-[#1c1c1c]'
+                                                    : 'border-(color:--light-e2) bg-white dark:border-(color:--dark-2a) dark:bg-(color:--dark-1c)'
                                             "
                                         >
                                             <span
-                                                class="flex size-8 shrink-0 items-center justify-center rounded-[6px] bg-[#f2f2f2] text-fg-secondary shadow-[0_1px_1.5px_rgb(0_0_0/0.08)] dark:bg-[#262626]"
+                                                class="flex size-8 shrink-0 items-center justify-center rounded-[6px] bg-(color:--light-f2) text-fg-secondary shadow-[0_1px_1.5px_rgb(0_0_0/0.08)] dark:bg-(color:--dark-26)"
                                                 aria-hidden="true"
                                             >
                                                 <FilledIcon
@@ -2568,7 +2615,7 @@ watch(
                                         </div>
                                         <button
                                             type="button"
-                                            class="flex cursor-pointer items-center gap-3 rounded-[8px] border-[0.5px] border-[#e2e2e2] bg-white px-3 py-2.5 text-left transition-colors hover:bg-[#fafafa] focus-visible:outline-2 focus-visible:outline-(--ds-ring) dark:border-[#2a2a2a] dark:bg-[#1c1c1c] dark:hover:bg-[#202020]"
+                                            class="flex cursor-pointer items-center gap-3 rounded-[8px] border-[0.5px] border-(color:--light-e2) bg-white px-3 py-2.5 text-left transition-colors hover:bg-(color:--light-fa) focus-visible:outline-2 focus-visible:outline-(--ds-ring) dark:border-(color:--dark-2a) dark:bg-(color:--dark-1c) dark:hover:bg-(color:--dark-20)"
                                             @click="
                                                 choose(
                                                     templateBySlug(
@@ -2578,7 +2625,7 @@ watch(
                                             "
                                         >
                                             <span
-                                                class="flex size-8 shrink-0 items-center justify-center rounded-[6px] bg-[#f2f2f2] shadow-[0_1px_1.5px_rgb(0_0_0/0.08)] dark:bg-[#262626]"
+                                                class="flex size-8 shrink-0 items-center justify-center rounded-[6px] bg-(color:--light-f2) shadow-[0_1px_1.5px_rgb(0_0_0/0.08)] dark:bg-(color:--dark-26)"
                                                 aria-hidden="true"
                                             >
                                                 <TemplateLogo
@@ -2944,6 +2991,38 @@ watch(
                             </div>
                         </div>
 
+                        <div
+                            v-if="runtimes.length"
+                            class="flex flex-col gap-1.5"
+                        >
+                            <RuntimePickers
+                                v-model="form.versions"
+                                :runtimes="runtimes"
+                                :detected="
+                                    fromScan ? (detection?.versions ?? {}) : {}
+                                "
+                            />
+                            <template
+                                v-for="runtime in runtimes"
+                                :key="runtime.key"
+                            >
+                                <p
+                                    v-if="
+                                        errorFor(
+                                            `build.versions.${runtime.key}`,
+                                        )
+                                    "
+                                    :class="error"
+                                >
+                                    {{
+                                        errorFor(
+                                            `build.versions.${runtime.key}`,
+                                        )
+                                    }}
+                                </p>
+                            </template>
+                        </div>
+
                         <AddressField
                             v-if="selected.web"
                             v-model:mode="addressMode"
@@ -2955,6 +3034,7 @@ watch(
                             :service="form.service"
                             :free-address="freeAddress"
                             :offers-free="offersFree"
+                            :ready-made="!isAppLike"
                             :machine-proxy="machineProxy"
                             :can-choose-proxy="canChooseProxy"
                             :can-choose-https="canChooseHttps"
@@ -3055,7 +3135,7 @@ watch(
                         <section
                             v-if="isAppLike"
                             id="deploy-advanced"
-                            class="flex scroll-mt-4 flex-col gap-4 border-t-[0.5px] border-[#ececec] pt-4 dark:border-[#262626]"
+                            class="flex scroll-mt-4 flex-col gap-4 border-t-[0.5px] border-(color:--light-ec) pt-4 dark:border-(color:--dark-26)"
                         >
                             <button
                                 type="button"
@@ -3230,77 +3310,6 @@ watch(
                             @update="(job) => (followed = job)"
                             @retried="(id) => (followJob = id)"
                         />
-                    </div>
-                </div>
-
-                <!-- Done: a ready-made service -->
-                <div
-                    v-else-if="step === 'done' && result"
-                    class="min-h-0 flex-1 overflow-y-auto"
-                >
-                    <div
-                        class="mx-auto flex w-full max-w-[640px] flex-col gap-4 px-5 py-5 text-[13px]/5"
-                    >
-                        <p v-if="result.kept?.length" class="text-fg-secondary">
-                            {{
-                                $t(
-                                    'Kept :keys from the last deploy, so what’s already stored and connected keeps working.',
-                                    { keys: result.kept.join(', ') },
-                                )
-                            }}
-                        </p>
-                        <div
-                            v-if="result.generated.length"
-                            class="flex flex-col gap-2"
-                        >
-                            <p class="text-fg-secondary">
-                                {{
-                                    $t(
-                                        'Save these now. ServerOS doesn’t keep them, so this is the only time you’ll see them.',
-                                    )
-                                }}
-                            </p>
-                            <ul class="dash-card">
-                                <li
-                                    v-for="secret in result.generated"
-                                    :key="secret.key"
-                                    class="flex items-center gap-3 border-t-[0.5px] border-edge-row px-3.5 py-2.5 first:border-t-0"
-                                >
-                                    <span class="flex min-w-0 flex-1 flex-col">
-                                        <span
-                                            class="text-[12px]/4 text-fg-muted"
-                                            >{{ secret.label }}</span
-                                        >
-                                        <span
-                                            class="truncate font-ui-mono text-[13px]/5 text-fg-primary select-all"
-                                            >{{ secret.value }}</span
-                                        >
-                                    </span>
-                                    <button
-                                        type="button"
-                                        :class="iconButton"
-                                        :aria-label="
-                                            $t('Copy :label', {
-                                                label: String(secret.label),
-                                            })
-                                        "
-                                        @click="copy(secret.key, secret.value)"
-                                    >
-                                        <Check
-                                            v-if="copied === secret.key"
-                                            class="mi-pop size-3.5 text-status-live"
-                                            :stroke-width="2.25"
-                                        />
-                                        <Copy
-                                            v-else
-                                            class="mi-copy size-3.5"
-                                            :stroke-width="1.75"
-                                        />
-                                    </button>
-                                </li>
-                            </ul>
-                        </div>
-
                         <p
                             v-if="
                                 (form.proxy || machineProxy) === 'none' &&
@@ -3323,30 +3332,6 @@ watch(
                                       )
                             }}
                         </p>
-                        <p v-else-if="result.url" class="text-fg-muted">
-                            {{ $t('It will answer at') + ' ' }}
-                            <span class="font-ui-mono text-fg-primary">{{
-                                result.url
-                            }}</span>
-                        </p>
-                        <p
-                            v-if="
-                                (form.proxy || machineProxy) !== 'none' &&
-                                result.url?.startsWith('https://')
-                            "
-                            class="flex items-start gap-1.5 text-fg-muted"
-                        >
-                            <LockKeyhole
-                                class="mt-0.5 size-3.5 shrink-0"
-                                :stroke-width="1.75"
-                                aria-hidden="true"
-                            />
-                            {{
-                                $t(
-                                    'The proxy on the machine gets the certificate and redirects HTTP to HTTPS, as soon as the domain points here.',
-                                )
-                            }}
-                        </p>
                         <div
                             v-if="!result.url && result.localUrl"
                             class="flex flex-col gap-2 text-fg-muted"
@@ -3354,7 +3339,7 @@ watch(
                             <p>
                                 {{
                                     $t(
-                                        'With no domain it only listens on the machine itself, at',
+                                        'Without an address only the machine itself can open it, at',
                                     ) + ' '
                                 }}
                                 <span class="font-ui-mono text-fg-primary">{{
@@ -3362,7 +3347,7 @@ watch(
                                 }}</span
                                 >{{
                                     $t(
-                                        '. Add a domain to open it from anywhere, or reach it from your computer through an SSH tunnel, then open that address:',
+                                        '. Give it an address on its page, or run this on your computer and open that address there:',
                                     )
                                 }}
                             </p>
@@ -3403,7 +3388,7 @@ watch(
 
                 <!-- Footer -->
                 <footer
-                    class="flex h-[60px] shrink-0 items-center gap-2.5 border-t-[0.5px] border-[#e8e8e8] bg-[#fafafa] pr-3.5 pl-5 dark:border-[#262626] dark:bg-[#151515]"
+                    class="flex h-[60px] shrink-0 items-center gap-2.5 border-t-[0.5px] border-(color:--light-e8) bg-(color:--light-fa) pr-3.5 pl-5 dark:border-(color:--dark-26) dark:bg-(color:--dark-15)"
                 >
                     <p
                         v-if="step === 'destination'"
@@ -3414,7 +3399,7 @@ watch(
                     <template v-if="step === 'pick' || step === 'configure'">
                         <template v-if="step === 'configure' && selected">
                             <span
-                                class="hidden size-[26px] shrink-0 items-center justify-center rounded-[6px] bg-[#f0f0f0] shadow-[0_1px_1.5px_rgb(0_0_0/0.08)] min-[560px]:flex dark:bg-[#2d2d2d] dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.05),0_1px_1.5px_rgb(0_0_0/0.5)]"
+                                class="hidden size-[26px] shrink-0 items-center justify-center rounded-[6px] bg-(color:--light-f0) shadow-[0_1px_1.5px_rgb(0_0_0/0.08)] min-[560px]:flex dark:bg-(color:--dark-2d) dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.05),0_1px_1.5px_rgb(0_0_0/0.5)]"
                             >
                                 <TemplateLogo
                                     :icon="selected.icon"
@@ -3428,7 +3413,7 @@ watch(
                         </template>
                         <template v-else-if="!isOwnCode && pickedTemplate">
                             <span
-                                class="hidden size-[26px] shrink-0 items-center justify-center rounded-[6px] bg-[#f0f0f0] shadow-[0_1px_1.5px_rgb(0_0_0/0.08)] min-[560px]:flex dark:bg-[#2d2d2d] dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.05),0_1px_1.5px_rgb(0_0_0/0.5)]"
+                                class="hidden size-[26px] shrink-0 items-center justify-center rounded-[6px] bg-(color:--light-f0) shadow-[0_1px_1.5px_rgb(0_0_0/0.08)] min-[560px]:flex dark:bg-(color:--dark-2d) dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.05),0_1px_1.5px_rgb(0_0_0/0.5)]"
                             >
                                 <TemplateLogo
                                     :icon="pickedTemplate.icon"
@@ -3610,38 +3595,35 @@ watch(
                             @click="open = false"
                         />
                         <DashButton
-                            v-if="result.appUrl"
+                            v-if="followState === 'live' && !result.appUrl"
+                            :href="placeUrl"
+                            :label="
+                                $t('See it on :machine', {
+                                    machine: machineName,
+                                })
+                            "
+                            @click="open = false"
+                        />
+                        <DashButton
+                            v-else-if="result.appUrl"
                             :variant="
-                                followState === 'running'
+                                followState === 'running' || result.url
                                     ? 'secondary'
                                     : 'primary'
                             "
                             :href="result.appUrl"
+                            :label="$t('Go to its page')"
+                            @click="open = false"
+                        />
+                        <DashButton
+                            v-if="followState === 'live' && result.url"
+                            variant="primary"
+                            :icon="ArrowUpRight"
+                            external
+                            :href="result.url"
                             :label="
                                 $t('Open :service', { service: form.service })
                             "
-                            @click="open = false"
-                        />
-                    </template>
-
-                    <template v-else-if="step === 'done'">
-                        <span
-                            v-if="machineName"
-                            class="min-w-0 flex-1 truncate text-[13px]/5 tracking-[-0.005em] text-fg-tertiary"
-                            >{{
-                                $t('On :machine', { machine: machineName })
-                            }}</span
-                        >
-                        <span v-else class="flex-1" />
-                        <DashButton
-                            v-if="!backCloses"
-                            :label="$t('Deploy another')"
-                            @click="back"
-                        />
-                        <DashButton
-                            variant="primary"
-                            :label="$t('Done')"
-                            @click="open = false"
                         />
                     </template>
                 </footer>

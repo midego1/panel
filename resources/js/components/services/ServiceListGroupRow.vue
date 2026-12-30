@@ -110,7 +110,7 @@ const actionable = computed(
                     class="text-fg-muted"
                 />
                 <span
-                    class="flex size-[26px] shrink-0 items-center justify-center overflow-hidden rounded-[7px] border-[0.5px] border-edge-strong bg-surface-badge shadow-tile dark:border-[#383838]"
+                    class="flex size-[26px] shrink-0 items-center justify-center overflow-hidden rounded-[7px] border-[0.5px] border-edge-strong bg-surface-badge shadow-tile dark:border-(color:--dark-38)"
                     aria-hidden="true"
                 >
                     <img
@@ -262,13 +262,10 @@ const actionable = computed(
                         </DropdownMenuItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
-                            class="text-(--ds-red) focus:bg-(--ds-red)/10 focus:text-(--ds-red)"
+                            variant="destructive"
                             @select="emit('action', 'remove')"
                         >
-                            <Trash2
-                                class="size-4 text-current"
-                                :stroke-width="1.75"
-                            />
+                            <Trash2 class="size-4" :stroke-width="1.75" />
                             {{ $t('Remove stack…') + ' ' }}
                         </DropdownMenuItem>
                     </DropdownMenuContent>

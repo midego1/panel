@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { Link } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
 import {
@@ -37,6 +38,7 @@ type MachineJob = {
     error: { message?: string; next_step?: string } | null;
 } | null;
 
+const { isNew } = useDashboardDesign();
 const props = defineProps<{
     workspaceSlug: string;
     machineId: number;
@@ -298,7 +300,7 @@ const footer = computed(() => {
 const field =
     'flex h-8 w-[280px] shrink-0 cursor-text items-center gap-2 rounded-[8px] border-[0.5px] border-edge-card bg-surface-field px-2.5 shadow-field focus-within:border-edge-checkbox-hover max-sm:w-full';
 const select =
-    'flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-[8px] border-[0.5px] border-edge-control bg-[#f7f7f7] pr-2.5 pl-3 text-[13px]/5 font-medium tracking-[-0.005em] whitespace-nowrap text-fg-secondary shadow-card hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-(--ds-ring) data-[state=open]:text-fg-primary dark:bg-[#1c1c1c]';
+    'flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-[8px] border-[0.5px] border-edge-control bg-(color:--light-f7) pr-2.5 pl-3 text-[13px]/5 font-medium tracking-[-0.005em] whitespace-nowrap text-fg-secondary shadow-card hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-(--ds-ring) data-[state=open]:text-fg-primary dark:bg-(color:--dark-1c)';
 </script>
 
 <template>
@@ -410,7 +412,12 @@ const select =
 
         <div
             ref="viewer"
-            class="relative min-h-80 flex-1 basis-0 overflow-auto rounded-[14px] border-[0.5px] border-edge-tray bg-surface-tray py-3 font-ui-mono text-[12px]/[18px] shadow-card"
+            class="relative min-h-80 flex-1 basis-0 overflow-auto border-[0.5px] py-3 font-ui-mono text-[12px]/[18px] shadow-card"
+            :class="
+                isNew
+                    ? 'dash-box'
+                    : 'rounded-[14px] border-edge-tray bg-surface-tray'
+            "
             role="log"
             :aria-label="$t('Service logs')"
             aria-live="off"

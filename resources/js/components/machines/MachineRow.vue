@@ -91,17 +91,18 @@ const tone = computed(() =>
               actionHover: 'hover:bg-(--ds-hover) hover:text-(--ds-text)',
           }
         : {
-              row: 'text-[#D6D5D0] border-[#222221]',
-              selected: 'bg-[#1A1A19]',
-              checked: 'bg-[#EEEEEC]',
-              checkmark: 'stroke-[#111110]',
-              unchecked: 'border-[#3B3A37] hover:border-[#5A5955]',
-              box: 'border-[#3B3A37]',
-              name: 'text-[#EEEEEC]',
+              row: 'text-[#D6D5D0] border-(color:--dark-22)',
+              selected: 'bg-(color:--dark-1a)',
+              checked: 'bg-(color:--light-ee)',
+              checkmark: 'stroke-(color:--dark-11)',
+              unchecked: 'border-(color:--dark-3a) hover:border-[#5A5955]',
+              box: 'border-(color:--dark-3a)',
+              name: 'text-(color:--light-ee)',
               meta: 'text-[#7C7B76]',
               backup: 'bg-[#4ADE80]',
               actions: 'text-[#8F8E89]',
-              actionHover: 'hover:bg-[#222221] hover:text-[#EEEEEC]',
+              actionHover:
+                  'hover:bg-(color:--dark-22) hover:text-(color:--light-ee)',
           },
 );
 
@@ -127,7 +128,7 @@ watch(
                           interactive && !!machine.id,
                       'hover:bg-(--ds-row-hover)':
                           dashboard && interactive && !!machine.id,
-                      'hover:bg-[#161615]':
+                      'hover:bg-(color:--dark-16)':
                           !dashboard && interactive && !!machine.id,
                   },
         ]"
@@ -321,13 +322,10 @@ watch(
                     <template v-if="deletable && machine.id">
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
-                            class="text-(--ds-red) focus:bg-(--ds-red)/10 focus:text-(--ds-red)"
+                            variant="destructive"
                             @select="emit('delete')"
                         >
-                            <Trash2
-                                class="size-4 text-current"
-                                :stroke-width="1.75"
-                            />
+                            <Trash2 class="size-4" :stroke-width="1.75" />
                             {{ $t('Delete machine') + ' ' }}
                         </DropdownMenuItem>
                     </template>

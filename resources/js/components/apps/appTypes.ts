@@ -1,3 +1,4 @@
+import type { Runtime } from '@/components/deploy/runtimes';
 import { trans } from 'laravel-vue-i18n';
 import type { DashStatus } from '@/components/dash/StatusBadge.vue';
 
@@ -40,6 +41,8 @@ export type DeployRow = {
     by: string | null;
     commit: string | null;
     image: string | null;
+    /** What it's made from: a template's files, a Compose file in a repository, an image, or code. */
+    source?: 'template' | 'compose' | 'image' | 'code';
     noCache: boolean;
     message: string | null;
     explanation: Explanation | null;
@@ -138,11 +141,15 @@ export type BuildSettings = {
     port: number | null;
     health: Health;
     volumes: Volume[];
+    /** Whether two versions may write to its volumes at once. */
+    overlap: boolean;
     releaseCommand: string | null;
     postDeployCommand: string | null;
     submodules: boolean;
     lfs: boolean;
     network: string | null;
+    /** The languages its template builds on, by key. */
+    versions?: Record<string, string>;
     variables: AppVariableFlags[];
 };
 
@@ -158,9 +165,15 @@ export type AppDeploy = {
     detectedPort: number | null;
     canDeployBuild: boolean;
     canScale: boolean;
+    /** Whether its daemon stops an app that writes to a volume before a new version starts. */
+    stopsForVolumes: boolean;
+    /** Two of them can never run on the same files. */
+    isDatabase: boolean;
     /** Set on a copy of another machine's app, which that app's page scales. */
     copyOf: { app: string; machineId: number; machine: string } | null;
     update: string | null;
+    /** The versions to pick from, for an app a template builds. */
+    runtimes?: Runtime[];
     build: BuildSettings;
     deploying: DeployRow | null;
     lastFailure: LastFailure | null;

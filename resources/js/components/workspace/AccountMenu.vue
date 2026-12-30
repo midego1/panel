@@ -61,27 +61,23 @@ const page = usePage<{
     locale: string;
     locales: Record<string, string>;
     panelVersion?: string | null;
-    brand?: { discord?: string | null };
+    brand?: { discord?: string | null; roadmap?: string | null };
     workspace?: Workspace;
     extensions?: { nav: { key: string; label: string; path: string }[] } | null;
 }>();
 const user = computed(() => page.props.auth.user);
 
 const accountSettings = computed<{ href: string; external: boolean }>(() => {
-    if (page.props.workspace) {
-        return {
-            href: onWorkspace(workspaceProfile(page.props.workspace.slug)).url,
-            external: false,
-        };
+    // Only sent outside a workspace, where the page's `workspace` can be someone else's.
+    if (page.props.accountSettingsUrl) {
+        return { href: page.props.accountSettingsUrl, external: true };
     }
 
-    const all = page.props.workspaces ?? [];
-    const home = all.find((w) => w.pinnedAt !== null) ?? all[0];
-
-    return home
+    return page.props.workspace
         ? {
-              href: `${home.url.replace(/\/$/, '')}/settings/profile`,
-              external: true,
+              href: onWorkspace(workspaceProfile(page.props.workspace.slug))
+                  .url,
+              external: false,
           }
         : { href: edit().url, external: false };
 });
@@ -92,6 +88,7 @@ const support = computed(
 );
 const docs = computed(() => docsUrl(page.props.docsUrl));
 const discord = computed(() => page.props.brand?.discord ?? null);
+const roadmap = computed(() => page.props.brand?.roadmap ?? null);
 const feedback = computed(() =>
     page.props.feedbackUrl
         ? `${page.props.feedbackUrl.replace(/\/$/, '')}/`
@@ -536,6 +533,23 @@ const shortcut =
                                     >
                                         <span class="flex-1">{{
                                             $t('Join the Discord')
+                                        }}</span>
+                                        <FilledIcon
+                                            name="open-fill"
+                                            :size="14"
+                                            class="text-fg-faint"
+                                        />
+                                    </a>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem v-if="roadmap" as-child>
+                                    <a
+                                        :href="roadmap"
+                                        target="_blank"
+                                        rel="noopener"
+                                        :class="subRow"
+                                    >
+                                        <span class="flex-1">{{
+                                            $t('Roadmap')
                                         }}</span>
                                         <FilledIcon
                                             name="open-fill"

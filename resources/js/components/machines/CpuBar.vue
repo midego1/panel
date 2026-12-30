@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import UsageMeter from '@/components/machines/UsageMeter.vue';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 
 type Props = {
     cpu: number;
@@ -7,6 +9,9 @@ type Props = {
 };
 
 const props = defineProps<Props>();
+
+// The new dashboard draws load the same way in every table.
+const { isNew } = useDashboardDesign();
 
 const BAR_COUNT = 20;
 const BRIGHT_TAIL = 3;
@@ -33,8 +38,8 @@ const barColor = computed(() => {
 
 const emptyBar = computed(() =>
     props.themed
-        ? 'bg-[color:var(--ds-chart-empty,#E7E7E4)] dark:bg-[color:var(--ds-chart-empty,#222222)]'
-        : 'bg-[#2A2A28]',
+        ? 'bg-[color:var(--ds-chart-empty,#E7E7E4)] dark:bg-[color:var(--ds-chart-empty,var(--dark-22))]'
+        : 'bg-(color:--dark-2a)',
 );
 
 const valueClass = computed(() => {
@@ -44,7 +49,9 @@ const valueClass = computed(() => {
             : 'text-(--ds-text-secondary)';
     }
 
-    return isHot.value ? 'font-medium text-[#F2F2F0]' : 'text-[#B5B3AD]';
+    return isHot.value
+        ? 'font-medium text-(color:--light-f2)'
+        : 'text-[#B5B3AD]';
 });
 
 const bars = computed(() => {
@@ -63,7 +70,8 @@ const bars = computed(() => {
 </script>
 
 <template>
-    <div class="flex min-w-0 items-center gap-2.5">
+    <UsageMeter v-if="isNew && themed" :percent="cpu">{{ cpu }}%</UsageMeter>
+    <div v-else class="flex min-w-0 items-center gap-2.5">
         <div
             class="flex min-w-0 items-center gap-[1.5px] overflow-hidden"
             aria-hidden="true"
