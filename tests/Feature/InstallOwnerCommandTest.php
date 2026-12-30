@@ -41,6 +41,7 @@ test('it makes the owner and their first workspace, and the web installer is fin
         ->and(Hash::check('Correct-Horse-9-Battery', $user->password))->toBeTrue()
         ->and($user->email_verified_at)->not->toBeNull()
         ->and($user->password_set_at)->not->toBeNull()
+        ->and($user->dashboard_design)->toBe(User::NEW_ACCOUNT_DASHBOARD)
         ->and($workspace->owner_id)->toBe($user->id)
         ->and($workspace->slug)->toBe('sam-rivers')
         ->and($workspace->members()->whereKey($user->id)->first()?->pivot->role)->toBe('owner')

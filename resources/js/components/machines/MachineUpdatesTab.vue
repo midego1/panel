@@ -201,18 +201,24 @@ async function saveProtected(): Promise<void> {
                 class="border-t-[0.5px] border-edge-row"
             >
                 <template #head>
-                    <DashTh icon="package-fill" :width="260" first>{{
-                        $t('Package')
-                    }}</DashTh>
-                    <DashTh icon="history" :width="220">{{
+                    <DashTh
+                        icon="package-fill"
+                        :width="260"
+                        :fit-width="100"
+                        first
+                        >{{ $t('Package') }}</DashTh
+                    >
+                    <DashTh icon="history" :width="220" :fit-width="195">{{
                         $t('Installed')
                     }}</DashTh>
-                    <DashTh icon="update-fill" :width="220">{{
+                    <DashTh icon="update-fill" :width="220" :fit-width="195">{{
                         $t('New')
                     }}</DashTh>
                     <DashTh
                         icon="lock-fill"
                         :width="known ? 140 : undefined"
+                        :fit-width="known ? 105 : undefined"
+                        :collapse="known ? 1 : undefined"
                         :fill="!known"
                         :class="{ 'border-r-0!': !known }"
                         >{{ $t('Kind') }}</DashTh
@@ -220,6 +226,7 @@ async function saveProtected(): Promise<void> {
                     <DashTh
                         v-if="known"
                         icon="activity-fill"
+                        :fit-width="180"
                         fill
                         class="border-r-0!"
                         >{{ $t('May restart') }}</DashTh

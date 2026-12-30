@@ -387,7 +387,7 @@ onBeforeUnmount(() => {
                         </DashTd>
                         <DashTd>
                             <span
-                                class="max-w-[320px] min-w-0 truncate text-fg-primary"
+                                class="max-w-[160px] shrink-0 truncate text-fg-primary"
                                 :title="row.name"
                                 >{{ row.name }}</span
                             >
