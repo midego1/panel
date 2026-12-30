@@ -49,21 +49,31 @@ test('the dashboard knows which design to draw', function () {
             ->where('auth.user.dashboard_design', 'new'));
 });
 
-test('the new dashboard wears the website’s colours and has a boot screen, and the classic one does not', function () {
+test('Look A wears the old dashboard’s colours and has a boot screen, the redesign wears the new ones, and the classic one has neither', function () {
     $workspace = Workspace::factory()->create();
-    $new = User::factory()->create(['dashboard_design' => 'new']);
+    $lookA = User::factory()->create(['dashboard_design' => 'new']);
+    $redesign = User::factory()->create(['dashboard_design' => 'redesign']);
     $classic = User::factory()->create();
-    $workspace->members()->attach($new, ['role' => 'owner']);
+    $workspace->members()->attach($lookA, ['role' => 'owner']);
+    $workspace->members()->attach($redesign, ['role' => 'member']);
     $workspace->members()->attach($classic, ['role' => 'member']);
 
-    $this->actingAs($new)->get($workspace->url().'/settings/appearance')
+    $this->actingAs($lookA)->get($workspace->url().'/settings/appearance')
+        ->assertOk()
+        ->assertSee('dash-legacy', false)
+        ->assertDontSee('dash-new', false)
+        ->assertSee('id="boot"', false);
+
+    $this->actingAs($redesign)->get($workspace->url().'/settings/appearance')
         ->assertOk()
         ->assertSee('dash-new', false)
+        ->assertDontSee('dash-legacy', false)
         ->assertSee('id="boot"', false);
 
     $this->actingAs($classic)->get($workspace->url().'/settings/appearance')
         ->assertOk()
         ->assertDontSee('dash-new', false)
+        ->assertDontSee('dash-legacy', false)
         ->assertDontSee('id="boot"', false);
 });
 

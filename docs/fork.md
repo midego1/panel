@@ -34,17 +34,23 @@ endpoint (`legacy` and `new` both store `new`; `redesign` stores `redesign`).
   `DashboardRail` and `MobileLayout` accept both `new` and `redesign`; the design controller
   accepts `legacy`/`redesign`.
 - Look A has its own page resolver in `resources/js/lib/pages.ts`: when a page exists in
-  `legacy/pages`, it is used for Look A; every other upstream page (and every new upstream
-  page or menu entry, such as Roadmap in the account menu, command palette and Help) loads
-  normally inside the Look A shell and uses upstream's classic page branch until it is
-  ported. Look A's Home also shows today's newest-projects tray and update-checked state.
+  `legacy/pages`, it is used for Look A. Every dashboard page either has a Look A copy under
+  `legacy/pages` (with the current upstream features carried over) or is unchanged from
+  `457c85f2`, so it already renders the old look inside the Look A shell. Look A also keeps
+  today's newest-projects tray, update-checked state, agent setup step, roadmap link,
+  workspace picker, account/admin frames and phone layout.
+- The phone layout now checks Look A too (`useMobileLayout` accepts both `new` and
+  `redesign`), and Look A's mobile tab bar and More sheet read Look A's grouped sidebar list
+  in `legacy/components/workspace/shell/mobile` over `legacy/shell/groupedNav.ts`.
 
 ## Upstream files changed
 
-35 upstream files are modified (17 new files are added, all Look A, tests or the migration).
-The full list is below; everything else in upstream is untouched.
+Look A's pages, layouts, shell, components and sync metadata are new files under
+`resources/js/legacy` (plus `resources/css/legacy.css` and
+`scripts/check-legacy-sync.php`). The upstream files modified are the switch points, brand
+centralisation and the fork's test expectations; everything else in upstream is untouched.
 
-**Design switch and backend (12; HandleInertiaRequests is also listed under brand):**
+**Design switch and backend (13; HandleInertiaRequests is also listed under brand):**
 `app/Http/Controllers/Settings/DashboardDesignController.php`,
 `app/Http/Controllers/WorkspaceHomeController.php`,
 `app/Http/Middleware/HandleInertiaRequests.php` (brand name),
@@ -52,6 +58,7 @@ The full list is below; everything else in upstream is untouched.
 `app/Support/Workspaces/DashboardRail.php`,
 `resources/js/app.ts`,
 `resources/js/composables/useDashboardDesign.ts`,
+`resources/js/composables/useMobileLayout.ts`,
 `resources/js/lib/pages.ts`,
 `resources/js/pages/workspace/settings/Appearance.vue`,
 `resources/js/types/auth.ts`,
@@ -78,8 +85,13 @@ The full list is below; everything else in upstream is untouched.
 `resources/views/status-private.blade.php`,
 `resources/views/unsubscribe.blade.php`.
 
-**Translations (5):** `lang/{de,es,hi,ko,zh-CN}.json` (new strings sorted with
+**Translations (5):** `lang/{de,es,hi,ko,zh-CN}.json` (8 new keys: the design choice strings
+and three old Look A strings restored; existing upstream values untouched, sorted with
 `composer lang:sort`).
+
+**Tests (3):** `tests/Feature/LegacyDashboardDesignTest.php` (new Look A coverage) and the
+fork-adapted expectations in `tests/Feature/MobileLayoutTest.php` and
+`tests/Feature/Settings/DashboardDesignTest.php`.
 
 ## Merging upstream
 
@@ -87,7 +99,32 @@ The full list is below; everything else in upstream is untouched.
 git fetch upstream
 git switch midego1/old-interface
 git merge upstream/main        # or git rebase upstream/main
+php scripts/check-legacy-sync.php
 ```
+
+**Latest merge (30 December 2026):** `upstream/main` was still at
+`3489db4c9cbaae99ecc84b755e822f8b47c8be42` (`Brand test knows the roadmap link`), the
+commit this branch already starts from, so the merge was up to date with no conflicts and
+no new upstream changes. The same commit is recorded in `resources/js/legacy/synced-upstream`
+as the last upstream commit the Look A copies were synchronised with.
+
+### Checking Look A copies after an upstream merge
+
+`scripts/check-legacy-sync.php` compares the upstream files under `resources/js/` that
+have a Look A copy under `resources/js/legacy/` with the upstream commit in
+`resources/js/legacy/synced-upstream` (one file, one commit). It lists every legacy page,
+layout or component whose upstream counterpart changed since that commit, with the matching
+upstream commits, and exits non-zero when there is something to port. Run it after merging
+upstream (by default it compares with `upstream/main`; pass another ref as the first
+argument).
+
+```sh
+php scripts/check-legacy-sync.php             # lists legacy copies whose upstream file changed
+php scripts/check-legacy-sync.php origin/main
+```
+
+After porting the changes into `resources/js/legacy`, store the upstream commit you
+synchronised with in `resources/js/legacy/synced-upstream`.
 
 - Conflicts should normally be limited to the switch-point files above. Resolve them by
   keeping upstream's page/data changes and re-applying the design check
