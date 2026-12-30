@@ -12,14 +12,23 @@ import {
 import ViewingAsFrame from '@/layouts/ViewingAsFrame.vue';
 import WorkspaceLayout from '@/layouts/WorkspaceLayout.vue';
 import LegacyWorkspaceLayout from '@/legacy/layouts/WorkspaceLayout.vue';
+const LegacyWorkspaceSettingsLayout = defineAsyncComponent(
+    () => import('@/legacy/layouts/workspace/WorkspaceSettingsLayout.vue'),
+);
 import { dashboardDesignFromProps } from '@/composables/useDashboardDesign';
 import { initializeBlurIps } from '@/lib/blurIps';
 
 const AccountLayout = defineAsyncComponent(
     () => import('@/layouts/AccountLayout.vue'),
 );
+const LegacyAccountLayout = defineAsyncComponent(
+    () => import('@/legacy/layouts/AccountLayout.vue'),
+);
 const AdminLayout = defineAsyncComponent(
     () => import('@/layouts/AdminLayout.vue'),
+);
+const LegacyAdminLayout = defineAsyncComponent(
+    () => import('@/legacy/layouts/AdminLayout.vue'),
 );
 const AppLayout = defineAsyncComponent(() => import('@/layouts/AppLayout.vue'));
 const AuthLayout = defineAsyncComponent(
@@ -63,7 +72,9 @@ function pickLayout(
         case name.startsWith('install/'):
             return null;
         case name.startsWith('admin/'):
-            return AdminLayout;
+            return dashboardDesignFromProps(props) === 'legacy'
+                ? LegacyAdminLayout
+                : AdminLayout;
         case name.startsWith('auth/'):
             return AuthLayout;
         case name.startsWith('settings/'):
@@ -71,14 +82,16 @@ function pickLayout(
         case name.startsWith('workspace/settings/'):
         case name.startsWith('workspace/') && isSettingsItem(name, props):
             return dashboardDesignFromProps(props) === 'legacy'
-                ? [LegacyWorkspaceLayout, WorkspaceSettingsLayout]
+                ? [LegacyWorkspaceLayout, LegacyWorkspaceSettingsLayout]
                 : [WorkspaceLayout, WorkspaceSettingsLayout];
         case name.startsWith('workspace/'):
             return dashboardDesignFromProps(props) === 'legacy'
                 ? LegacyWorkspaceLayout
                 : WorkspaceLayout;
         case name.startsWith('workspaces/'):
-            return AccountLayout;
+            return dashboardDesignFromProps(props) === 'legacy'
+                ? LegacyAccountLayout
+                : AccountLayout;
         default:
             return AppLayout;
     }

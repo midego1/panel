@@ -52,6 +52,8 @@ export type GroupedNav = {
     /** Integrations and Settings, under the groups. Settings' own pages have their own menu. */
     more: NavLeaf[];
     setup: NavLeaf | null;
+    /** Connecting Claude, ChatGPT or Cursor: the AI and MCP settings page, one press away. */
+    ai: NavLeaf | null;
     help: NavLeaf | null;
 };
 
@@ -311,6 +313,19 @@ export function useGroupedNav(): ComputedRef<GroupedNav> {
         }
 
         const setup = own('setup');
+
+        // It opens the page at its connect section, so on that page the row lights up and Settings doesn't.
+        const aiPage = workspaceSettings.find(
+            (entry) => entry.key === 'workspace/settings/Mcp',
+        );
+        const ai: NavLeaf | null = aiPage
+            ? {
+                  ...aiPage,
+                  key: 'ai',
+                  label: trans('Connect an AI app'),
+                  href: `${aiPage.href}#connect`,
+              }
+            : null;
         const marketplaceFound = own('marketplace');
         const marketplaceLeaf = marketplaceFound
             ? { ...marketplaceFound, fresh: true }
@@ -350,6 +365,7 @@ export function useGroupedNav(): ComputedRef<GroupedNav> {
                 setup && byKey.get('setup')?.section !== 'hidden'
                     ? lined(setup)
                     : null,
+            ai,
             help: (() => {
                 const help = own('help');
 

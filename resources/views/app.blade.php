@@ -3,7 +3,7 @@
 @php($brandName = \App\Support\Brand::name())
 @php($design = data_get($page, 'props.auth.user.dashboard_design'))
 @php($dashNew = str_starts_with($page['component'] ?? '', 'workspace/') && $design === 'redesign')
-@php($dashLegacy = str_starts_with($page['component'] ?? '', 'workspace/') && in_array($design, ['new', 'legacy'], true))
+@php($dashLegacy = (str_starts_with($page['component'] ?? '', 'workspace/') || str_starts_with($page['component'] ?? '', 'workspaces/') || str_starts_with($page['component'] ?? '', 'admin/')) && in_array($design, ['new', 'legacy'], true))
 @php($mobileLayout = ($dashNew || $dashLegacy) && data_get($page, 'props.mobileLayout') === true)
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}" @class(['dark' => $themeAppearance !== null ? $themeAppearance === 'dark' : ($appearance ?? 'system') == 'dark', 'dash-new' => $dashNew || ($page['component'] ?? '') === 'install/Install', 'dash-legacy' => $dashLegacy, 'mobile-ui' => $mobileLayout]) @if ($themeAppearance) data-theme-appearance="{{ $themeAppearance }}" @endif>
     <head>

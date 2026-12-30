@@ -9,7 +9,10 @@ import { useDashboardDesign } from '@/composables/useDashboardDesign';
  */
 export function useMobileLayout(): ComputedRef<boolean> {
     const page = usePage();
-    const { isNew } = useDashboardDesign();
+    const { isNew, isLegacy } = useDashboardDesign();
 
-    return computed(() => isNew.value && page.props.mobileLayout === true);
+    return computed(
+        () =>
+            (isNew.value || isLegacy.value) && page.props.mobileLayout === true,
+    );
 }
