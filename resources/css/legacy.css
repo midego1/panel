@@ -634,3 +634,26 @@ html.dash-legacy
     :is([data-slot='input'], [data-slot='select-trigger'], .ds-select) {
     height: 32px;
 }
+
+/* New Deployments log panel, in Look A's palette instead of the redesign's. */
+html.dash-legacy .deploy-log {
+    --log-bg: #f7f7fa;
+    --log-text: #3b3a46;
+    --log-quiet: #73727e;
+    --log-keyword: #4455d9;
+    --log-value: #6b55b0;
+    --log-good: #15803d;
+    --log-warn: #b45309;
+    --log-bad: #c93d2b;
+}
+
+html.dash-legacy.dark .deploy-log {
+    --log-bg: #0e0d14;
+    --log-text: #b6b5c0;
+    --log-quiet: #73727e;
+    --log-keyword: #8c98ff;
+    --log-value: #aab3ff;
+    --log-good: #3ec46d;
+    --log-warn: #f0943c;
+    --log-bad: #f0695a;
+}
