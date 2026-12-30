@@ -94,6 +94,31 @@ function ingestJob(Machine $machine, DaemonJob $job, array $payload): void
     ], ['X-Gateway-Secret' => 'test-gateway-secret'])->assertOk();
 }
 
+/** Saves a destination number through the real route, then turns the schedule off as the page does. */
+function machineWithDestinationKeepOff(Workspace $workspace, Machine $machine, BackupDestination $destination, string $base, int $keep = 5): void
+{
+    $machine->forceFill([
+        'backup_destination_id' => $destination->id,
+        'daemon_version' => 'v0.1.1-pre.66',
+        'backup_schedule' => 'daily',
+    ])->save();
+    test()->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", [
+        'destination_id' => $destination->id,
+        'schedule' => 'daily',
+        'destination_keep' => $keep,
+        'expected_destination_key' => $destination->keepKey(),
+        'expected_destination_keep' => null,
+    ])->assertSessionHasNoErrors();
+    test()->actingAs($workspace->owner)->put($base."/machines/{$machine->id}/backups", [
+        'destination_id' => $destination->id,
+        'schedule' => 'off',
+        'expected_destination_key' => $destination->keepKey(),
+    ])->assertSessionHasNoErrors();
+
+    expect($machine->fresh()->only(['backup_destination_id', 'backup_schedule', 'backup_destination_keep', 'backup_destination_keep_for']))
+        ->toBe(['backup_destination_id' => $destination->id, 'backup_schedule' => 'off', 'backup_destination_keep' => $keep, 'backup_destination_keep_for' => $destination->keepKey()]);
+}
+
 test('an S3 bucket is checked with a test upload, and its keys are kept encrypted', function () {
     [$workspace, , $base] = backupWorkspace();
 
@@ -1510,4 +1535,125 @@ test('a service that holds data says nothing backs it up, until backups are on o
     $workspace->refresh()->forceFill(['dismissed_issues' => null])->save();
     $machine->forceFill(['backup_schedule' => 'daily'])->save();
     expect($notBackedUp('docker:mc'))->toBeFalse();
+});
+
+test('one press keeps a saved destination number when it turns backups back on for the same destination', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    machineWithDestinationKeepOff($workspace, $machine, $destination, $base);
+
+    $this->actingAs($workspace->owner)->post("{$base}/backup-destinations/{$destination->id}/machines", ['machines' => [$machine->id]])->assertRedirect();
+
+    expect($machine->fresh()->only(['backup_destination_id', 'backup_schedule', 'backup_destination_keep', 'backup_destination_keep_for']))
+        ->toBe(['backup_destination_id' => $destination->id, 'backup_schedule' => 'daily', 'backup_destination_keep' => 5, 'backup_destination_keep_for' => $destination->keepKey()]);
+
+    $this->actingAs($workspace->owner)->postJson("{$base}/machines/{$machine->id}/backups/run")->assertAccepted();
+    $job = commandsSent()[0]['command']['job'];
+    expect($job['destination_keep'] ?? null)->toBe(5);
+});
+
+test('turning one machine back on by hand keeps a saved destination number too', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $destination = s3Destination($workspace);
+    machineWithDestinationKeepOff($workspace, $machine, $destination, $base);
+
+    $this->actingAs($workspace->owner)->put("{$base}/machines/{$machine->id}/backups", [
+        'destination_id' => $destination->id,
+        'schedule' => 'daily',
+        'expected_destination_key' => $destination->keepKey(),
+    ])->assertSessionHasNoErrors();
+
+    expect($machine->fresh()->only(['backup_destination_id', 'backup_schedule', 'backup_destination_keep', 'backup_destination_keep_for']))
+        ->toBe(['backup_destination_id' => $destination->id, 'backup_schedule' => 'daily', 'backup_destination_keep' => 5, 'backup_destination_keep_for' => $destination->keepKey()]);
+
+    $this->actingAs($workspace->owner)->postJson("{$base}/machines/{$machine->id}/backups/run")->assertAccepted();
+    $job = commandsSent()[0]['command']['job'];
+    expect($job['destination_keep'] ?? null)->toBe(5);
+});
+
+test('one press moves a machine to another destination with all of them, not its old number', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $first = s3Destination($workspace);
+    $second = s3Destination($workspace);
+    machineWithDestinationKeepOff($workspace, $machine, $first, $base);
+
+    $this->actingAs($workspace->owner)->post("{$base}/backup-destinations/{$second->id}/machines", ['machines' => [$machine->id]])->assertRedirect();
+
+    expect($machine->fresh()->only(['backup_destination_id', 'backup_schedule', 'backup_destination_keep', 'backup_destination_keep_for']))
+        ->toBe(['backup_destination_id' => $second->id, 'backup_schedule' => 'daily', 'backup_destination_keep' => null, 'backup_destination_keep_for' => null]);
+
+    $activity = Activity::query()->where('action', 'backups.schedule')->where('subject', $machine->name)->latest('id')->firstOrFail();
+    expect($activity->meta)->toMatchArray(['schedule' => 'daily', 'destination' => $second->name, 'destinationKeep' => 'all']);
+
+    $this->actingAs($workspace->owner)->postJson("{$base}/machines/{$machine->id}/backups/run")->assertAccepted();
+    $job = commandsSent()[0]['command']['job'];
+    expect(array_key_exists('destination_keep', $job))->toBeFalse();
+});
+
+test('pressing one press back to the old destination does not revive its old number', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $first = s3Destination($workspace);
+    $second = s3Destination($workspace);
+    machineWithDestinationKeepOff($workspace, $machine, $first, $base);
+
+    $this->actingAs($workspace->owner)->post("{$base}/backup-destinations/{$second->id}/machines", ['machines' => [$machine->id]])->assertRedirect();
+    $this->actingAs($workspace->owner)->put("{$base}/machines/{$machine->id}/backups", [
+        'destination_id' => $second->id,
+        'schedule' => 'off',
+        'expected_destination_key' => $second->keepKey(),
+    ])->assertSessionHasNoErrors();
+    $this->actingAs($workspace->owner)->post("{$base}/backup-destinations/{$first->id}/machines", ['machines' => [$machine->id]])->assertRedirect();
+
+    $this->actingAs($workspace->owner)->postJson("{$base}/machines/{$machine->id}/backups/run")->assertAccepted();
+    $job = commandsSent()[0]['command']['job'];
+    expect($job['destination_keep'] ?? null)->toBeNull();
+
+    expect($machine->fresh()->only(['backup_destination_id', 'backup_schedule', 'backup_destination_keep', 'backup_destination_keep_for']))
+        ->toBe(['backup_destination_id' => $first->id, 'backup_schedule' => 'daily', 'backup_destination_keep' => null, 'backup_destination_keep_for' => null]);
+});
+
+test('one press to a new destination after the old one was removed goes back to all of them', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $first = s3Destination($workspace);
+    $second = s3Destination($workspace);
+    machineWithDestinationKeepOff($workspace, $machine, $first, $base);
+
+    $this->actingAs($workspace->owner)->delete("{$base}/backup-destinations/{$first->id}")->assertRedirect();
+    expect($machine->fresh()->only(['backup_destination_id', 'backup_schedule']))
+        ->toBe(['backup_destination_id' => null, 'backup_schedule' => 'off']);
+
+    $this->actingAs($workspace->owner)->post("{$base}/backup-destinations/{$second->id}/machines", ['machines' => [$machine->id]])->assertRedirect();
+
+    expect($machine->fresh()->only(['backup_destination_id', 'backup_schedule', 'backup_destination_keep', 'backup_destination_keep_for']))
+        ->toBe(['backup_destination_id' => $second->id, 'backup_schedule' => 'daily', 'backup_destination_keep' => null, 'backup_destination_keep_for' => null]);
+
+    $this->actingAs($workspace->owner)->postJson("{$base}/machines/{$machine->id}/backups/run")->assertAccepted();
+    $job = commandsSent()[0]['command']['job'];
+    expect(array_key_exists('destination_keep', $job))->toBeFalse();
+});
+
+test('creating a destination with an off machine sends it there with all of them, not its old number', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $first = s3Destination($workspace);
+    machineWithDestinationKeepOff($workspace, $machine, $first, $base);
+
+    $this->actingAs($workspace->owner)->post("{$base}/backup-destinations", [
+        'type' => 's3',
+        'name' => 'New bucket',
+        'endpoint' => 'acc.r2.cloudflarestorage.com',
+        'region' => 'auto',
+        'bucket' => 'new-worlds',
+        'access_key' => 'AKIA1',
+        'secret_key' => 'shh-secret',
+        'path_style' => true,
+        'machines' => [$machine->id],
+    ])->assertSessionHasNoErrors();
+
+    $second = $workspace->backupDestinations()->where('name', 'New bucket')->sole();
+    expect($machine->fresh()->only(['backup_destination_id', 'backup_schedule', 'backup_destination_keep', 'backup_destination_keep_for']))
+        ->toBe(['backup_destination_id' => $second->id, 'backup_schedule' => 'daily', 'backup_destination_keep' => null, 'backup_destination_keep_for' => null]);
+
+    $this->actingAs($workspace->owner)->postJson("{$base}/machines/{$machine->id}/backups/run")->assertAccepted();
+    $job = commandsSent()[0]['command']['job'];
+    expect(array_key_exists('destination_keep', $job))->toBeFalse();
 });

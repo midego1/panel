@@ -137,10 +137,19 @@ class BackupDestinations
             if ($machine->id === $destination->machine_id) {
                 continue;
             }
-            $machine->forceFill(['backup_destination_id' => $destination->id, 'backup_schedule' => 'daily'])->save();
+            $destinationKeep = BackupRunner::destinationKeepAfter($machine, $destination);
+            $machine->forceFill([
+                'backup_destination_id' => $destination->id,
+                'backup_schedule' => 'daily',
+                'backup_destination_keep' => $destinationKeep,
+                'backup_destination_keep_for' => $destinationKeep === null ? null : $destination->keepKey(),
+            ]);
+            $keepChanged = $machine->isDirty(['backup_destination_keep', 'backup_destination_keep_for']);
+            $machine->save();
             Activity::record($destination->workspace, 'backups.schedule', $machine->name, $machine, $by, [
                 'schedule' => 'daily',
                 'destination' => $destination->name,
+                ...($keepChanged ? ['destinationKeep' => $destinationKeep ?? 'all'] : []),
             ]);
             $names[] = $machine->name;
         }
