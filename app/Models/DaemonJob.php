@@ -26,6 +26,7 @@ use Illuminate\Support\Arr;
  * @property array<string, mixed>|null $error
  * @property CarbonImmutable|null $finished_at
  * @property CarbonImmutable|null $acknowledged_at when the machine first reported on it, even only that it was accepted
+ * @property CarbonImmutable|null $dismissed_at when someone marked this failed deploy as done
  * @property int|null $workflow_run_id
  * @property string|null $mcp_call_id
  * @property array{kind: string, job: array<string, mixed>, service: string|null}|null $then
@@ -81,6 +82,7 @@ class DaemonJob extends Model
             'then' => 'array',
             'finished_at' => 'datetime',
             'acknowledged_at' => 'datetime',
+            'dismissed_at' => 'datetime',
             'held' => 'boolean',
         ];
     }
@@ -161,6 +163,9 @@ class DaemonJob extends Model
             'state' => $this->state,
             'phase' => $this->phase,
             'progress' => $this->progress,
+            'source' => in_array($this->kind, self::LONG_KINDS, true) ? AppDeploys::source($this) : null,
+            // Where a deploy answers once it's live.
+            'url' => $this->kind === 'deploy' ? AppDeploys::url($this) : null,
             'log' => $hidden ? [] : ($withLog ? ($this->log ?? []) : null),
             'result' => $hidden ? null : $this->result,
             'error' => $hidden && is_array($this->error) ? Arr::except($this->error, ['output_tail']) : $this->error,

@@ -17,6 +17,7 @@ use App\Support\Audit\AuditContext;
 use App\Support\Audit\Audited;
 use App\Support\Audit\NotAudited;
 use App\Support\AvatarIcons;
+use App\Support\ClassicDashboard;
 use App\Support\Edition;
 use App\Support\Extensions\Extensions;
 use App\Support\GitHub\GitHubApp;
@@ -219,6 +220,7 @@ class WorkspaceSettingsController extends Controller
     {
         return Inertia::render('workspace/settings/Appearance', [
             'workspace' => $workspace->toPageProps(),
+            'classicAvailable' => ClassicDashboard::available(),
             ...app(Extensions::class)->pagePropsFor('workspace/settings/Appearance', $request, $workspace),
         ]);
     }
@@ -231,6 +233,7 @@ class WorkspaceSettingsController extends Controller
             'workspace' => $workspace->toPageProps(),
             'avatarIcons' => AvatarIcons::NAMES,
             'avatarIcon' => AvatarIcons::picked($request->user()->avatar_path),
+            'hasOwnAvatar' => $request->user()->avatar_path !== null,
             'notifications' => [
                 'alertEmails' => $membership->alert_emails ?? 'all',
                 'weeklySummary' => (bool) ($membership->weekly_summary ?? true),

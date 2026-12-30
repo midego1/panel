@@ -234,7 +234,7 @@ await test('the five pages hide their title on the new dashboard only', async (t
     for (const entry of pages) {
         const component = await load(vite, entry.path);
 
-        for (const design of ['new', 'classic']) {
+        for (const design of ['new', 'original']) {
             const html = await renderPage(component, entry.props, design);
             const label = `${entry.name} on ${design}`;
             const found = headings(html);

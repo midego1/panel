@@ -8,6 +8,7 @@ import {
     serviceColumnsWithMachine,
 } from '@/components/machines/serviceFormat';
 import ServiceLogo from '@/components/machines/ServiceLogo.vue';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 
 const props = defineProps<{
     entry: BuildingService;
@@ -16,6 +17,8 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{ open: [] }>();
+
+const { isNew } = useDashboardDesign();
 
 const stateLabel = computed(
     () =>
@@ -44,7 +47,7 @@ const phaseLabel = computed(() => {
 <template>
     <button
         type="button"
-        class="w-full cursor-pointer px-4 py-2.5 text-left text-[13px]/4 transition-colors hover:bg-(--ds-row-hover) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ds-ring)"
+        class="w-full cursor-pointer px-4 py-2.5 text-left text-[13px]/4 transition-colors hover:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ds-ring)"
         :class="
             machineName === undefined
                 ? serviceColumns
@@ -87,7 +90,8 @@ const phaseLabel = computed(() => {
         >
             <LoaderCircle
                 v-if="entry.state !== 'failed'"
-                class="size-3 shrink-0 animate-spin text-(--ds-amber)"
+                class="size-3 shrink-0 animate-spin"
+                :class="isNew ? 'text-status-deploying' : 'text-(--ds-amber)'"
                 :stroke-width="2.4"
             />
             <span v-else class="size-1.5 shrink-0 rounded-full bg-(--ds-red)" />

@@ -327,6 +327,7 @@ Route::domain(Dashboard::host())
         Route::delete('backup-destinations/{destination}', [BackupDestinationController::class, 'destroy'])->withoutScopedBindings()->name('workspace.backup-destinations.destroy');
         Route::get('services', [ServiceController::class, 'index'])->name('workspace.services.index');
         Route::get('deployments', [DeploymentController::class, 'index'])->name('workspace.deployments.index');
+        Route::post('deployments/dismiss', [DeploymentController::class, 'dismiss'])->name('workspace.deployments.dismiss');
         Route::get('projects', [ProjectController::class, 'index'])->name('workspace.projects.index');
         Route::post('projects', [ProjectController::class, 'store'])->name('workspace.projects.store');
         Route::post('imports', [ImportController::class, 'store'])->middleware('throttle:10,1')->name('workspace.imports.store');
@@ -750,3 +751,9 @@ Route::domain(Dashboard::host())
             Route::get('settings/license', CommunityLicenseController::class)->name('workspace.settings.license');
         }
     });
+
+// An address on the dashboard that no page has. Without a route there's no session either, and the
+// 404 couldn't tell who's signed in or offer them the way back.
+Route::domain(Dashboard::host())->group(function () {
+    Route::match(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], '{missing}', fn () => abort(404))->where('missing', '.*')->fallback();
+});

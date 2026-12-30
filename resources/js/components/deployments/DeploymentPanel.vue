@@ -8,6 +8,7 @@ import {
     shortSha,
     triggerLabel,
 } from '@/components/apps/appTypes';
+import DeploySteps from '@/components/apps/DeploySteps.vue';
 import DashButton from '@/components/dash/DashButton.vue';
 import StatusBadge from '@/components/dash/StatusBadge.vue';
 import DeployLog from '@/components/deployments/DeployLog.vue';
@@ -24,6 +25,7 @@ import {
     SheetDescription,
     SheetTitle,
 } from '@/components/ui/sheet';
+import { useDeploySteps } from '@/composables/useDeploySteps';
 import { deployBadge, deployUrl } from '@/lib/deployment';
 import { describe, errorMessage } from '@/lib/errors';
 import { onWorkspace } from '@/lib/workspaceRoute';
@@ -39,10 +41,17 @@ const props = defineProps<{
     canManage: boolean;
     /** Its machine can be sent a deploy now. */
     reachable: boolean;
+    /** Its app still needs fixing, so it can be marked as done. */
+    failing: boolean;
+    dismissing: boolean;
 }>();
 
 const open = defineModel<boolean>('open', { required: true });
-const emit = defineEmits<{ started: [jobId: string]; changed: [] }>();
+const emit = defineEmits<{
+    started: [jobId: string];
+    changed: [];
+    dismiss: [done: boolean];
+}>();
 
 const log = ref<string[] | null>(null);
 const logError = ref<string | null>(null);
@@ -56,6 +65,18 @@ const jobRoute = computed(() => ({
     machine: props.row?.machine.id ?? 0,
     job: props.row?.id ?? '',
 }));
+
+/** Where it's got to, from the log's own checks: sooner than the list hears of it. */
+const fresh = ref<Pick<
+    Deployment,
+    'id' | 'state' | 'phase' | 'progress'
+> | null>(null);
+const now = computed(() =>
+    props.row && fresh.value?.id === props.row.id && isGoing(props.row)
+        ? { ...props.row, ...fresh.value }
+        : props.row,
+);
+const stepped = useDeploySteps(() => (open.value ? now.value : null));
 
 async function load(): Promise<void> {
     clearTimeout(timer);
@@ -81,6 +102,19 @@ async function load(): Promise<void> {
             if (line && !lines.includes(line)) lines.push(line);
         }
         log.value = lines;
+        const { state, phase, progress } = answer.body as Pick<
+            Deployment,
+            'state' | 'phase' | 'progress'
+        >;
+        fresh.value = {
+            id,
+            state: answer.body.stale === true ? 'stale' : state,
+            phase,
+            progress,
+        };
+        if (isGoing(props.row) && !isGoing(now.value ?? props.row)) {
+            emit('changed');
+        }
         logError.value = null;
     } catch (cause) {
         if (props.row?.id !== id) return;
@@ -154,6 +188,12 @@ const canStop = computed(
         (isGoing(props.row) || props.row.state === 'stale'),
 );
 
+const canDismiss = computed(
+    () =>
+        props.canManage &&
+        (props.failing || (props.newest && !!props.row?.dismissed)),
+);
+
 async function send(what: 'again' | 'latest' | 'stop'): Promise<void> {
     const row = props.row;
     if (!row || sending.value) return;
@@ -224,12 +264,12 @@ function copy(command: string): void {
                                 >{{ row.name }}</SheetTitle
                             >
                             <StatusBadge
-                                v-bind="deployBadge(row)"
+                                v-bind="deployBadge(now ?? row)"
                                 class="h-5!"
                                 :label="
                                     row.live
                                         ? $t('Live')
-                                        : deployBadge(row).label
+                                        : deployBadge(now ?? row).label
                                 "
                             />
                         </div>
@@ -254,9 +294,13 @@ function copy(command: string): void {
 
                 <div
                     v-if="
-                        hasFailed(row) || isGoing(row) || row.repo || row.image
+                        hasFailed(row) ||
+                        isGoing(row) ||
+                        stepped ||
+                        row.repo ||
+                        row.image
                     "
-                    class="flex max-h-[45%] shrink-0 flex-col gap-4 overflow-y-auto px-5 pt-5 pb-5 text-[13.5px]/[21px]"
+                    class="flex max-h-[55%] shrink-0 flex-col gap-4 overflow-y-auto px-5 pt-5 pb-5 text-[13.5px]/[21px]"
                 >
                     <div v-if="hasFailed(row)">
                         <h3 class="font-medium text-pretty break-words">
@@ -286,6 +330,12 @@ function copy(command: string): void {
                             }}</span>
                         </button>
                     </div>
+                    <DeploySteps
+                        v-else-if="stepped && now"
+                        :key="row.id"
+                        class="-mt-5"
+                        :row="now"
+                    />
                     <div
                         v-else-if="isGoing(row)"
                         class="h-1 shrink-0 overflow-hidden rounded-full bg-[rgb(127_135_180/0.18)]"
@@ -293,7 +343,7 @@ function copy(command: string): void {
                         :aria-valuenow="row.progress ?? 0"
                         aria-valuemin="0"
                         aria-valuemax="100"
-                        :aria-label="deployBadge(row).label"
+                        :aria-label="deployBadge(now ?? row).label"
                     >
                         <div
                             class="h-full rounded-full bg-[#4c5ee6] transition-[width] duration-500 ease-out motion-reduce:transition-none"
@@ -357,12 +407,18 @@ function copy(command: string): void {
                 </p>
 
                 <footer
-                    v-if="appUrl || canSend || canStop"
-                    class="flex flex-wrap items-center gap-2 border-t border-edge px-5 py-3.5"
+                    v-if="appUrl || canSend || canStop || canDismiss"
+                    class="flex flex-wrap items-center gap-2 border-t border-edge px-5 py-3.5 max-sm:*:grow"
                 >
                     <p
-                        class="min-w-0 flex-1 text-[13px]/5"
-                        :class="error ? 'text-status-down' : 'text-fg-muted'"
+                        class="min-w-0 flex-1 text-[13px]/5 max-sm:basis-full"
+                        :class="[
+                            error ? 'text-status-down' : 'text-fg-muted',
+                            {
+                                'max-sm:hidden':
+                                    !error && !(canSend && !reachable),
+                            },
+                        ]"
                         :role="error ? 'alert' : undefined"
                     >
                         <template v-if="error">{{ error }}</template>
@@ -370,6 +426,16 @@ function copy(command: string): void {
                             $t('Its machine is offline')
                         }}</template>
                     </p>
+                    <DashButton
+                        v-if="canDismiss"
+                        :label="
+                            failing
+                                ? $t('Mark as done')
+                                : $t('Put back in Needs fixing')
+                        "
+                        :disabled="dismissing"
+                        @click="emit('dismiss', failing)"
+                    />
                     <DashButton
                         v-if="appUrl"
                         :label="$t('Open app')"
