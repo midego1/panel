@@ -276,12 +276,12 @@ const labelClass = 'text-[13px]/5 font-medium text-(--ds-text-muted)';
             </template>
 
             <div class="overflow-x-auto">
-                <table class="w-full text-[13px]/5 sm:min-w-[640px]">
+                <table class="w-full text-[13px]/5">
                     <thead>
                         <tr class="text-(--ds-text-muted)">
                             <th :class="[th, 'pl-5']">{{ $t('Name') }}</th>
                             <th :class="th">{{ $t('What it does') }}</th>
-                            <th :class="[th, 'max-sm:hidden']">
+                            <th :class="[th, 'max-xl:hidden']">
                                 {{ $t('Followed by') }}
                             </th>
                             <th :class="[th, 'pr-5']" />
@@ -328,7 +328,7 @@ const labelClass = 'text-[13px]/5 font-medium text-(--ds-text-muted)';
                                 </span>
                             </td>
                             <td
-                                class="px-3 py-3 text-(--ds-text-secondary) max-sm:hidden"
+                                class="px-3 py-3 text-(--ds-text-secondary) max-xl:hidden"
                             >
                                 <span class="flex flex-col">
                                     <span>{{ followers(policy) }}</span>

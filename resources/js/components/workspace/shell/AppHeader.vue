@@ -10,7 +10,9 @@ import { useAutoCrumbs } from '@/components/workspace/shell/useAutoCrumbs';
 import { useAssistant } from '@/composables/useAssistant';
 import { useCommandPalette } from '@/composables/useCommandPalette';
 import { useDashShell } from '@/composables/useDashShell';
+import { useDashboardDesign } from '@/composables/useDashboardDesign';
 import { useMobileLayout } from '@/composables/useMobileLayout';
+import { useShellRail } from '@/legacy/useShellRail';
 
 const {
     menu = true,
@@ -30,6 +32,12 @@ const shell = useDashShell();
 const auto = useAutoCrumbs();
 const palette = useCommandPalette();
 const assistant = useAssistant();
+const { isLegacy } = useDashboardDesign();
+const rail = useShellRail();
+
+// Look A already has Ask AI in its side rail. The header button stays in Redesign and when the
+// Look A rail is hidden, so the assistant is still reachable.
+const showAskAi = computed(() => !isLegacy.value || rail.hidden.value);
 
 const crumbs = computed(() => shell.crumbs.value ?? auto.value);
 
@@ -115,7 +123,7 @@ const iconButton =
             id="dash-header-actions"
             class="flex shrink-0 items-center gap-2 empty:hidden max-sm:min-w-0 max-sm:shrink max-sm:flex-wrap"
         />
-        <IconTip v-if="inPanel" :label="$t('Ask AI')" hint="⌘J">
+        <IconTip v-if="inPanel && showAskAi" :label="$t('Ask AI')" hint="⌘J">
             <button
                 type="button"
                 class="max-lg:hidden"

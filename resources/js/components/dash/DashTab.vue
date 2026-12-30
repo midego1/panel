@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { Link } from '@inertiajs/vue3';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import { useDashboardDesign } from '@/composables/useDashboardDesign';
@@ -19,8 +20,10 @@ const {
 defineEmits<{ click: [event: MouseEvent] }>();
 defineSlots<{ suffix?: () => unknown }>();
 
-// The new dashboard marks the open tab with a soft pill alone, like the sidebar.
-const { isNew } = useDashboardDesign();
+// The new dashboard marks the open tab with a soft pill alone, like the sidebar. Look A did
+// the same at 457c85f2; only Classic keeps the bordered pill and underline.
+const { isNew, isLegacy } = useDashboardDesign();
+const soft = computed(() => isNew.value || isLegacy.value);
 </script>
 
 <template>
@@ -37,7 +40,7 @@ const { isNew } = useDashboardDesign();
             class="flex h-7.5 items-center gap-[7px] rounded-[7px] pr-[11px] pl-2.5 text-[13px]/5 font-medium tracking-[-0.01em] whitespace-nowrap transition-colors duration-150 group-focus-visible:outline-2 group-focus-visible:outline-(--ds-ring)"
             :class="
                 active
-                    ? isNew
+                    ? soft
                         ? 'bg-black/[0.055] text-fg-primary dark:bg-white/[0.075]'
                         : 'border-[0.5px] border-edge-control bg-surface-raised text-fg-primary'
                     : 'text-fg-tertiary group-hover:text-fg-secondary'
@@ -48,7 +51,7 @@ const { isNew } = useDashboardDesign();
             <slot name="suffix" />
         </span>
         <span
-            v-if="active && !isNew"
+            v-if="active && !soft"
             class="absolute right-[-1px] bottom-0 left-1.5 h-0.5 rounded-[1px] bg-(--dash-underline)"
             aria-hidden="true"
         />

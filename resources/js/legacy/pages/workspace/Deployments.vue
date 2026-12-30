@@ -325,23 +325,32 @@ onBeforeUnmount(() => {
 
         <DashTable class="border-t-[0.5px] border-edge-tabs">
             <template #head>
-                <DashTh icon="history" :width="150" first>{{
+                <DashTh icon="history" :width="150" :fit-width="108" first>{{
                     $t('When')
                 }}</DashTh>
-                <DashTh icon="layers-fill" fill>{{ $t('App') }}</DashTh>
-                <DashTh icon="code-fill" :width="200">{{
+                <DashTh icon="layers-fill" :fit-width="190" fill>{{
+                    $t('App')
+                }}</DashTh>
+                <DashTh icon="code-fill" :width="200" :fit-width="110">{{
                     $t('Version')
                 }}</DashTh>
-                <DashTh icon="branch-fill" :width="140">{{
+                <DashTh icon="branch-fill" :width="140" :fit-width="105">{{
                     $t('Trigger')
                 }}</DashTh>
-                <DashTh icon="user-fill" :width="150">{{ $t('By') }}</DashTh>
-                <DashTh icon="activity-fill" :width="160">{{
+                <DashTh icon="user-fill" :width="150" :fit-width="95">{{
+                    $t('By')
+                }}</DashTh>
+                <DashTh icon="activity-fill" :width="160" :fit-width="105">{{
                     $t('State')
                 }}</DashTh>
-                <DashTh icon="update-fill" :width="110" class="border-r-0!">{{
-                    $t('Took')
-                }}</DashTh>
+                <DashTh
+                    icon="update-fill"
+                    :width="110"
+                    :fit-width="85"
+                    :collapse="1"
+                    class="border-r-0!"
+                    >{{ $t('Took') }}</DashTh
+                >
             </template>
 
             <template v-for="day in days" :key="day.key">

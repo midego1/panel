@@ -344,7 +344,7 @@ const th = 'px-3 py-2.5 text-left text-[12px]/4 font-medium';
             </template>
 
             <div v-if="keys.length" class="overflow-x-auto">
-                <table class="w-full min-w-[640px] text-[13px]/5">
+                <table class="w-full text-[13px]/5">
                     <thead>
                         <tr class="text-(--ds-text-muted)">
                             <th :class="[th, 'pl-5']">{{ $t('Name') }}</th>
@@ -423,7 +423,7 @@ const th = 'px-3 py-2.5 text-left text-[12px]/4 font-medium';
             :padded="false"
         >
             <div v-if="requests.length" class="overflow-x-auto">
-                <table class="w-full text-[13px]/5 sm:min-w-[640px]">
+                <table class="w-full text-[13px]/5">
                     <thead>
                         <tr class="text-(--ds-text-muted)">
                             <th :class="[th, 'pl-5']">{{ $t('Status') }}</th>

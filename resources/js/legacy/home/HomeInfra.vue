@@ -79,7 +79,7 @@ function open(id: number, event: MouseEvent): void {
 
 const allMachines = computed(() => onWorkspace(machinesRoutes.index(slug)).url);
 const grid =
-    'grid grid-cols-[minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(220px,1fr)_minmax(240px,1.2fr)_140px_80px] items-center gap-4 px-4 max-lg:grid-cols-[minmax(0,1fr)_auto] max-lg:gap-x-3 max-lg:gap-y-3 max-lg:py-3.5';
+    'home-infra-grid grid grid-cols-[minmax(0,1.05fr)_minmax(0,0.62fr)_minmax(225px,1.4fr)_minmax(0,1.25fr)_minmax(0,0.95fr)_minmax(0,0.55fr)] items-center gap-x-2 px-4 max-lg:grid-cols-[minmax(0,1fr)_auto] max-lg:gap-x-3 max-lg:gap-y-3 max-lg:py-3.5';
 </script>
 
 <template>
@@ -105,7 +105,9 @@ const grid =
                 role="row"
             >
                 <span role="columnheader">{{ $t('Machine') }}</span>
-                <span role="columnheader">{{ $t('Where') }}</span>
+                <span role="columnheader" class="home-infra-where">{{
+                    $t('Where')
+                }}</span>
                 <span role="columnheader">{{ $t('Load') }}</span>
                 <span role="columnheader">{{ $t('Services') }}</span>
                 <span role="columnheader">{{ $t('Updates') }}</span>
@@ -145,7 +147,7 @@ const grid =
                 </Link>
 
                 <span
-                    class="flex min-w-0 items-center gap-2 text-[13px]/5 text-fg-secondary max-lg:justify-end"
+                    class="home-infra-where flex min-w-0 items-center gap-2 text-[13px]/5 text-fg-secondary max-lg:justify-end"
                     role="cell"
                 >
                     <BrandLogo
@@ -159,7 +161,7 @@ const grid =
                 </span>
 
                 <span
-                    class="grid grid-cols-3 gap-2 max-lg:col-span-2"
+                    class="grid grid-cols-3 gap-1 max-lg:col-span-2"
                     role="cell"
                 >
                     <span
@@ -199,7 +201,7 @@ const grid =
                 >
                     <span
                         v-if="machine.services.length"
-                        class="flex shrink-0 items-center"
+                        class="home-infra-logos flex shrink-0 items-center"
                     >
                         <IconTip
                             v-for="(service, index) in machine.services"
@@ -208,7 +210,7 @@ const grid =
                             side="top"
                         >
                             <span
-                                class="flex size-6 shrink-0 items-center justify-center overflow-clip rounded-full border-[1.5px] border-surface-tray-panel bg-surface-tile not-last:-mr-1.5"
+                                class="home-infra-logo flex size-6 shrink-0 items-center justify-center overflow-clip rounded-full border-[1.5px] border-surface-tray-panel bg-surface-tile not-last:-mr-1.5"
                                 :style="{
                                     zIndex: machine.services.length - index,
                                 }"

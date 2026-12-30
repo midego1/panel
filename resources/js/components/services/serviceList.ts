@@ -87,7 +87,11 @@ export function logoName(service: WorkspaceService): string {
     return image && brandMark(image) ? image : service.name;
 }
 
-export function subtitle(service: WorkspaceService, offline = false): string {
+export function subtitle(
+    service: WorkspaceService,
+    offline = false,
+    runningNote = true,
+): string {
     const parts = [
         imageLabel(service.details?.image) ??
             [service.manager, service.kind]
@@ -95,7 +99,12 @@ export function subtitle(service: WorkspaceService, offline = false): string {
                 .join(' · ')
                 .replaceAll('_', ' '),
     ];
-    if (!offline && !isManaged(service) && service.status === 'running') {
+    if (
+        runningNote &&
+        !offline &&
+        !isManaged(service) &&
+        service.status === 'running'
+    ) {
         parts.push(trans('already running'));
     }
     if (service.hidden) {

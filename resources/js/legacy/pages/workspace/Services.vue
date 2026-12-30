@@ -1358,6 +1358,7 @@ onBeforeUnmount(() => {
                 <DashTh
                     first
                     fill
+                    :fit-width="200"
                     :sortable="!byMachine"
                     :sort-dir="sortDirOf('name')"
                     @sort="toggleSort('name')"
@@ -1373,19 +1374,25 @@ onBeforeUnmount(() => {
                 <DashTh
                     icon="monitors-fill"
                     :width="168"
+                    :fit-width="160"
                     sortable
                     :sort-dir="sortDirOf('status')"
                     @sort="toggleSort('status')"
                 >
                     {{ $t('Status') }}
                 </DashTh>
-                <DashTh v-if="showMachine" icon="machines-fill" :width="124">{{
-                    $t('Machine')
-                }}</DashTh>
+                <DashTh
+                    v-if="showMachine"
+                    icon="machines-fill"
+                    :width="124"
+                    :fit-width="124"
+                    >{{ $t('Machine') }}</DashTh
+                >
                 <DashTh
                     v-if="showUsage"
                     icon="monitors-fill"
                     :width="112"
+                    :fit-width="105"
                     sortable
                     :sort-dir="sortDirOf('cpu')"
                     @sort="toggleSort('cpu')"
@@ -1396,6 +1403,8 @@ onBeforeUnmount(() => {
                     v-if="showUsage"
                     icon="package-fill"
                     :width="150"
+                    :fit-width="140"
+                    :collapse="2"
                     sortable
                     :sort-dir="sortDirOf('memory')"
                     @sort="toggleSort('memory')"
@@ -1405,6 +1414,8 @@ onBeforeUnmount(() => {
                 <DashTh
                     icon="globe-fill"
                     :width="128"
+                    :fit-width="128"
+                    :collapse="1"
                     sortable
                     :sort-dir="sortDirOf('ports')"
                     @sort="toggleSort('ports')"

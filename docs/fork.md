@@ -93,6 +93,28 @@ and three old Look A strings restored; existing upstream values untouched, sorte
 fork-adapted expectations in `tests/Feature/MobileLayoutTest.php` and
 `tests/Feature/Settings/DashboardDesignTest.php`.
 
+### Look A visual follow-up (30 December 2026)
+
+The second 1083 px visual pass touched shared upstream components only behind Look A checks or
+with old sizes/props restored for other designs:
+
+- `resources/js/components/icons/FilledIcon.vue` (Reicon set for Look A, Classic unchanged)
+- `resources/js/components/dash/DashTab.vue` and `resources/js/components/services/StatusTab.vue`
+  (soft selected pill for Look A and Redesign)
+- `resources/js/components/workspace/shell/AppHeader.vue` (Ask AI hidden while the Look A rail is
+  visible, shown when the rail is hidden)
+- `resources/js/components/dash/DashTable.vue`, `DashTh.vue` and new `tableFit.ts` (Look A table
+  fitting, optional column hiding and compact action columns)
+- `resources/js/components/machines/machineTableColumns.ts` and `tests/js/machines-table.test.mjs`
+- `resources/js/components/backups/{BackupMachinesTable,DestinationsTable,HistoryTable}.vue`
+- `resources/js/components/services/{ServiceListRow.vue,serviceList.ts}`
+- `resources/js/legacy/...` pages/components and `resources/css/legacy.css` for per-page fit
+  metadata, responsive settings tables, the Home Infrastructure grid, and the restored
+  `legacy/pages/workspace/Serverless.vue` copy.
+
+Look A-only table fitting hides optional columns in collapse order, keeps rows one line and
+removes horizontal overflow at 1083 px; Classic and Redesign keep their original tables.
+
 ## Merging upstream
 
 ```sh
@@ -197,13 +219,13 @@ rebrand (none were renamed now):
 ## Checks
 
 - `php artisan test --compact --parallel --processes=2` (with OpenSSH client available, as
-  CI has): 4510 passed, 2 skipped, 3 failed. All 3 failures are upstream tests that assert
-  the redesign is what stored `new` means: `DashboardDesignTest` (expects `dash-new` for
-  stored `new`) and two `MobileLayoutTest` theme-color assertions (`#0b0b18`). They are
-  left in place; Look A now returns `dash-legacy` and its old theme colours for those
-  accounts.
-- Also passing: Pint (`composer lint:check`), PHPStan (`composer types:check`),
-  `npm run check`, `npm run types:check`, `npm run build`.
-- The new `tests/Feature/LegacyDashboardDesignTest.php` covers the default Look A,
-  switching to classic/redesign and back, today's Home data for both Look A and Redesign,
-  and the migration of accounts with no design.
+  CI has): 4513 passed, 2 skipped, 0 failed.
+- `node --test tests/js/*.test.mjs`: 242 passed, 0 failed, including the Machines footer
+  alignment test and the table-fit hide-order test.
+- Pint (`composer lint:check`): passed, 2381 files.
+- PHPStan (`composer types:check`): passed, 1487 files, 0 errors.
+- `npm run check`, `npm run types:check`, `npm run build`: passed.
+- `php scripts/check-legacy-sync.php`: all Look A copies in sync with upstream `3489db4c`.
+- `tests/Feature/LegacyDashboardDesignTest.php` covers the default Look A, switching to
+  classic/redesign and back, today's Home data for both Look A and Redesign, and the
+  migration of accounts with no design.

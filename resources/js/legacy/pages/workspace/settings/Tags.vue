@@ -271,7 +271,7 @@ const labelClass = 'text-[13px]/5 font-medium text-(--ds-text-muted)';
                 </div>
 
                 <div class="overflow-x-auto">
-                    <table class="w-full text-[13px]/5 sm:min-w-[560px]">
+                    <table class="w-full text-[13px]/5">
                         <thead>
                             <tr class="text-(--ds-text-muted)">
                                 <th :class="[th, 'pl-5 max-sm:pl-4']">

@@ -774,19 +774,32 @@ const dateField =
         <template v-else>
             <DashTable class="border-t-[0.5px] border-edge-tabs">
                 <template #head>
-                    <DashTh icon="activity-fill" :width="84" first>{{
-                        $t('When')
-                    }}</DashTh>
-                    <DashTh icon="user-fill" :width="200">{{
+                    <DashTh
+                        icon="activity-fill"
+                        :width="100"
+                        :fit-width="100"
+                        first
+                        >{{ $t('When') }}</DashTh
+                    >
+                    <DashTh icon="user-fill" :width="200" :fit-width="145">{{
                         $t('Who')
                     }}</DashTh>
-                    <DashTh icon="activity-fill" :width="398">{{
-                        $t('What')
+                    <DashTh
+                        icon="activity-fill"
+                        :width="398"
+                        :fit-width="260"
+                        >{{ $t('What') }}</DashTh
+                    >
+                    <DashTh
+                        icon="machines-fill"
+                        :width="136"
+                        :fit-width="120"
+                        :collapse="1"
+                        >{{ $t('Machine') }}</DashTh
+                    >
+                    <DashTh icon="globe-fill" :fit-width="170" fill>{{
+                        $t('From')
                     }}</DashTh>
-                    <DashTh icon="machines-fill" :width="136">{{
-                        $t('Machine')
-                    }}</DashTh>
-                    <DashTh icon="globe-fill" fill>{{ $t('From') }}</DashTh>
                 </template>
 
                 <template v-for="row in rows" :key="row.key">

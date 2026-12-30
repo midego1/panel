@@ -11,6 +11,10 @@ const {
     fill = false,
     sortable = false,
     sortDir = null,
+    /** Narrower preferred width used when fitting Look A tables. */
+    fitWidth,
+    /** At narrow widths, columns with this mark hide smallest number first. */
+    collapse,
 } = defineProps<{
     icon?: FilledIconName;
     width?: number;
@@ -20,6 +24,8 @@ const {
     sortable?: boolean;
     /** Set when this is the sorted column; the header shows the arrow and aria-sort. */
     sortDir?: 'asc' | 'desc' | null;
+    fitWidth?: number;
+    collapse?: number;
 }>();
 
 // The new dashboard's headers are words alone; the classic one keeps an icon on each.
@@ -37,6 +43,10 @@ defineSlots<{
 <template>
     <th
         scope="col"
+        :data-col-width="width"
+        :data-col-min="fitWidth"
+        :data-col-fill="fill || undefined"
+        :data-col-collapse="collapse"
         class="h-10 border-r-[0.5px] border-b-[0.5px] border-r-edge-cell border-b-edge p-0 align-middle font-normal"
         :aria-sort="
             sortable

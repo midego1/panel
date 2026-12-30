@@ -258,12 +258,14 @@ const th = 'px-3 py-2.5 text-left text-[12px]/4 font-medium';
         </p>
 
         <div class="overflow-x-auto">
-            <table class="w-full min-w-[620px] text-[13px]/5">
+            <table class="w-full text-[13px]/5">
                 <thead>
                     <tr class="text-(--ds-text-muted)">
                         <th :class="[th, 'w-40 pl-5']">{{ $t('For') }}</th>
                         <th :class="th">{{ $t('Domain') }}</th>
-                        <th :class="th">{{ $t('Status') }}</th>
+                        <th :class="[th, 'max-xl:hidden']">
+                            {{ $t('Status') }}
+                        </th>
                         <th :class="[th, 'pr-5']" />
                     </tr>
                 </thead>
@@ -283,7 +285,7 @@ const th = 'px-3 py-2.5 text-left text-[12px]/4 font-medium';
                                     $t('Not connected')
                                 }}</span>
                             </td>
-                            <td class="px-3 py-3">
+                            <td class="px-3 py-3 max-xl:hidden">
                                 <span
                                     v-if="row.domain"
                                     class="rounded-full px-2 py-px text-[11.5px]/4 font-medium"

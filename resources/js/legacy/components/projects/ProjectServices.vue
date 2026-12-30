@@ -123,10 +123,7 @@ useTableLabels(useTemplateRef<HTMLTableElement>('table'));
     <div
         class="dash-table dash-table-bare overflow-x-auto rounded-[10px] border-[0.5px] border-edge-card bg-surface-main shadow-card"
     >
-        <table
-            ref="table"
-            class="w-full min-w-[1000px] border-separate border-spacing-0"
-        >
+        <table ref="table" class="w-full border-separate border-spacing-0">
             <thead>
                 <tr
                     class="h-9 bg-[#f6f6f6] dark:bg-[#1b1b1b] [&>th]:border-b-[0.5px] [&>th]:border-edge-tabs"
@@ -138,10 +135,10 @@ useTableLabels(useTemplateRef<HTMLTableElement>('table'));
                     <th :class="head" class="w-[170px]">
                         {{ $t('Machine') }}
                     </th>
-                    <th :class="head" class="w-[180px]">
+                    <th :class="[head, 'w-[180px] max-xl:hidden']">
                         {{ $t('Private address') }}
                     </th>
-                    <th :class="head" class="w-[270px]">
+                    <th :class="[head, 'w-[270px] max-xl:hidden']">
                         {{ $t('Connected to') }}
                     </th>
                     <th :class="head" class="pr-3">{{ $t('Status') }}</th>
@@ -205,7 +202,7 @@ useTableLabels(useTemplateRef<HTMLTableElement>('table'));
                             >
                         </span>
                     </td>
-                    <td class="p-0">
+                    <td class="p-0 max-xl:hidden">
                         <span
                             class="font-ui-mono text-[12px]/4 whitespace-nowrap"
                             :class="
@@ -216,7 +213,7 @@ useTableLabels(useTemplateRef<HTMLTableElement>('table'));
                             >{{ address(node) ?? '–' }}</span
                         >
                     </td>
-                    <td class="p-0">
+                    <td class="p-0 max-xl:hidden">
                         <span
                             v-if="node.kind === 'app'"
                             class="flex items-center gap-1.5 pr-3"

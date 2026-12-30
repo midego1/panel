@@ -190,7 +190,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
 <template>
     <DashTable>
         <template #head>
-            <DashTh icon="machines-fill" :width="250" first>
+            <DashTh icon="machines-fill" :width="280" :fit-width="280" first>
                 <template v-if="canManage" #lead>
                     <DashCheckbox
                         :model-value="allPicked"
@@ -204,21 +204,30 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                 </template>
                 {{ $t('Machine') }}
             </DashTh>
-            <DashTh icon="database-fill" :width="196">{{
+            <DashTh icon="database-fill" :width="150" :fit-width="125">{{
                 $t('Destination')
             }}</DashTh>
-            <DashTh icon="activity-fill" :width="116">{{
+            <DashTh icon="activity-fill" :width="108" :fit-width="108">{{
                 $t('Schedule')
             }}</DashTh>
-            <DashTh icon="layers-fill" :width="140">{{
-                $t('Services')
-            }}</DashTh>
-            <DashTh icon="setup-fill" :width="200">{{
+            <DashTh
+                icon="layers-fill"
+                :width="140"
+                :fit-width="108"
+                :collapse="1"
+                >{{ $t('Services') }}</DashTh
+            >
+            <DashTh icon="setup-fill" :width="175" :fit-width="170">{{
                 $t('Last backup')
             }}</DashTh>
-            <DashTh icon="zip-fill" :width="90" class="border-r-0!">{{
-                $t('Size')
-            }}</DashTh>
+            <DashTh
+                icon="zip-fill"
+                :width="90"
+                :fit-width="85"
+                :collapse="2"
+                class="border-r-0!"
+                >{{ $t('Size') }}</DashTh
+            >
             <DashTh fill class="border-r-0!" />
         </template>
 

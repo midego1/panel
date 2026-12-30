@@ -65,7 +65,7 @@ const emit = defineEmits<{
     hide: [hidden: boolean];
 }>();
 
-const { isNew } = useDashboardDesign();
+const { isNew, isLegacy } = useDashboardDesign();
 
 const offline = computed(() => machine?.connection === 'offline');
 const managed = computed(() => isManaged(service));
@@ -133,7 +133,7 @@ const quiet = computed(
                     <span
                         v-else
                         class="truncate font-ui-mono text-[11px]/3.5 text-fg-faint"
-                        >{{ subtitle(service, offline) }}</span
+                        >{{ subtitle(service, offline, !isLegacy) }}</span
                     >
                 </span>
             </span>

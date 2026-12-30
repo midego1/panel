@@ -844,7 +844,12 @@ onBeforeUnmount(() => {
 
                 <DashTable class="border-t-[0.5px] border-edge-tabs">
                     <template #head>
-                        <DashTh icon="monitors-fill" :width="262" first>
+                        <DashTh
+                            icon="monitors-fill"
+                            :width="320"
+                            :fit-width="240"
+                            first
+                        >
                             <template v-if="canManage" #lead>
                                 <DashCheckbox
                                     v-model="allPicked"
@@ -854,24 +859,46 @@ onBeforeUnmount(() => {
                             </template>
                             {{ $t('Monitor') }}
                         </DashTh>
-                        <DashTh icon="activity-fill" :width="176">{{
-                            $t('Status')
-                        }}</DashTh>
-                        <DashTh icon="table-fill" :width="212">{{
-                            $t('Last 30 days')
-                        }}</DashTh>
-                        <DashTh icon="setup-fill" :width="94">{{
-                            $t('Uptime')
-                        }}</DashTh>
-                        <DashTh icon="sort-fill" :width="110">{{
-                            $t('Response')
-                        }}</DashTh>
-                        <DashTh icon="machines-fill" :width="128">{{
-                            $t('Machine')
-                        }}</DashTh>
-                        <DashTh icon="activity-fill" fill>{{
-                            $t('Checked')
-                        }}</DashTh>
+                        <DashTh
+                            icon="activity-fill"
+                            :width="176"
+                            :fit-width="176"
+                            >{{ $t('Status') }}</DashTh
+                        >
+                        <DashTh
+                            icon="table-fill"
+                            :width="212"
+                            :fit-width="200"
+                            :collapse="1"
+                            >{{ $t('Last 30 days') }}</DashTh
+                        >
+                        <DashTh
+                            icon="setup-fill"
+                            :width="108"
+                            :fit-width="108"
+                            >{{ $t('Uptime') }}</DashTh
+                        >
+                        <DashTh
+                            icon="sort-fill"
+                            :width="110"
+                            :fit-width="100"
+                            :collapse="2"
+                            >{{ $t('Response') }}</DashTh
+                        >
+                        <DashTh
+                            icon="machines-fill"
+                            :width="128"
+                            :fit-width="128"
+                            :collapse="3"
+                            >{{ $t('Machine') }}</DashTh
+                        >
+                        <DashTh
+                            icon="activity-fill"
+                            :width="132"
+                            :fit-width="132"
+                            fill
+                            >{{ $t('Checked') }}</DashTh
+                        >
                     </template>
 
                     <DashTr
@@ -894,9 +921,7 @@ onBeforeUnmount(() => {
                                     />
                                 </span>
                             </template>
-                            <span
-                                class="flex max-w-[200px] min-w-0 items-center gap-2"
-                            >
+                            <span class="flex min-w-0 items-center gap-2">
                                 <BrandLogo
                                     v-if="hasLogo(monitor)"
                                     :name="`${monitor.name} ${monitor.service?.name ?? ''} ${monitor.service?.image ?? ''}`"

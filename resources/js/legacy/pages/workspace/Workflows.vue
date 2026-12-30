@@ -338,16 +338,28 @@ const runLook: Record<string, { status: DashStatus; label: string }> = {
                 </h2>
                 <DashTable class="border-t-[0.5px] border-edge-tabs">
                     <template #head>
-                        <DashTh icon="branch-fill" :width="300" first>{{
-                            $t('Workflow')
+                        <DashTh
+                            icon="branch-fill"
+                            :width="300"
+                            :fit-width="210"
+                            first
+                            >{{ $t('Workflow') }}</DashTh
+                        >
+                        <DashTh
+                            icon="user-fill"
+                            :width="220"
+                            :fit-width="120"
+                            >{{ $t('Asked by') }}</DashTh
+                        >
+                        <DashTh
+                            icon="activity-fill"
+                            :width="300"
+                            :fit-width="160"
+                            >{{ $t('Why') }}</DashTh
+                        >
+                        <DashTh icon="history" :fit-width="100" fill>{{
+                            $t('Asked')
                         }}</DashTh>
-                        <DashTh icon="user-fill" :width="220">{{
-                            $t('Asked by')
-                        }}</DashTh>
-                        <DashTh icon="activity-fill" :width="300">{{
-                            $t('Why')
-                        }}</DashTh>
-                        <DashTh icon="history" fill>{{ $t('Asked') }}</DashTh>
                     </template>
                     <DashTr
                         v-for="a in approvals"
@@ -394,22 +406,35 @@ const runLook: Record<string, { status: DashStatus; label: string }> = {
 
             <DashTable class="border-t-[0.5px] border-edge-tabs">
                 <template #head>
-                    <DashTh icon="branch-fill" :width="300" first>{{
-                        $t('Workflow')
-                    }}</DashTh>
-                    <DashTh icon="activity-fill" :width="220">{{
-                        $t('Starts when')
-                    }}</DashTh>
-                    <DashTh icon="layers-fill" :width="80">{{
+                    <DashTh
+                        icon="branch-fill"
+                        :width="300"
+                        :fit-width="210"
+                        first
+                        >{{ $t('Workflow') }}</DashTh
+                    >
+                    <DashTh
+                        icon="activity-fill"
+                        :width="220"
+                        :fit-width="160"
+                        >{{ $t('Starts when') }}</DashTh
+                    >
+                    <DashTh icon="layers-fill" :width="92" :fit-width="92">{{
                         $t('Steps')
                     }}</DashTh>
-                    <DashTh icon="history" :width="210">{{
+                    <DashTh icon="history" :width="210" :fit-width="140">{{
                         $t('Last run')
                     }}</DashTh>
-                    <DashTh icon="table-fill" :width="120">{{
-                        $t('Last 7 days')
+                    <DashTh
+                        icon="table-fill"
+                        :width="120"
+                        :fit-width="120"
+                        :collapse="1"
+                        >{{ $t('Last 7 days') }}</DashTh
+                    >
+                    <DashTh icon="setup-fill" :fit-width="86" fill>{{
+                        $t('State')
                     }}</DashTh>
-                    <DashTh icon="setup-fill" fill>{{ $t('State') }}</DashTh>
                 </template>
                 <DashTr
                     v-for="w in shown"

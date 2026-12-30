@@ -42,17 +42,29 @@ const emit = defineEmits<{
 <template>
     <DashTable>
         <template #head>
-            <DashTh icon="database-fill" :width="320" first>{{
+            <DashTh icon="database-fill" :width="320" :fit-width="280" first>{{
                 $t('Destination')
             }}</DashTh>
-            <DashTh icon="table-fill" :width="180">{{ $t('Kind') }}</DashTh>
-            <DashTh icon="activity-fill" :width="220">{{
+            <DashTh
+                icon="table-fill"
+                :width="180"
+                :fit-width="150"
+                :collapse="2"
+                >{{ $t('Kind') }}</DashTh
+            >
+            <DashTh icon="activity-fill" :width="220" :fit-width="190">{{
                 $t('Status')
             }}</DashTh>
-            <DashTh icon="machines-fill" :width="140">{{
+            <DashTh icon="machines-fill" :width="140" :fit-width="120">{{
                 $t('Used by')
             }}</DashTh>
-            <DashTh icon="zip-fill" :width="110">{{ $t('Stored') }}</DashTh>
+            <DashTh
+                icon="zip-fill"
+                :width="110"
+                :fit-width="95"
+                :collapse="1"
+                >{{ $t('Stored') }}</DashTh
+            >
             <DashTh fill class="border-r-0!" />
         </template>
         <DashTr v-for="destination in destinations" :key="destination.id">

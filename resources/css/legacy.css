@@ -657,3 +657,72 @@ html.dash-legacy.dark .deploy-log {
     --log-warn: #f0943c;
     --log-bad: #f0695a;
 }
+
+/* Look A fits tables to the panel at any width: DashTable sets column widths and hides
+   optional columns, keeping every row one compact line. */
+html.dash-legacy .dash-table--fit table {
+    width: 100%;
+    min-width: 0;
+    table-layout: fixed;
+}
+
+html.dash-legacy .dash-table--fit th > div,
+html.dash-legacy .dash-table--fit td > div {
+    min-width: 0;
+    max-width: none;
+    overflow: hidden;
+}
+
+html.dash-legacy .dash-table--fit th > div {
+    box-sizing: border-box;
+}
+
+html.dash-legacy .dash-table--fit td > div > *,
+html.dash-legacy .dash-table--fit th > div > * {
+    min-width: 0;
+}
+
+html.dash-legacy .dash-table--fit .truncate {
+    max-width: 100%;
+}
+
+/* At unfolded-phone and narrow-panel widths, tighten table padding so names and values stay
+   readable inside the fitted columns without changing the wider desktop layout. */
+html.dash-legacy .dash-table--fit.dash-table--tight th > div,
+html.dash-legacy .dash-table--fit.dash-table--tight td > div {
+    padding-right: 8px;
+}
+
+html.dash-legacy .dash-table--fit.dash-table--tight th:first-child > div,
+html.dash-legacy .dash-table--fit.dash-table--tight td:first-child > div {
+    padding-left: 14px;
+    gap: 8px;
+}
+
+html.dash-legacy .dash-table--fit.dash-table--tight th > div {
+    gap: 6px;
+}
+
+/* Home Infrastructure: between the phone layout and the wide desktop grid, the Where column
+   hides so the Load meters and Services text keep their space at 1083. */
+@media (min-width: 1024px) and (max-width: 1279px) {
+    html.dash-legacy .home-infra-grid {
+        grid-template-columns:
+            minmax(0, 100fr) 210px minmax(0, 152fr) minmax(0, 98fr)
+            minmax(0, 83fr);
+        column-gap: 5px;
+    }
+
+    html.dash-legacy .home-infra-grid > .home-infra-where {
+        display: none;
+    }
+
+    html.dash-legacy .home-infra-grid .home-infra-logo {
+        width: 20px;
+        height: 20px;
+    }
+
+    html.dash-legacy .home-infra-grid .home-infra-logo:nth-child(n + 5) {
+        display: none;
+    }
+}

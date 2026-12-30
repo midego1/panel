@@ -904,7 +904,12 @@ const countLabel = computed(() => {
         <div v-else class="border-t-[0.5px] border-edge-tabs">
             <DashTable>
                 <template #head>
-                    <DashTh icon="projects-fill" :width="224" first>
+                    <DashTh
+                        icon="projects-fill"
+                        :width="224"
+                        :fit-width="185"
+                        first
+                    >
                         <template v-if="canManage" #lead>
                             <DashCheckbox
                                 v-model="allPicked"
@@ -924,27 +929,50 @@ const countLabel = computed(() => {
                             </button>
                         </template>
                     </DashTh>
-                    <DashTh v-if="hasTags" icon="tag-fill" :width="184">{{
-                        $t('Tags')
-                    }}</DashTh>
-                    <DashTh icon="layers-fill" :width="216">{{
+                    <DashTh
+                        v-if="hasTags"
+                        icon="tag-fill"
+                        :width="184"
+                        :fit-width="140"
+                        :collapse="0"
+                        >{{ $t('Tags') }}</DashTh
+                    >
+                    <DashTh icon="layers-fill" :width="216" :fit-width="185">{{
                         $t('Stack')
                     }}</DashTh>
-                    <DashTh icon="machines-fill" :width="176">{{
-                        $t('Machine')
-                    }}</DashTh>
-                    <DashTh icon="globe-fill" :width="168">{{
-                        $t('Domain')
-                    }}</DashTh>
-                    <DashTh icon="monitors-fill" :width="132">{{
-                        $t('Status')
-                    }}</DashTh>
-                    <DashTh icon="user-fill" :width="160">{{
-                        $t('Deployed by')
-                    }}</DashTh>
-                    <DashTh icon="activity-fill" fill>{{
-                        $t('Updated')
-                    }}</DashTh>
+                    <DashTh
+                        icon="machines-fill"
+                        :width="176"
+                        :fit-width="180"
+                        >{{ $t('Machine') }}</DashTh
+                    >
+                    <DashTh
+                        icon="globe-fill"
+                        :width="168"
+                        :fit-width="130"
+                        :collapse="1"
+                        >{{ $t('Domain') }}</DashTh
+                    >
+                    <DashTh
+                        icon="monitors-fill"
+                        :width="132"
+                        :fit-width="130"
+                        >{{ $t('Status') }}</DashTh
+                    >
+                    <DashTh
+                        icon="user-fill"
+                        :width="160"
+                        :fit-width="125"
+                        :collapse="2"
+                        >{{ $t('Deployed by') }}</DashTh
+                    >
+                    <DashTh
+                        icon="activity-fill"
+                        :fit-width="100"
+                        :collapse="3"
+                        fill
+                        >{{ $t('Updated') }}</DashTh
+                    >
                 </template>
 
                 <DashTr

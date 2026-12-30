@@ -10,12 +10,15 @@ const { name, size = 16 } = defineProps<{
     size?: number;
 }>();
 
-const { isNew } = useDashboardDesign();
+const { isNew, isLegacy } = useDashboardDesign();
 
-// The new dashboard draws the matching Reicon. Those sit in a padded 24px box, so they're
-// scaled up a little to look the same size as the panel's own.
+// The new dashboard draws the matching Reicon. Look A (457c85f2) did the same, so Look A keeps
+// that icon set and its sizes while Classic keeps the panel's own FilledIcon drawings. Those
+// Reicons sit in a padded 24px box, so they're scaled up a little to look the same size as the
+// panel's own.
 const reicon = computed(() => {
-    const match = isNew.value ? filledToReicon[name] : undefined;
+    const match =
+        isNew.value || isLegacy.value ? filledToReicon[name] : undefined;
 
     return match ? reicons[match] : null;
 });

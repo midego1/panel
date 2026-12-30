@@ -29,6 +29,10 @@ import TablePagination from '@/components/dash/TablePagination.vue';
 import ToolbarButton from '@/components/dash/ToolbarButton.vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import type { FilledIconName } from '@/components/icons/filledIcons';
+import {
+    machineTableColumns,
+    machineTableFooterCells,
+} from '@/components/machines/machineTableColumns';
 import InputError from '@/components/InputError.vue';
 import ClearDataDialog from '@/components/machines/ClearDataDialog.vue';
 import MachineLogoStack from '@/components/machines/MachineLogoStack.vue';
@@ -790,6 +794,12 @@ const anyOnline = computed(() =>
     machines.value.some((machine) => machine.connection !== 'offline'),
 );
 const showUsage = computed(() => anyOnline.value);
+const columns = computed(() =>
+    machineTableColumns(hasTags.value, showUsage.value),
+);
+const footerCells = computed(() =>
+    machineTableFooterCells(hasTags.value, showUsage.value),
+);
 
 const updatedAt = ref(Date.now());
 const now = ref(Date.now());
@@ -1300,7 +1310,7 @@ function formatBytes(bytes: number | undefined): string {
 
         <DashTable class="border-t-[0.5px] border-edge-tabs">
             <template #head>
-                <DashTh :width="180" first>
+                <DashTh :width="180" :fit-width="178" first>
                     <template #lead>
                         <span class="-mr-1 flex items-center gap-2">
                             <DashCheckbox
@@ -1316,31 +1326,57 @@ function formatBytes(bytes: number | undefined): string {
                     </template>
                     {{ $t('Machine') }}
                 </DashTh>
-                <DashTh icon="branch-fill" :width="132">{{
+                <DashTh icon="branch-fill" :width="132" :fit-width="134">{{
                     $t('Environment')
                 }}</DashTh>
-                <DashTh v-if="hasTags" icon="tag-fill" :width="200">{{
-                    $t('Tags')
-                }}</DashTh>
-                <DashTh icon="globe-fill" :width="140">{{
+                <DashTh
+                    v-if="hasTags"
+                    icon="tag-fill"
+                    :width="200"
+                    :fit-width="130"
+                    :collapse="0"
+                    >{{ $t('Tags') }}</DashTh
+                >
+                <DashTh icon="globe-fill" :width="140" :fit-width="136">{{
                     $t('Provider')
                 }}</DashTh>
-                <DashTh v-if="showUsage" icon="monitors-fill" :width="104">{{
-                    $t('CPU')
-                }}</DashTh>
-                <DashTh v-if="showUsage" icon="package-fill" :width="150">{{
-                    $t('Memory')
-                }}</DashTh>
-                <DashTh v-if="showUsage" icon="database-fill" :width="158">{{
-                    $t('Disk')
-                }}</DashTh>
-                <DashTh icon="layers-fill" :width="104">{{
-                    $t('Services')
-                }}</DashTh>
-                <DashTh icon="upload-fill" :width="126">{{
-                    $t('Last backup')
-                }}</DashTh>
-                <DashTh fill class="border-r-0!">
+                <DashTh
+                    v-if="showUsage"
+                    icon="monitors-fill"
+                    :width="104"
+                    :fit-width="100"
+                    >{{ $t('CPU') }}</DashTh
+                >
+                <DashTh
+                    v-if="showUsage"
+                    icon="package-fill"
+                    :width="150"
+                    :fit-width="148"
+                    >{{ $t('Memory') }}</DashTh
+                >
+                <DashTh
+                    v-if="showUsage"
+                    icon="database-fill"
+                    :width="158"
+                    :fit-width="145"
+                    :collapse="1"
+                    >{{ $t('Disk') }}</DashTh
+                >
+                <DashTh
+                    icon="layers-fill"
+                    :width="104"
+                    :fit-width="104"
+                    :collapse="2"
+                    >{{ $t('Services') }}</DashTh
+                >
+                <DashTh
+                    icon="upload-fill"
+                    :width="126"
+                    :fit-width="126"
+                    :collapse="3"
+                    >{{ $t('Last backup') }}</DashTh
+                >
+                <DashTh :width="44" fill class="border-r-0!">
                     <span class="sr-only">{{ $t('Actions') }}</span>
                 </DashTh>
             </template>
@@ -1774,7 +1810,7 @@ function formatBytes(bytes: number | undefined): string {
 
             <tr v-if="visibleMachines.length === 0">
                 <td
-                    :colspan="(hasTags ? 10 : 9) - (showUsage ? 0 : 3)"
+                    :colspan="columns.length"
                     class="h-26 border-b-[0.5px] border-b-edge text-center text-[13px]/5 text-fg-muted"
                 >
                     {{ $t('No machines match your filters.') }}
@@ -1789,69 +1825,84 @@ function formatBytes(bytes: number | undefined): string {
             </tr>
 
             <tr v-else class="bg-surface-card-footer">
-                <DashTd first :height="43.5">
-                    <span class="font-medium tracking-[-0.01em]">{{
-                        totals.count === 1
-                            ? $t('1 machine')
-                            : $t(':count machines', {
-                                  count: String(totals.count),
-                              })
-                    }}</span>
-                </DashTd>
-                <DashTd v-if="hasTags" :height="43.5" />
-                <DashTd :height="43.5">
-                    <span class="text-fg-muted">{{
-                        totals.providers === 1
-                            ? $t('1 provider')
-                            : $t(':count providers', {
-                                  count: String(totals.providers),
-                              })
-                    }}</span>
-                </DashTd>
-                <DashTd v-if="showUsage" :height="43.5">
-                    <UsageMeter
-                        v-if="totals.cpu !== null"
-                        :percent="totals.cpu"
-                        quiet
-                        >{{ totals.cpu }}%</UsageMeter
+                <template
+                    v-for="(cell, columnIndex) in footerCells"
+                    :key="cell.column"
+                >
+                    <DashTd
+                        :first="columnIndex === 0"
+                        :height="43.5"
+                        :class="
+                            cell.column === 'actions'
+                                ? 'border-r-0!'
+                                : undefined
+                        "
                     >
-                </DashTd>
-                <DashTd v-if="showUsage" :height="43.5">
-                    <UsageMeter
-                        v-if="totals.memory"
-                        :percent="totals.memory.percent"
-                        quiet
-                        >{{ pair(totals.memory).used
-                        }}<span class="text-fg-faint">
-                            / {{ pair(totals.memory).total }}</span
-                        ></UsageMeter
-                    >
-                </DashTd>
-                <DashTd v-if="showUsage" :height="43.5">
-                    <UsageMeter
-                        v-if="totals.disk"
-                        :percent="totals.disk.percent"
-                        quiet
-                        >{{ pair(totals.disk).used
-                        }}<span class="text-fg-faint">
-                            / {{ pair(totals.disk).total }}</span
-                        ></UsageMeter
-                    >
-                </DashTd>
-                <DashTd :height="43.5">
-                    <span class="text-fg-muted tabular-nums">{{
-                        totals.services
-                    }}</span>
-                </DashTd>
-                <DashTd :height="43.5">
-                    <span v-if="totals.never" class="text-[#f5a833]">{{
-                        $t(':count never', { count: String(totals.never) })
-                    }}</span>
-                    <span v-else class="text-fg-muted">{{
-                        $t('All backed up')
-                    }}</span>
-                </DashTd>
-                <DashTd :height="43.5" class="border-r-0!" />
+                        <template v-if="cell.key === 'count'">
+                            <span class="font-medium tracking-[-0.01em]">{{
+                                totals.count === 1
+                                    ? $t('1 machine')
+                                    : $t(':count machines', {
+                                          count: String(totals.count),
+                                      })
+                            }}</span>
+                        </template>
+                        <template v-else-if="cell.key === 'providers'">
+                            <span class="text-fg-muted">{{
+                                totals.providers === 1
+                                    ? $t('1 provider')
+                                    : $t(':count providers', {
+                                          count: String(totals.providers),
+                                      })
+                            }}</span>
+                        </template>
+                        <template v-else-if="cell.key === 'cpu'">
+                            <UsageMeter
+                                v-if="totals.cpu !== null"
+                                :percent="totals.cpu"
+                                quiet
+                                >{{ totals.cpu }}%</UsageMeter
+                            >
+                        </template>
+                        <template v-else-if="cell.key === 'memory'">
+                            <UsageMeter
+                                v-if="totals.memory"
+                                :percent="totals.memory.percent"
+                                quiet
+                                >{{ pair(totals.memory).used
+                                }}<span class="text-fg-faint">
+                                    / {{ pair(totals.memory).total }}</span
+                                ></UsageMeter
+                            >
+                        </template>
+                        <template v-else-if="cell.key === 'disk'">
+                            <UsageMeter
+                                v-if="totals.disk"
+                                :percent="totals.disk.percent"
+                                quiet
+                                >{{ pair(totals.disk).used
+                                }}<span class="text-fg-faint">
+                                    / {{ pair(totals.disk).total }}</span
+                                ></UsageMeter
+                            >
+                        </template>
+                        <template v-else-if="cell.key === 'services'">
+                            <span class="text-fg-muted tabular-nums">{{
+                                totals.services
+                            }}</span>
+                        </template>
+                        <template v-else-if="cell.key === 'lastBackup'">
+                            <span v-if="totals.never" class="text-[#f5a833]">{{
+                                $t(':count never', {
+                                    count: String(totals.never),
+                                })
+                            }}</span>
+                            <span v-else class="text-fg-muted">{{
+                                $t('All backed up')
+                            }}</span>
+                        </template>
+                    </DashTd>
+                </template>
             </tr>
         </DashTable>
         <TablePagination

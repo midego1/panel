@@ -495,7 +495,7 @@ function shortDate(iso: string | null): string {
                 :message="upload.errors.image"
             />
             <div v-if="images.length" class="overflow-x-auto">
-                <table class="w-full min-w-[560px] text-[13px]/5">
+                <table class="w-full text-[13px]/5">
                     <thead>
                         <tr class="text-(--ds-text-muted)">
                             <th :class="[th, 'w-20 pl-4']">
@@ -712,7 +712,7 @@ function shortDate(iso: string | null): string {
                 </div>
 
                 <div v-if="shares.length" class="overflow-x-auto">
-                    <table class="w-full min-w-[560px] text-[13px]/5">
+                    <table class="w-full text-[13px]/5">
                         <thead>
                             <tr class="text-(--ds-text-muted)">
                                 <th :class="[th, 'pl-4']">

@@ -84,16 +84,28 @@ const serviceHref = (backup: BackupRow) =>
 <template>
     <DashTable>
         <template #head>
-            <DashTh icon="layers-fill" :width="250" first>{{
+            <DashTh icon="layers-fill" :width="250" :fit-width="180" first>{{
                 $t('Service')
             }}</DashTh>
-            <DashTh icon="machines-fill" :width="140">{{
+            <DashTh icon="machines-fill" :width="140" :fit-width="125">{{
                 $t('Machine')
             }}</DashTh>
-            <DashTh icon="setup-fill" :width="150">{{ $t('Status') }}</DashTh>
-            <DashTh icon="zip-fill" :width="96">{{ $t('Size') }}</DashTh>
-            <DashTh icon="database-fill" :width="270">{{ $t('Where') }}</DashTh>
-            <DashTh icon="activity-fill" :width="150">{{ $t('When') }}</DashTh>
+            <DashTh icon="setup-fill" :width="150" :fit-width="105">{{
+                $t('Status')
+            }}</DashTh>
+            <DashTh icon="zip-fill" :width="96" :fit-width="85" :collapse="1">{{
+                $t('Size')
+            }}</DashTh>
+            <DashTh
+                icon="database-fill"
+                :width="270"
+                :fit-width="200"
+                :collapse="2"
+                >{{ $t('Where') }}</DashTh
+            >
+            <DashTh icon="activity-fill" :width="150" :fit-width="115">{{
+                $t('When')
+            }}</DashTh>
             <DashTh fill class="border-r-0!" />
         </template>
         <DashTr v-for="backup in history" :key="backup.id">

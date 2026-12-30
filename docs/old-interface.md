@@ -5,6 +5,44 @@ backend, data, routes and features, and restores Look A's pages, shell, settings
 and admin frames, mobile layout, colours and copy. Upstream's redesign remains selectable; classic
 stays selectable too.
 
+## Follow-up review fixes (30 December 2026)
+
+A second visual pass at 1083 px against `457c85f2` fixed the remaining layout and style
+deltas without changing Classic or Redesign:
+
+1. **Icons.** `FilledIcon.vue` now maps to the `457c85f2` Reicon set for Look A as well as
+   Redesign; Classic keeps the panel's own filled icons. Icons with no old equivalent keep the
+   current icon at the old size.
+2. **Tabs.** `DashTab.vue` and `StatusTab.vue` use the soft grey pill alone for the selected
+   tab in Look A; Classic keeps the bordered pill and underline.
+3. **Ask AI.** The workspace header hides its duplicate Ask AI button in Look A while the side
+   rail is visible, and shows it again when the rail is hidden, so the assistant stays reachable.
+4. **Machines footer.** `components/machines/machineTableColumns.ts` now drives both the header
+   and footer cells for every `hasTags` / `showUsage` combination, with the logic covered by
+   `tests/js/machines-table.test.mjs`.
+5. **Table fitting at 1083.** `DashTable.vue` and `tableFit.ts` fit Look A tables to the panel:
+   columns interpolate between preferred and minimum widths, optional columns hide in collapse
+   order, action columns stay compact and the remaining width is used by the content columns.
+   Tables under 820 px use slightly tighter cell padding; below 40rem the existing phone card
+   layout stays, so columns are not hidden on phones. A second pure module,
+   `tests/js/table-fit.test.mjs`, covers hiding order, full-width distribution and wide layouts.
+6. **Table cut-offs.** Deployments `By`, Backups `Last backup` and Monitors `Uptime` are fixed.
+   Backups now gives `Machine` room for the IP; Monitors widens `Monitor` and keeps
+   `Uptime`/`Checked`; Serverless hides `Repository` at 1083 while `Live deploy` stays collapsed
+   first; settings and project-services tables drop fixed min-widths and hide optional columns
+   at narrow widths. Services omits the newer `already running` subtitle suffix in Look A so the
+   old short subtitle stays one line.
+7. **Home Infrastructure.** `legacy/home/HomeInfra.vue` uses flexible fractions, hides `Where`
+   between 1024 and 1279 px, keeps the three Load meters readable, and caps the narrow-width
+   service logo stack at four icons. The `Machine`/`Load` header overlap is gone and rows keep
+   their live readings at 1083.
+
+All 45 dashboard routes plus the workspaces picker were captured as fresh old-vs-current
+1083 px light side-by-sides. The remaining differences from `457c85f2` are current upstream
+features and responsive hiding (for example Services `Import apps`/`Found`, the newer Deploy
+state and action, the Extra setup step in the sidebar, and optional columns hidden at 1083 to
+keep rows on one line). No table, header or page overflows horizontally at 1083.
+
 ## What is in this fork
 
 - Switch points: `resources/js/app.ts` (layouts), `resources/js/lib/pages.ts` (legacy page
@@ -75,12 +113,19 @@ the enabled parts were exercised.
 
 ## Checks done
 
+- Final follow-up checks (30 December 2026): PHP suite 4513 passed, 2 skipped; tests/js 242
+  passed; Pint passed (2381 files); PHPStan passed (1487 files, 0 errors); `npm run check`,
+  `npm run types:check` and `npm run build` passed; `scripts/check-legacy-sync.php` reported
+  every Look A copy in sync with upstream `3489db4c`.
 - Browser routes at 1440, 1083 and 390 px, light and dark: all accessible dashboard routes
   rendered without horizontal overflow or console/page errors (except expected 404s for the
   URL-bound project/agents guesses corrected to route keys, and the local gateway 503).
   Seeded data covered machines, services in machine inventory, projects, monitors, plus seeded
   deployment, backup destination/history, integration, workflow, import, serverless app and
   activity.
+- 1083 px old-vs-current pass: all 45 dashboard routes plus the workspaces picker checked for
+  table/panel overflow and visible ellipsis; no table overflows and no visible cell truncation
+  remains (the only script hits are sr-only Actions column headings).
 - Actions: 88 browser interaction checks across every page and shared frame. All enabled
   actions passed; the two remaining script notes were test assumptions (the online seeded home
   has no "Show 5 more" until issues exist; the workflow plus button is reached through the step
