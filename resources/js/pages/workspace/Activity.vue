@@ -3,7 +3,7 @@ import { Head, Link, router } from '@inertiajs/vue3';
 import { Check, Ellipsis } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import serverosMark from '@/components/dash/assets/serveros-mark.svg?raw';
+import BrandMark from '@/components/brand/BrandMark.vue';
 import BrandLogo from '@/components/dash/BrandLogo.vue';
 import DashAvatar from '@/components/dash/DashAvatar.vue';
 import DashHeader from '@/components/dash/DashHeader.vue';
@@ -846,10 +846,9 @@ const dateField =
                                         :size="12"
                                         class="text-fg-tertiary"
                                     />
-                                    <span
+                                    <BrandMark
                                         v-else
                                         class="flex h-[13.5px] w-3 [&>svg]:size-full"
-                                        v-html="serverosMark"
                                     />
                                 </span>
                                 <span

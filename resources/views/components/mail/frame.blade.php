@@ -5,6 +5,8 @@
     $socials = $brand ? [] : (config('serveros.mail_socials') ?: []);
     $links = $brand ? [] : (config('serveros.mail_links') ?: [[\App\Support\Brand::website(), config('app.url')]]);
     $company = \App\Support\Brand::signOff();
+    $brandName = \App\Support\Brand::name();
+    $brandLogo = \App\Support\Brand::emailLogoInk();
     $address = \App\Support\Brand::address();
 @endphp
 <!DOCTYPE html>
@@ -38,8 +40,8 @@
                             @else
                                 <table role="presentation" cellpadding="0" cellspacing="0" border="0">
                                     <tr>
-                                        <td style="padding-right:8px; vertical-align:middle;"><img src="{{ asset('images/email/logo-ink.png') }}" width="18" height="20" alt="" style="display:block; border:0;"></td>
-                                        <td style="vertical-align:middle; font-size:18px; line-height:22px; font-weight:600; letter-spacing:-0.02em; color:#151515;">{{ config('app.name') }}</td>
+                                        <td style="padding-right:8px; vertical-align:middle;"><img src="{{ $brandLogo }}" width="18" height="20" alt="" style="display:block; border:0;"></td>
+                                        <td style="vertical-align:middle; font-size:18px; line-height:22px; font-weight:600; letter-spacing:-0.02em; color:#151515;">{{ $brandName }}</td>
                                     </tr>
                                 </table>
                             @endif
@@ -58,8 +60,8 @@
                                         <td style="vertical-align:middle;">
                                             <table role="presentation" cellpadding="0" cellspacing="0" border="0">
                                                 <tr>
-                                                    <td style="padding-right:7px; vertical-align:middle;"><img src="{{ asset('images/email/logo-ink.png') }}" width="15" height="17" alt="" style="display:block; border:0;"></td>
-                                                    <td style="vertical-align:middle; font-size:15px; line-height:20px; font-weight:600; letter-spacing:-0.02em; color:#151515;">{{ config('app.name') }}</td>
+                                                    <td style="padding-right:7px; vertical-align:middle;"><img src="{{ $brandLogo }}" width="15" height="17" alt="" style="display:block; border:0;"></td>
+                                                    <td style="vertical-align:middle; font-size:15px; line-height:20px; font-weight:600; letter-spacing:-0.02em; color:#151515;">{{ $brandName }}</td>
                                                 </tr>
                                             </table>
                                         </td>

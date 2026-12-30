@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Head } from '@inertiajs/vue3';
+import { Head, usePage } from '@inertiajs/vue3';
 import { trans } from 'laravel-vue-i18n';
 import { computed, onBeforeUnmount, onMounted } from 'vue';
 import DashTray from '@/components/dash/DashTray.vue';
@@ -22,6 +22,9 @@ import type {
     OwnerProps,
     Summary,
 } from '@/components/install/types';
+
+const page = usePage<{ name?: string }>();
+const brandName = computed(() => String(page.props.name ?? 'ServerOS'));
 
 const props = defineProps<{
     step: InstallStep;
@@ -64,7 +67,7 @@ const header = computed(() =>
 </script>
 
 <template>
-    <Head :title="$t('Set up ServerOS')" />
+    <Head :title="$t('Set up :name', { name: brandName })" />
     <div
         class="ds-root flex min-h-svh flex-col bg-surface-main font-ui text-fg-primary antialiased"
     >
@@ -74,7 +77,7 @@ const header = computed(() =>
             <ServerosLogo
                 class="w-[125px]! text-fg-primary"
                 role="img"
-                aria-label="ServerOS"
+                :aria-label="brandName"
                 aria-hidden="false"
             />
 

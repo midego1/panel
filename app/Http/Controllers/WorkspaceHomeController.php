@@ -142,8 +142,8 @@ class WorkspaceHomeController extends Controller
             'recentDeploys' => fn () => $this->recentDeploys($machines),
             'busiest' => fn () => $this->busiest($machines),
             // The new dashboard opens on everything you run: the projects, then each machine and the services on it.
-            'projects' => fn () => $request->user()->dashboard_design === 'new' ? $this->projects($workspace) : null,
-            'infra' => fn () => $request->user()->dashboard_design === 'new' ? $this->infra($machines) : null,
+            'projects' => fn () => in_array($request->user()->dashboard_design, ['new', 'redesign'], true) ? $this->projects($workspace) : null,
+            'infra' => fn () => in_array($request->user()->dashboard_design, ['new', 'redesign'], true) ? $this->infra($machines) : null,
             'security' => $securityOf,
             'backups' => fn () => $this->backups($machines, $recentBackupsOf()),
             'panelUpdate' => Edition::installAdmin($request->user(), $workspace) ? PanelUpdates::notice() : null,

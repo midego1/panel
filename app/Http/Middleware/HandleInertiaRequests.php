@@ -77,7 +77,7 @@ class HandleInertiaRequests extends Middleware
 
         $shared = [
             ...parent::share($request),
-            'name' => config('app.name'),
+            'name' => Brand::name(),
             'celebrate' => fn () => $request->routeIs('workspace.*') && ! $request->routeIs('workspace.welcome.*') && $request->user()?->hasVerifiedEmail()
                 ? (bool) $request->session()->pull('celebrate_trial', false)
                 : false,

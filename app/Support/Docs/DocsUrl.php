@@ -2,6 +2,7 @@
 
 namespace App\Support\Docs;
 
+use App\Support\Brand;
 use Illuminate\Support\Facades\Route;
 
 final class DocsUrl
@@ -10,13 +11,13 @@ final class DocsUrl
 
     public static function home(): string
     {
-        return Route::has('docs.index') ? rtrim(route('docs.index'), '/') : self::PUBLIC;
+        return Route::has('docs.index') ? rtrim(route('docs.index'), '/') : Brand::docsUrl();
     }
 
     public static function page(string $section, string $page): string
     {
         return Route::has('docs.show')
             ? route('docs.show', [$section, $page])
-            : self::PUBLIC.'/'.rawurlencode($section).'/'.rawurlencode($page);
+            : Brand::docsUrl().'/'.rawurlencode($section).'/'.rawurlencode($page);
     }
 }

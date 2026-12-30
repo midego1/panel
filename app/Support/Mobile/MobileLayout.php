@@ -14,7 +14,7 @@ final class MobileLayout
     /** Whether this person gets it (SERVEROS_MOBILE): on, off, or "staff" for the panel's admins only. */
     public static function enabled(?User $user): bool
     {
-        if ($user === null || $user->dashboard_design !== User::NEW_ACCOUNT_DASHBOARD) {
+        if ($user === null || ! in_array($user->dashboard_design, [User::NEW_ACCOUNT_DASHBOARD, 'redesign'], true)) {
             return false;
         }
 

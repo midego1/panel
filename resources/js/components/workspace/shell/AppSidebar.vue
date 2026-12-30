@@ -2,7 +2,7 @@
 import { usePage } from '@inertiajs/vue3';
 import { X } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
-import serverosMark from '@/components/dash/assets/serveros-mark.svg?raw';
+import BrandMark from '@/components/brand/BrandMark.vue';
 import SectionLabel from '@/components/dash/SectionLabel.vue';
 import FilledIcon from '@/components/icons/FilledIcon.vue';
 import AccountMenu from '@/components/workspace/AccountMenu.vue';
@@ -87,10 +87,8 @@ const focusRing =
                     class="flex min-w-0 items-center gap-3 rounded-[5px]"
                     :class="focusRing"
                 >
-                    <span
+                    <BrandMark
                         class="flex h-[18px] w-[15.93px] shrink-0 text-fg-primary"
-                        aria-hidden="true"
-                        v-html="serverosMark"
                     />
                     <span
                         class="truncate text-[14px]/5 font-medium tracking-[-0.015em] text-fg-primary"
@@ -129,10 +127,8 @@ const focusRing =
                 aria-expanded="false"
                 @click="emit('toggle')"
             >
-                <span
+                <BrandMark
                     class="flex h-[18px] w-[15.93px] group-hover:hidden group-focus-visible:hidden"
-                    aria-hidden="true"
-                    v-html="serverosMark"
                 />
                 <span
                     class="hidden text-fg-tertiary group-hover:flex group-focus-visible:flex"

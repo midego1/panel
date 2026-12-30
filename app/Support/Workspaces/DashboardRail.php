@@ -23,7 +23,7 @@ final class DashboardRail
         $workspace = $request->route('workspace');
         $user = $request->user();
 
-        if (! $request->routeIs('workspace.*') || ! $workspace instanceof Workspace || ! $user instanceof User || $user->dashboard_design !== 'new') {
+        if (! $request->routeIs('workspace.*') || ! $workspace instanceof Workspace || ! $user instanceof User || ! in_array($user->dashboard_design, ['new', 'redesign'], true)) {
             return null;
         }
 

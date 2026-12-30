@@ -6,7 +6,7 @@
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
 
-        <title>Pulse · ServerOS admin</title>
+        <title>Pulse · {{ \App\Support\Brand::name() }} admin</title>
 
         <script>
             (function () {
@@ -39,7 +39,7 @@
                                 <span style="font-size: 13px">Admin</span>
                             </a>
                             <span style="width: 1px; height: 18px; background: var(--ds-border)" aria-hidden="true"></span>
-                            <img src="/images/landing/serveros-logo.svg" alt="" class="pulse-logo" style="height: 18px; width: auto">
+                            <img src="/images/landing/serveros-logo.svg" alt="{{ \App\Support\Brand::name() }}" class="pulse-logo" style="height: 18px; width: auto">
                             <span style="font-size: 17px; font-weight: 550; color: var(--ds-text)">Pulse</span>
                         </div>
                         @php($period = request()->query('period', '1_hour'))

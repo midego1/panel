@@ -2,6 +2,7 @@
 
 namespace App\Support\Mail;
 
+use App\Support\Brand;
 use Illuminate\Notifications\Messages\MailMessage;
 
 /**
@@ -38,7 +39,7 @@ final class BrandMail
         ];
         $data['imageUrl'] = asset('images/email/'.$content['image'].'.jpg');
         $data['iconUrl'] = asset('images/email/icon-'.$content['image'].'.png');
-        $data['logoUrl'] = asset('images/email/logo.png');
+        $data['logoUrl'] = Brand::emailLogo();
 
         return $data;
     }

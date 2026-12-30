@@ -3,6 +3,7 @@
 @import 'tw-animate-css';
 
 @package-css 'marketing-theme.css';
+@import './legacy.css';
 
 @source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
 @source '../../storage/framework/views/*.php';

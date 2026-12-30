@@ -2,6 +2,7 @@
 
 namespace App\Support\StatusPages;
 
+use App\Support\Brand;
 use GdImage;
 
 class StatusOgImage
@@ -125,7 +126,7 @@ class StatusOgImage
         $mark = resource_path('images/serveros-mark-ink.png');
         if (is_file($mark) && ($logo = imagecreatefrompng($mark)) instanceof GdImage) {
             imagefilter($logo, IMG_FILTER_NEGATE);
-            $brand = 'ServerOS';
+            $brand = Brand::name();
             $x = $right - self::textWidth($brand, $bold, 20);
             imagecopyresampled($image, $logo, $x - 34, 574, 0, 0, 24, 27, imagesx($logo), imagesy($logo));
             imagettftext($image, 20, 0, $x, 598, $text, $bold, $brand);

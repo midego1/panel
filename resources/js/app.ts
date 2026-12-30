@@ -11,6 +11,8 @@ import {
 } from '@/composables/useAppearance';
 import ViewingAsFrame from '@/layouts/ViewingAsFrame.vue';
 import WorkspaceLayout from '@/layouts/WorkspaceLayout.vue';
+import LegacyWorkspaceLayout from '@/legacy/layouts/WorkspaceLayout.vue';
+import { dashboardDesignFromProps } from '@/composables/useDashboardDesign';
 import { initializeBlurIps } from '@/lib/blurIps';
 
 const AccountLayout = defineAsyncComponent(
@@ -68,9 +70,13 @@ function pickLayout(
             return [AppLayout, SettingsLayout];
         case name.startsWith('workspace/settings/'):
         case name.startsWith('workspace/') && isSettingsItem(name, props):
-            return [WorkspaceLayout, WorkspaceSettingsLayout];
+            return dashboardDesignFromProps(props) === 'legacy'
+                ? [LegacyWorkspaceLayout, WorkspaceSettingsLayout]
+                : [WorkspaceLayout, WorkspaceSettingsLayout];
         case name.startsWith('workspace/'):
-            return WorkspaceLayout;
+            return dashboardDesignFromProps(props) === 'legacy'
+                ? LegacyWorkspaceLayout
+                : WorkspaceLayout;
         case name.startsWith('workspaces/'):
             return AccountLayout;
         default:
@@ -87,7 +93,7 @@ function hideBoot(): void {
 }
 
 void createInertiaApp({
-    resolve: resolvePanelPage,
+    resolve: (name, page) => resolvePanelPage(name, page?.props),
     title: (title, page) =>
         !title
             ? appName

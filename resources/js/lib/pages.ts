@@ -1,10 +1,14 @@
 import type { DefineComponent } from 'vue';
+import { dashboardDesignFromProps } from '@/composables/useDashboardDesign';
 import { loadInBackground } from '@/lib/backgroundLoad';
 
 type PageModule = { default: DefineComponent };
 type PageLoader = () => Promise<PageModule>;
 
 const own = import.meta.glob<PageModule>('../pages/**/*.vue');
+
+/** Look A's own versions of pages, beside upstream's; only used for the legacy design. */
+const legacyOwn = import.meta.glob<PageModule>('../legacy/pages/**/*.vue');
 
 const fromPackages = import.meta.glob<PageModule>(
     '../../../vendor/serveroshq/*/resources/js/pages/**/*.vue',
@@ -13,6 +17,7 @@ const fromPackages = import.meta.glob<PageModule>(
 const PACKAGE_PAGE = /\/resources\/js\/pages\/(.+)\.vue$/;
 
 const pages: Record<string, PageLoader> = {};
+const legacyPages: Record<string, PageLoader> = {};
 
 for (const [path, load] of Object.entries(fromPackages)) {
     const name = PACKAGE_PAGE.exec(path)?.[1];
@@ -26,6 +31,10 @@ for (const [path, load] of Object.entries(own)) {
     pages[path.slice('../pages/'.length, -'.vue'.length)] = load;
 }
 
+for (const [path, load] of Object.entries(legacyOwn)) {
+    legacyPages[path.slice('../legacy/pages/'.length, -'.vue'.length)] = load;
+}
+
 const preloaded = new Set<string>();
 
 const WORKSPACE_CORE_PAGES = [
@@ -36,8 +45,14 @@ const WORKSPACE_CORE_PAGES = [
     'workspace/Monitors',
 ];
 
-export async function resolvePanelPage(name: string): Promise<DefineComponent> {
-    const load = pages[name];
+export async function resolvePanelPage(
+    name: string,
+    props?: Record<string, unknown>,
+): Promise<DefineComponent> {
+    const load =
+        dashboardDesignFromProps(props) === 'legacy'
+            ? (legacyPages[name] ?? pages[name])
+            : pages[name];
 
     if (!load) {
         throw new Error(`Page not found: ${name}`);

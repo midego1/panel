@@ -4,6 +4,33 @@ namespace App\Support;
 
 final class Brand
 {
+    public static function name(): string
+    {
+        return self::filled('name') ?? (string) config('app.name');
+    }
+
+    public static function docsUrl(): string
+    {
+        return rtrim(self::filled('docs_url') ?? 'https://docs.serveros.com', '/');
+    }
+
+    public static function emailLogo(): string
+    {
+        return asset(self::filled('email_logo') ?? 'images/email/logo.png');
+    }
+
+    public static function emailLogoInk(): string
+    {
+        return asset(self::filled('email_logo_ink') ?? 'images/email/logo-ink.png');
+    }
+
+    public static function markSvg(): string
+    {
+        $path = resource_path('js/components/dash/assets/serveros-mark.svg');
+
+        return is_file($path) ? (string) file_get_contents($path) : '';
+    }
+
     public static function company(): ?string
     {
         return self::filled('company');
@@ -11,7 +38,7 @@ final class Brand
 
     public static function signOff(): string
     {
-        return self::company() ?? (string) config('app.name');
+        return self::company() ?? self::name();
     }
 
     public static function address(): ?string

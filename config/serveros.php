@@ -40,6 +40,11 @@ return [
     'tunnel_ready_url' => env('SERVEROS_TUNNEL_READY_URL', 'http://cloudflared:20241/ready'),
 
     'brand' => [
+        // One place for the product name, logo files and links a fork changes.
+        'name' => env('SERVEROS_BRAND_NAME', env('APP_NAME', 'ServerOS')),
+        'docs_url' => env('SERVEROS_DOCS_URL', 'https://docs.serveros.com'),
+        'email_logo' => env('SERVEROS_EMAIL_LOGO', 'images/email/logo.png'),
+        'email_logo_ink' => env('SERVEROS_EMAIL_LOGO_INK', 'images/email/logo-ink.png'),
         'company' => env('SERVEROS_COMPANY'),
         'address' => env('SERVEROS_COMPANY_ADDRESS'),
         'website' => env('SERVEROS_WEBSITE_NAME'),
