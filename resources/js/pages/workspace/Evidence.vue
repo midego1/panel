@@ -333,7 +333,6 @@ function since(item: AccessItem): string {
                 <div class="flex min-w-0 flex-col gap-1">
                     <h1
                         class="text-[20px]/7 font-medium tracking-[-0.015em] text-fg-primary"
-                        :class="{ 'sr-only': isNew }"
                     >
                         {{ $t('Evidence for your audit') }}
                     </h1>

@@ -162,28 +162,6 @@ const pages = [
         },
     },
     {
-        name: 'Evidence',
-        path: 'pages/workspace/Evidence.vue',
-        heading: 'Evidence for your audit',
-        intro: 'A pack for SOC 2 or ISO 27001, made from what ServerOS already records',
-        props: {
-            workspace,
-            available: false,
-            period: 'quarter',
-            framework: 'soc2',
-            frameworks: [],
-            from: '2026-10-01',
-            to: '2026-12-31',
-            earliest: '2026-01-01',
-            today: '2026-12-30',
-            targets: {},
-            controls: [],
-            summary: null,
-            access: [],
-            reviews: [],
-        },
-    },
-    {
         name: 'Config as code',
         path: 'pages/workspace/code/WorkspaceCode.vue',
         heading: 'Your setup as files',
@@ -229,7 +207,7 @@ const pages = [
     },
 ];
 
-await test('the five pages hide their title on the new dashboard only', async (t) => {
+await test('the four pages hide their title on the new dashboard only', async (t) => {
     const vite = await viteFor(t);
     for (const entry of pages) {
         const component = await load(vite, entry.path);
