@@ -176,7 +176,6 @@
     "1 row": "1 Zeile",
     "1 rule depends on a network interface or another chain that ServerOS doesn’t check. Ports that rule could open show as “May be open”.": "1 Regel hängt von einer Netzwerkschnittstelle oder einer anderen Chain ab, die ServerOS nicht prüft. Ports, die sie öffnen könnte, erscheinen als „Möglicherweise offen“.",
     "1 running": "1 aktiv",
-    "1 security": "1 Sicherheit",
     "1 security fix is past its target": "1 Sicherheitsfix ist über dem Ziel",
     "1 security problem in :package": "1 Sicherheitsproblem in :package",
     "1 security update": "1 Sicherheitsupdate",

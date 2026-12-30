@@ -176,7 +176,6 @@
     "1 row": "1 पंक्ति",
     "1 rule depends on a network interface or another chain that ServerOS doesn’t check. Ports that rule could open show as “May be open”.": "1 नियम किसी नेटवर्क इंटरफ़ेस या दूसरी चेन पर निर्भर है जिसे ServerOS नहीं जाँचता। जिन पोर्ट को वह नियम खोल सकता है, वे “शायद खुला” दिखते हैं।",
     "1 running": "1 चालू",
-    "1 security": "1 सुरक्षा",
     "1 security fix is past its target": "1 सुरक्षा फ़िक्स अपने लक्ष्य से पीछे है",
     "1 security problem in :package": ":package में 1 सुरक्षा समस्या",
     "1 security update": "1 सुरक्षा अपडेट",

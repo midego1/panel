@@ -176,7 +176,6 @@
     "1 row": "행 1개",
     "1 rule depends on a network interface or another chain that ServerOS doesn’t check. Ports that rule could open show as “May be open”.": "규칙 1개가 ServerOS가 확인하지 않는 네트워크 인터페이스나 다른 체인에 의존해요. 그 규칙이 열 수 있는 포트는 “열려 있을 수 있음”으로 표시돼요.",
     "1 running": "1개 실행 중",
-    "1 security": "보안 1개",
     "1 security fix is past its target": "보안 수정 1개가 목표 기한을 넘겼습니다",
     "1 security problem in :package": ":package에 보안 문제 1개",
     "1 security update": "보안 업데이트 1개",

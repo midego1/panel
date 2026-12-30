@@ -281,11 +281,9 @@ const tableGrid =
                         class="text-status-pending"
                     >
                         <span class="hidden @min-[760px]:inline">{{
-                            machine.securityUpdates === 1
-                                ? $t('1 security')
-                                : $t(':count security', {
-                                      count: String(machine.securityUpdates),
-                                  })
+                            $t(':count security', {
+                                count: String(machine.securityUpdates),
+                            })
                         }}</span>
                         <span class="@min-[760px]:hidden">{{
                             machine.securityUpdates === 1

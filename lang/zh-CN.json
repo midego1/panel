@@ -176,7 +176,6 @@
     "1 row": "1 行",
     "1 rule depends on a network interface or another chain that ServerOS doesn’t check. Ports that rule could open show as “May be open”.": "有 1 条规则依赖于 ServerOS 不会检查的网络接口或另一条链。该规则可能打开的端口会显示为“可能开放”。",
     "1 running": "1 个运行中",
-    "1 security": "1 个安全",
     "1 security fix is past its target": "1 个安全修复已超过目标期限",
     "1 security problem in :package": ":package 有 1 个安全问题",
     "1 security update": "1 个安全更新",
