@@ -844,7 +844,13 @@ onBeforeUnmount(() => {
 
                 <DashTable class="border-t-[0.5px] border-edge-tabs">
                     <template #head>
-                        <DashTh icon="monitors-fill" :width="262" first>
+                        <DashTh
+                            icon="monitors-fill"
+                            :width="262"
+                            fill
+                            first
+                            class="min-w-[262px]"
+                        >
                             <template v-if="canManage" #lead>
                                 <DashCheckbox
                                     v-model="allPicked"
@@ -869,7 +875,7 @@ onBeforeUnmount(() => {
                         <DashTh icon="machines-fill" :width="128">{{
                             $t('Machine')
                         }}</DashTh>
-                        <DashTh icon="activity-fill" fill>{{
+                        <DashTh icon="activity-fill" :width="126">{{
                             $t('Checked')
                         }}</DashTh>
                     </template>
@@ -895,7 +901,7 @@ onBeforeUnmount(() => {
                                 </span>
                             </template>
                             <span
-                                class="flex max-w-[200px] min-w-0 items-center gap-2"
+                                class="flex min-w-0 flex-1 items-center gap-2 [contain:inline-size]"
                             >
                                 <BrandLogo
                                     v-if="hasLogo(monitor)"
@@ -909,12 +915,13 @@ onBeforeUnmount(() => {
                                 />
                                 <a
                                     :href="showHref(monitor)"
-                                    class="shrink-0 font-medium tracking-[-0.01em] text-fg-primary"
+                                    class="min-w-0 truncate font-medium tracking-[-0.01em] text-fg-primary"
+                                    :title="monitor.name"
                                     @click.prevent
                                     >{{ monitor.name }}</a
                                 >
                                 <span
-                                    class="truncate font-ui-mono text-[11.5px]/4 text-fg-faint"
+                                    class="min-w-0 shrink-[999] truncate font-ui-mono text-[11.5px]/4 text-fg-faint"
                                     >{{ address(monitor) }}</span
                                 >
                             </span>
