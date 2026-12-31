@@ -165,7 +165,7 @@ const pages = [
         name: 'Config as code',
         path: 'pages/workspace/code/WorkspaceCode.vue',
         heading: 'Your setup as files',
-        intro: 'ServerOS writes down what runs on your machines as YAML files.',
+        intro: 'ServerOS writes down what runs on your machines as YAML files',
         props: {
             workspace,
             code: {
