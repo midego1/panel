@@ -30,6 +30,7 @@ use App\Support\Integrations\OpenBao\SecretRotation;
 use App\Support\Integrations\Sentry\SentryReleases;
 use App\Support\Machines\MachineMoves;
 use App\Support\Machines\MachinePolicies;
+use App\Support\Otel\AppVariables;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -875,6 +876,14 @@ class DaemonJobQueue
         return self::backupKeepReleased() && self::atLeast($machine, (string) config('daemon.backup_keep_since'));
     }
 
+    /** Whether the daemon can remove its oldest backups at an S3 destination (`destination_keep`). */
+    public static function canKeepAtDestination(Machine $machine): bool
+    {
+        $since = config('daemon.destination_keep_since');
+
+        return is_string($since) && $since !== '' && self::atLeast($machine, $since);
+    }
+
     public static function canLimitResources(Machine $machine): bool
     {
         return self::atLeast($machine, (string) config('daemon.resource_limits_since'));
@@ -1125,6 +1134,10 @@ class DaemonJobQueue
         }
         if ($secretEnv !== []) {
             $command['job']['env'] = [...(array) ($command['job']['env'] ?? []), ...$secretEnv];
+        }
+
+        if ($record->kind === 'deploy' && is_array($command['job'] ?? null) && ($otel = AppVariables::for($machine, $command['job'])) !== []) {
+            $command['job']['env'] = [...(array) ($command['job']['env'] ?? []), ...$otel];
         }
 
         if (is_array($command['job'] ?? null)) {

@@ -54,6 +54,10 @@ final class ActivityLine
                     'error' => $t('errors'), 'warn' => $t('warnings and errors'), default => null
                 },
                 isset($meta['range']) ? $t('the last :range', ['range' => (string) $meta['range']]) : null,
+                isset($meta['from'], $meta['to']) ? $t('from :from to :to', [
+                    'from' => Carbon::createFromTimestamp((int) $meta['from'])->isoFormat('D MMM HH:mm'),
+                    'to' => Carbon::createFromTimestamp((int) $meta['to'])->isoFormat('D MMM HH:mm'),
+                ]).' UTC' : null,
                 ($meta['search'] ?? false) ? $t('matching a search') : null,
             ]))) ?: null, 'warn'),
             'service.logs_mute' => $set('stopped keeping logs from'),
@@ -172,6 +176,24 @@ final class ActivityLine
             'monitor.add' => $set('added the monitor'),
             'monitor.update' => $set('changed the monitor'),
             'monitor.pause' => $set('paused the monitor'),
+            'telemetry.add' => $set('started sending telemetry to'),
+            'telemetry.update' => $set('changed the telemetry destination'),
+            'telemetry.pause' => $set('paused sending telemetry to', null, 'warn'),
+            'telemetry.resume' => $set('started sending telemetry again to'),
+            'telemetry.test' => $set('sent test telemetry to'),
+            'telemetry.remove' => $set('stopped sending telemetry to', null, 'warn'),
+            'telemetry.collector_on' => $set('turned on app traces on', ($meta['tracer'] ?? false) ? 'for apps without OpenTelemetry too' : null),
+            'telemetry.collector_off' => $set('turned off app traces on', null, 'warn'),
+            'chart_dashboard.add' => $set('made the dashboard'),
+            'chart_dashboard.update' => $set('changed the dashboard'),
+            'chart_dashboard.remove' => $set('deleted the dashboard', null, 'bad'),
+            'chart_alert.add' => $set('added the alert'),
+            'chart_alert.update' => $set('changed the alert'),
+            'chart_alert.pause' => $set('paused the alert', null, 'warn'),
+            'chart_alert.resume' => $set('resumed the alert'),
+            'chart_alert.remove' => $set('deleted the alert', null, 'bad'),
+            'chart_alert.over' => $set('went past its limit', isset($meta['value']) ? $t('at :value', ['value' => (string) $meta['value']]) : null, 'bad'),
+            'chart_alert.ok' => $set('is back within its limit', null, 'good'),
             'status_page.fleet' => $set(($meta['enabled'] ?? false) ? 'updated the fleet status page' : 'turned off the fleet status page'),
             'issues.dismiss' => $set('marked as read', 'in Needs attention'),
             'deploy.dismiss' => $set('marked as done', 'in Deployments'),
@@ -511,7 +533,7 @@ final class ActivityLine
             'integration.storage_keys' => $set('added an access key for the bucket', isset($meta['provider']) ? $t('(:provider)', ['provider' => (string) $meta['provider']]) : null, 'good'),
             'integration.storage_retention' => $set('changed how long backups stay in', isset($meta['keep_days'])
                 ? $t('to :days days', ['days' => (int) $meta['keep_days']])
-                : $t('to keep every backup')),
+                : $t('to no time limit')),
             'integration.incident_open' => $set('opened', $t('in :provider', ['provider' => (string) ($meta['provider'] ?? '')]), 'warn'),
             'integration.incident_resolve' => $set('closed', $t('in :provider', ['provider' => (string) ($meta['provider'] ?? '')]), 'good'),
             'integration.n8n_activate' => $set('turned on', 'in n8n', 'good'),
@@ -713,7 +735,7 @@ final class ActivityLine
             $out['detail'] = $t(($meta['reason'] ?? null) === 'left' ? 'They left the workspace.' : 'Their access expired.');
         }
 
-        if (! $a->byPerson() && in_array($a->action, ['machine.offline', 'machine.online', 'machine.disk_full', 'monitor.down', 'monitor.up', 'backup.failed', 'backup.restore_failed', 'machine.connect', 'service.down', 'service.up', 'service.crash_loop', 'workflow.run', 'workflow.failed', 'workflow.skipped', 'workflow.expire', 'app.push_skipped', 'app.push_replaced', 'app.schedule_skipped', 'fix.done', 'fix.failed', 'mcp.revoke', 'domain.active', 'machine.daemon_updated', 'daemon.update_waiting', 'panel.updated', 'panel.update_failed', 'panel.certificate_expiring', 'panel.gateway_certificate_expiring', 'panel.gateway_unreachable', 'panel.gateway_certificate_mismatch', 'email_domain.unverified', 'cloud.suspend', 'cloud.resume', 'cloud.end', 'cloud.throttle', 'machine.ssh_access.failed', 'machine.ssh_access.end', 'service.deploy_done', 'service.deploy_failed', 'backup.restore_done', 'machine.cves_fixed'], true)) {
+        if (! $a->byPerson() && in_array($a->action, ['machine.offline', 'machine.online', 'machine.disk_full', 'monitor.down', 'monitor.up', 'chart_alert.over', 'chart_alert.ok', 'backup.failed', 'backup.restore_failed', 'machine.connect', 'service.down', 'service.up', 'service.crash_loop', 'workflow.run', 'workflow.failed', 'workflow.skipped', 'workflow.expire', 'app.push_skipped', 'app.push_replaced', 'app.schedule_skipped', 'fix.done', 'fix.failed', 'mcp.revoke', 'domain.active', 'machine.daemon_updated', 'daemon.update_waiting', 'panel.updated', 'panel.update_failed', 'panel.certificate_expiring', 'panel.gateway_certificate_expiring', 'panel.gateway_unreachable', 'panel.gateway_certificate_mismatch', 'email_domain.unverified', 'cloud.suspend', 'cloud.resume', 'cloud.end', 'cloud.throttle', 'machine.ssh_access.failed', 'machine.ssh_access.end', 'service.deploy_done', 'service.deploy_failed', 'backup.restore_done', 'machine.cves_fixed'], true)) {
             $out['leads'] = true;
         }
 
@@ -738,12 +760,15 @@ final class ActivityLine
      */
     private static function keeping(Closure $t, array $meta, ?string $change): ?string
     {
-        if (! is_numeric($meta['keep'] ?? null)) {
-            return $change;
+        $there = $meta['destinationKeep'] ?? null;
+        foreach ([
+            is_numeric($meta['keep'] ?? null) ? $t('keeping the last :count', ['count' => (string) (int) $meta['keep']]) : null,
+            $there === null ? null : ($there === 'all' ? $t('keeping all at the destination') : $t('keeping the last :count at the destination', ['count' => (string) (int) $there])),
+        ] as $keeping) {
+            $change = $keeping === null || $change === null ? $change ?? $keeping : $t(':change, :keeping', ['change' => $change, 'keeping' => $keeping]);
         }
-        $keeping = $t('keeping the last :count', ['count' => (string) (int) $meta['keep']]);
 
-        return $change === null ? $keeping : $t(':change, :keeping', ['change' => $change, 'keeping' => $keeping]);
+        return $change;
     }
 
     /**
