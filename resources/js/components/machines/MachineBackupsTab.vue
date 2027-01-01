@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { CircleCheck, CircleMinus } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
 import { computed, ref } from 'vue';
 import BoxSection from '@/components/dash/BoxSection.vue';
@@ -10,8 +9,8 @@ import DashTh from '@/components/dash/DashTh.vue';
 import DashTr from '@/components/dash/DashTr.vue';
 import StatusBadge from '@/components/dash/StatusBadge.vue';
 import type { DashStatus } from '@/components/dash/StatusBadge.vue';
+import BackupVerifyMark from '@/components/backups/BackupVerifyMark.vue';
 import { backupVerifyBadge, verifyMessage } from '@/components/backups/backups';
-import type { BackupVerifyBadge } from '@/components/backups/backups';
 import type { MachineOverviewData } from '@/components/machines/MachineOverview.vue';
 import { bytesLabel } from '@/components/machines/machineFormat';
 import { errorMessage, failIfBad } from '@/lib/errors';
@@ -71,12 +70,6 @@ function badge(run: Run): { status: DashStatus; label: string } {
     return check?.kind === 'failed'
         ? { status: 'down', label: check.label }
         : status(run.state);
-}
-
-function verifyMark(run: Run): BackupVerifyBadge | null {
-    const check = backupVerifyBadge(run.state, run.verify);
-
-    return check && check.kind !== 'failed' ? check : null;
 }
 
 function csrf(): string {
@@ -196,29 +189,10 @@ async function runNow(): Promise<void> {
                             :status="badge(backup).status"
                             :label="badge(backup).label"
                         />
-                        <span
-                            v-if="verifyMark(backup)"
-                            class="inline-flex shrink-0 items-center"
-                            :class="
-                                verifyMark(backup)?.kind === 'passed'
-                                    ? 'text-fg-muted'
-                                    : 'text-fg-tertiary'
-                            "
-                            role="img"
-                            :aria-label="verifyMark(backup)?.title"
-                            :title="verifyMark(backup)?.title"
-                        >
-                            <component
-                                :is="
-                                    verifyMark(backup)?.kind === 'passed'
-                                        ? CircleCheck
-                                        : CircleMinus
-                                "
-                                class="size-3.5"
-                                :stroke-width="2"
-                                aria-hidden="true"
-                            />
-                        </span>
+                        <BackupVerifyMark
+                            :state="backup.state"
+                            :verify="backup.verify"
+                        />
                         <span
                             v-if="backup.error"
                             class="max-w-[320px] truncate text-[12px] text-fg-muted"

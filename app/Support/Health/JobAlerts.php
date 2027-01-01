@@ -35,12 +35,12 @@ final class JobAlerts
         $previousVerify = $previous?->verifyResult();
         $checkFailed = $backup->state === 'succeeded' && ($verify['outcome'] ?? null) === 'failed';
         $bad = $backup->state === 'failed' || $checkFailed;
-        $previousBad = $previous !== null && ($previous->state === 'failed'
-            || ($previous->state === 'succeeded' && ($previousVerify['outcome'] ?? null) === 'failed'));
+        $previousBad = $previous?->state === 'failed'
+            || ($previous?->state === 'succeeded' && ($previousVerify['outcome'] ?? null) === 'failed');
 
         if ($bad && ! $previousBad) {
             if ($checkFailed) {
-                $this->alerts->notify($machine->workspace, 'backup.failed', "{$backup->service_name} on {$machine->name}: the backup's check failed", [
+                $this->alerts->notify($machine->workspace, 'backup.failed', "{$backup->service_name} on {$machine->name}: the backup’s check failed", [
                     $verify['message'] ?? $verify['method'] ?? 'The backup’s check failed.',
                     'The copy may be damaged. Run a backup again from Backups.',
                 ], $url, true, 'Open backups', $extra);
@@ -50,16 +50,10 @@ final class JobAlerts
                     'Often the storage’s credentials, space or reachability. Fix that, then run a backup again from Backups.',
                 ], $url, true, 'Open backups', $extra);
             }
-        } elseif (! $bad && $previous !== null) {
-            $recover = $previous->state === 'failed'
-                || ($previous->state === 'succeeded'
-                    && ($previousVerify['outcome'] ?? null) === 'failed'
-                    && ($verify['outcome'] ?? null) === 'passed');
-            if ($recover) {
-                $this->alerts->notify($machine->workspace, 'backup.recovered', "{$backup->service_name} on {$machine->name} is backing up again", [
-                    'The latest backup worked.',
-                ], $url, false, 'Open backups', $extra);
-            }
+        } elseif (! $bad && $previousBad && ($previous->state === 'failed' || ($verify['outcome'] ?? null) === 'passed')) {
+            $this->alerts->notify($machine->workspace, 'backup.recovered', "{$backup->service_name} on {$machine->name} is backing up again", [
+                'The latest backup worked.',
+            ], $url, false, 'Open backups', $extra);
         }
     }
 

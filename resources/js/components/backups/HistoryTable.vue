@@ -24,8 +24,9 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { workspacePath } from '@/lib/workspaceRoute';
+import BackupVerifyMark from './BackupVerifyMark.vue';
 import { backupVerifyBadge, size, verifyMessage, when } from './backups';
-import type { BackupRow, BackupState, BackupVerifyBadge } from './backups';
+import type { BackupRow, BackupState } from './backups';
 
 const { history, canManage } = defineProps<{
     history: BackupRow[];
@@ -65,12 +66,6 @@ function badge(backup: BackupRow) {
     return check?.kind === 'failed'
         ? { ...badges.failed, label: check.label }
         : badges[backup.state];
-}
-
-function verifyMark(backup: BackupRow): BackupVerifyBadge | null {
-    const check = backupVerifyBadge(backup.state, backup.verify);
-
-    return check && check.kind !== 'failed' ? check : null;
 }
 
 const triggers: Record<BackupRow['trigger'], string> = {
@@ -154,29 +149,10 @@ const serviceHref = (backup: BackupRow) =>
                     :spin="badge(backup).spin"
                     :label="badge(backup).label"
                 />
-                <span
-                    v-if="verifyMark(backup)"
-                    class="inline-flex shrink-0 items-center"
-                    :class="
-                        verifyMark(backup)?.kind === 'passed'
-                            ? 'text-fg-muted'
-                            : 'text-fg-tertiary'
-                    "
-                    role="img"
-                    :aria-label="verifyMark(backup)?.title"
-                    :title="verifyMark(backup)?.title"
-                >
-                    <component
-                        :is="
-                            verifyMark(backup)?.kind === 'passed'
-                                ? CircleCheck
-                                : CircleMinus
-                        "
-                        class="size-3.5"
-                        :stroke-width="2"
-                        aria-hidden="true"
-                    />
-                </span>
+                <BackupVerifyMark
+                    :state="backup.state"
+                    :verify="backup.verify"
+                />
             </DashTd>
             <DashTd>
                 <span

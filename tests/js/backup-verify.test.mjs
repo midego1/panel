@@ -114,7 +114,19 @@ await test('only a failed check sends its message to the error spot', () => {
     );
 });
 
-await test('backup lists share the check badge logic and label markers accessibly', () => {
+await test('backup lists share the check badge logic and marker component', () => {
+    const component = readFileSync(
+        join(js, 'components/backups/BackupVerifyMark.vue'),
+        'utf8',
+    );
+    assert.match(component, /backupVerifyBadge\(/);
+    assert.match(component, /check\.kind !== 'failed'/);
+    assert.match(component, /role="img"/);
+    assert.match(component, /:aria-label="mark\.title"/);
+    assert.match(component, /:title="mark\.title"/);
+    assert.match(component, /CircleCheck/);
+    assert.match(component, /CircleMinus/);
+
     const sources = [
         'components/backups/HistoryTable.vue',
         'components/machines/MachineBackupsTab.vue',
@@ -124,8 +136,9 @@ await test('backup lists share the check badge logic and label markers accessibl
         const source = readFileSync(join(js, file), 'utf8');
         assert.match(source, /backupVerifyBadge\(/);
         assert.doesNotMatch(source, /\.verify\??\.outcome/);
-        assert.match(source, /role="img"/);
-        assert.match(source, /:aria-label=/);
-        assert.match(source, /:title=/);
+        assert.doesNotMatch(source, /role="img"/);
+        const tag = source.match(/<BackupVerifyMark[\s\S]*?\/>/)?.[0] ?? '';
+        assert.match(tag, /:state=/);
+        assert.match(tag, /:verify=/);
     }
 });

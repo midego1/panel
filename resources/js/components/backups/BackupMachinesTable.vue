@@ -38,6 +38,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { brandMark } from '@/lib/brandLogos';
 import { workspacePath } from '@/lib/workspaceRoute';
+import BackupVerifyMark from './BackupVerifyMark.vue';
 import {
     backupVerifyBadge,
     destinationKind,
@@ -53,7 +54,6 @@ import type {
     BackupService,
     BackupState,
     BackupVerify,
-    BackupVerifyBadge,
     Destination,
     Schedule,
 } from './backups';
@@ -191,15 +191,6 @@ function checkBadge(
         : null;
 }
 
-function verifyMark(
-    state: string | null | undefined,
-    verify: BackupVerify | null | undefined,
-): BackupVerifyBadge | null {
-    const check = backupVerifyBadge(state, verify);
-
-    return check && check.kind !== 'failed' ? check : null;
-}
-
 function machineBadge(machine: BackupMachine): Badge {
     return (
         checkBadge(machine.lastRun?.state, machine.lastRun?.verify) ??
@@ -213,10 +204,6 @@ function serviceBadge(service: BackupService): Badge {
     return (
         checkBadge(last?.state, last?.verify) ?? badges[last?.state ?? 'never']
     );
-}
-
-function serviceMark(service: BackupService): BackupVerifyBadge | null {
-    return verifyMark(service.last?.state, service.last?.verify);
 }
 
 function serviceNames(machine: BackupMachine): string[] {
@@ -840,29 +827,10 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                                 :spin="serviceBadge(service).spin"
                                 :label="serviceBadge(service).label"
                             />
-                            <span
-                                v-if="serviceMark(service)"
-                                class="inline-flex shrink-0 items-center"
-                                :class="
-                                    serviceMark(service)?.kind === 'passed'
-                                        ? 'text-fg-muted'
-                                        : 'text-fg-tertiary'
-                                "
-                                role="img"
-                                :aria-label="serviceMark(service)?.title"
-                                :title="serviceMark(service)?.title"
-                            >
-                                <component
-                                    :is="
-                                        serviceMark(service)?.kind === 'passed'
-                                            ? CircleCheck
-                                            : CircleMinus
-                                    "
-                                    class="size-3.5"
-                                    :stroke-width="2"
-                                    aria-hidden="true"
-                                />
-                            </span>
+                            <BackupVerifyMark
+                                :state="service.last.state"
+                                :verify="service.last.verify"
+                            />
                             <span
                                 class="truncate text-[12px]/4 text-fg-tertiary"
                                 :title="

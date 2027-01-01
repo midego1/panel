@@ -240,7 +240,7 @@ test('a failed backup check alerts with check wording, once, and recovers on a p
     backupFinishing($machine, 'succeeded', verify: ['outcome' => 'passed', 'method' => 'pg_restore --list']);
 
     expect(alertSubjects($workspace))->toBe([
-        "postgres on web-1: the backup's check failed",
+        'postgres on web-1: the backup’s check failed',
         'postgres on web-1 is backing up again',
     ]);
     Notification::assertSentTo($workspace->owner, MonitorAlert::class, fn (MonitorAlert $n) => $n->bad
@@ -271,8 +271,8 @@ test('a failed check, an unchecked backup and another failed check alert twice w
     backupFinishing($machine, 'succeeded', verify: ['outcome' => 'failed', 'method' => 'pg_restore --list', 'message' => 'The orders table is missing.']);
 
     expect(alertSubjects($workspace))->toBe([
-        "postgres on web-1: the backup's check failed",
-        "postgres on web-1: the backup's check failed",
+        'postgres on web-1: the backup’s check failed',
+        'postgres on web-1: the backup’s check failed',
     ]);
 });
 
@@ -283,5 +283,5 @@ test('a backup without a check stays quiet after a failed check', function () {
     backupFinishing($machine, 'succeeded');
     backupFinishing($machine, 'succeeded', verify: ['outcome' => 'not_checked']);
 
-    expect(alertSubjects($workspace))->toBe(["postgres on web-1: the backup's check failed"]);
+    expect(alertSubjects($workspace))->toBe(['postgres on web-1: the backup’s check failed']);
 });
