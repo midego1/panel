@@ -1657,3 +1657,72 @@ test('creating a destination with an off machine sends it there with all of them
     $job = commandsSent()[0]['command']['job'];
     expect(array_key_exists('destination_keep', $job))->toBeFalse();
 });
+
+test('the daemon’s backup check is saved and shown in history, service lists and the machine page', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $machine->forceFill(['backup_destination_id' => s3Destination($workspace)->id])->save();
+    $this->actingAs($workspace->owner)->postJson($base."/machines/{$machine->id}/backups/run")->assertAccepted();
+
+    $backup = Backup::query()->sole();
+    ingestJob($machine, DaemonJob::query()->findOrFail($backup->daemon_job_id), [
+        'state' => 'succeeded',
+        'result' => [
+            'snapshot' => '1760000000-manual',
+            'verify' => ['outcome' => 'passed', 'method' => ' pg_restore --list ', 'message' => 'All tables are there.'],
+        ],
+    ]);
+
+    expect($backup->fresh()->state)->toBe('succeeded')
+        ->and($backup->fresh()->verify)->toBe([
+            'outcome' => 'passed',
+            'method' => 'pg_restore --list',
+            'message' => 'All tables are there.',
+        ]);
+
+    $failed = finishedBackup($machine, '1760000100-scheduled', ['state' => 'succeeded', 'verify' => ['outcome' => 'failed', 'method' => 'pg_restore --list', 'message' => 'No rows found.']]);
+    $notChecked = finishedBackup($machine, '1760000200-scheduled', ['state' => 'succeeded', 'verify' => ['outcome' => 'not_checked', 'method' => null, 'message' => null]]);
+    $missing = finishedBackup($machine, '1760000300-scheduled', ['state' => 'succeeded']);
+
+    $this->actingAs($workspace->owner)->get($base.'/backups')->assertInertia(fn (Assert $page) => $page
+        ->component('workspace/Backups')
+        ->where('history.0.id', $missing->id)
+        ->where('history.0.verify', null)
+        ->where('history.1.id', $notChecked->id)
+        ->where('history.1.verify', ['outcome' => 'not_checked', 'method' => null, 'message' => null])
+        ->where('history.2.id', $failed->id)
+        ->where('history.2.verify', ['outcome' => 'failed', 'method' => 'pg_restore --list', 'message' => 'No rows found.'])
+        ->where('history.3.verify', ['outcome' => 'passed', 'method' => 'pg_restore --list', 'message' => 'All tables are there.'])
+        ->where('machines.0.serviceList.0.last.id', $missing->id)
+        ->where('machines.0.serviceList.0.last.verify', null)
+        ->etc());
+
+    $this->actingAs($workspace->owner)->get($base."/machines/{$machine->id}/backups")->assertInertia(fn (Assert $page) => $page
+        ->component('workspace/MachineShow')
+        ->where('overview.backups.0.id', $missing->id)
+        ->where('overview.backups.0.verify', null)
+        ->where('overview.backups.1.verify', ['outcome' => 'not_checked', 'method' => null, 'message' => null])
+        ->where('overview.backups.2.verify', ['outcome' => 'failed', 'method' => 'pg_restore --list', 'message' => 'No rows found.'])
+        ->where('overview.backups.3.verify', ['outcome' => 'passed', 'method' => 'pg_restore --list', 'message' => 'All tables are there.'])
+        ->etc());
+});
+
+test('malformed backup check results are dropped or trimmed without breaking recording', function () {
+    [$workspace, $machine, $base] = backupWorkspace();
+    $machine->forceFill(['backup_destination_id' => s3Destination($workspace)->id])->save();
+    $this->actingAs($workspace->owner)->postJson($base."/machines/{$machine->id}/backups/run")->assertAccepted();
+
+    $backup = Backup::query()->sole();
+    ingestJob($machine, DaemonJob::query()->findOrFail($backup->daemon_job_id), [
+        'state' => 'succeeded',
+        'result' => ['snapshot' => 'snap', 'verify' => ['outcome' => 'unknown', 'method' => 12, 'message' => ['no']]],
+    ]);
+
+    expect($backup->fresh()->state)->toBe('succeeded')
+        ->and($backup->fresh()->verify)->toBeNull()
+        ->and(Backup::normalizeVerify('passed'))->toBeNull()
+        ->and(Backup::normalizeVerify(['outcome' => 'passed', 'method' => '  ', 'message' => 4]))->toBe([
+            'outcome' => 'passed', 'method' => null, 'message' => null,
+        ])
+        ->and(Backup::normalizeVerify(['outcome' => 'failed', 'method' => str_repeat('a', 150), 'message' => str_repeat('b', 2500)]))
+        ->toBe(['outcome' => 'failed', 'method' => str_repeat('a', 100), 'message' => str_repeat('b', 2000)]);
+});

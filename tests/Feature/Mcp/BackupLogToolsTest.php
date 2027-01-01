@@ -86,7 +86,7 @@ function backupLogBackup(Machine $machine, array $attributes = []): Backup
         'state' => $attributes['state'] ?? 'succeeded',
     ]);
     $backup->machine_id = $machine->id;
-    $backup->forceFill(array_intersect_key($attributes, array_flip(['bytes', 'location', 'error', 'finished_at', 'created_at'])))->save();
+    $backup->forceFill(array_intersect_key($attributes, array_flip(['bytes', 'location', 'error', 'finished_at', 'created_at', 'verify'])))->save();
 
     return $backup;
 }
@@ -758,4 +758,31 @@ test('get_log_stats counts lines by level, service and time', function () {
         ->and(mcpCall($workspace, $key, 'get_log_stats', ['top' => 1])['data']['services'])->toHaveCount(1)
         ->and(mcpCall($workspace, $key, 'get_log_stats', ['machine' => 'theirs'])['text'])->toContain('No machine')
         ->and(mcpCall($workspace, backupLogViewer($workspace), 'get_log_stats')['data']['total'])->toBe(7);
+});
+
+test('list_backups and the backups API answer the backup’s check, or null when there is none', function () {
+    [$workspace, $machine, $key] = backupLogSetup();
+    $passed = backupLogBackup($machine, ['verify' => ['outcome' => 'passed', 'method' => 'pg_restore --list', 'message' => 'All tables.']]);
+    $failed = backupLogBackup($machine, ['verify' => ['outcome' => 'failed', 'method' => 'pg_restore --list', 'message' => 'Missing table.']]);
+    $notChecked = backupLogBackup($machine, ['verify' => ['outcome' => 'not_checked', 'method' => null, 'message' => null]]);
+    $older = backupLogBackup($machine);
+    $malformed = backupLogBackup($machine, ['verify' => 'not an array']);
+
+    $mcp = mcpCall($workspace, $key, 'list_backups');
+    expect($mcp['error'])->toBeFalse()
+        ->and(collect($mcp['data']['backups'])->keyBy('id')->map(fn (array $row) => $row['verify'])->all())->toBe([
+            $malformed->id => null,
+            $older->id => null,
+            $notChecked->id => ['outcome' => 'not_checked', 'method' => null, 'message' => null],
+            $failed->id => ['outcome' => 'failed', 'method' => 'pg_restore --list', 'message' => 'Missing table.'],
+            $passed->id => ['outcome' => 'passed', 'method' => 'pg_restore --list', 'message' => 'All tables.'],
+        ]);
+
+    [, $apiKey] = McpToken::issueKey($workspace, $workspace->owner, 'CI', Scopes::ALL, McpToken::API);
+    $api = collect($this->withToken($apiKey)->getJson('/api/v1/backups')->assertOk()->json('data.backups'))->keyBy('id');
+    expect($api[$passed->id]['verify'])->toBe(['outcome' => 'passed', 'method' => 'pg_restore --list', 'message' => 'All tables.'])
+        ->and($api[$failed->id]['verify'])->toBe(['outcome' => 'failed', 'method' => 'pg_restore --list', 'message' => 'Missing table.'])
+        ->and($api[$notChecked->id]['verify'])->toBe(['outcome' => 'not_checked', 'method' => null, 'message' => null])
+        ->and($api[$older->id]['verify'])->toBeNull()
+        ->and($api[$malformed->id]['verify'])->toBeNull();
 });

@@ -44,6 +44,8 @@ import {
     serviceLogo,
     size,
     startedAgo,
+    verifyLabel,
+    verifyTitle,
     when,
 } from './backups';
 import type {
@@ -198,9 +200,9 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
 </script>
 
 <template>
-    <DashTable>
+    <DashTable class="backup-machines-table">
         <template #head>
-            <DashTh icon="machines-fill" :width="250" first>
+            <DashTh icon="machines-fill" first class="machine-head">
                 <template v-if="canManage" #lead>
                     <DashCheckbox
                         :model-value="allPicked"
@@ -217,13 +219,13 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
             <DashTh :drops="3" icon="database-fill" :width="196">{{
                 $t('Destination')
             }}</DashTh>
-            <DashTh icon="activity-fill" :width="116">{{
+            <DashTh icon="activity-fill" class="fit-head schedule-col">{{
                 $t('Schedule')
             }}</DashTh>
             <DashTh :drops="2" icon="layers-fill" :width="140">{{
                 $t('Services')
             }}</DashTh>
-            <DashTh icon="setup-fill" :width="200">{{
+            <DashTh icon="setup-fill" class="fit-head last-col">{{
                 $t('Last backup')
             }}</DashTh>
             <DashTh
@@ -246,7 +248,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                 :aria-expanded="expanded.includes(machine.id)"
                 @click="toggle(machine.id)"
             >
-                <DashTd first class="[&>div]:max-w-[250px]">
+                <DashTd first>
                     <template v-if="canManage" #lead>
                         <DashCheckbox
                             :model-value="selected.includes(machine.id)"
@@ -262,12 +264,14 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                             :href="
                                 workspacePath(`/machines/${machine.id}/backups`)
                             "
-                            class="max-w-[110px] shrink-0 truncate font-medium tracking-[-0.01em] text-fg-primary hover:underline hover:underline-offset-4"
+                            class="min-w-0 truncate font-medium tracking-[-0.01em] text-fg-primary hover:underline hover:underline-offset-4"
+                            :title="machine.name"
                             @click.stop
                             >{{ machine.name }}</Link
                         >
                         <span
-                            class="truncate font-ui-mono text-[11.5px]/4 text-fg-faint"
+                            class="min-w-0 truncate font-ui-mono text-[11.5px]/4 text-fg-faint"
+                            :title="machine.ip"
                             >{{ machine.ip }}</span
                         >
                     </span>
@@ -283,7 +287,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                     />
                 </DashTd>
 
-                <DashTd class="[&>div]:max-w-[196px]">
+                <DashTd class="destination-col">
                     <DropdownMenu v-if="canManage">
                         <DropdownMenuTrigger as-child>
                             <button
@@ -317,6 +321,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                                     />
                                     <span
                                         class="truncate font-medium tracking-[-0.01em] text-fg-secondary"
+                                        :title="destinationOf(machine)!.name"
                                         >{{
                                             destinationOf(machine)!.name
                                         }}</span
@@ -397,16 +402,18 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                             v-if="destinationLogo(destinationOf(machine)!)"
                             :name="destinationLogo(destinationOf(machine)!)"
                         />
-                        <span class="truncate font-medium text-fg-secondary">{{
-                            destinationOf(machine)!.name
-                        }}</span>
+                        <span
+                            class="truncate font-medium text-fg-secondary"
+                            :title="destinationOf(machine)!.name"
+                            >{{ destinationOf(machine)!.name }}</span
+                        >
                     </template>
                     <span v-else class="text-fg-faint">{{
                         $t('Not set')
                     }}</span>
                 </DashTd>
 
-                <DashTd>
+                <DashTd class="schedule-col">
                     <DropdownMenu>
                         <DropdownMenuTrigger as-child>
                             <button
@@ -585,7 +592,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                     </DropdownMenu>
                 </DashTd>
 
-                <DashTd class="[&>div]:max-w-[140px]">
+                <DashTd class="services-col">
                     <LogoStack
                         :names="serviceNames(machine)"
                         :titles="
@@ -607,7 +614,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                     >
                 </DashTd>
 
-                <DashTd class="[&>div]:max-w-[200px]">
+                <DashTd class="last-col">
                     <TintBadge
                         :tone="machineBadge(machine).tone"
                         :icon="machineBadge(machine).icon"
@@ -631,7 +638,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                     >
                 </DashTd>
 
-                <DashTd class="border-r-0! [&>div]:max-w-[90px]">
+                <DashTd class="size-col border-r-0!">
                     <span
                         v-if="machine.lastRun?.bytes"
                         class="font-ui-mono text-[12px]/4 text-fg-secondary"
@@ -641,7 +648,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                 </DashTd>
 
                 <DashTd
-                    class="border-r-0! [&>div]:relative [&>div]:justify-end [&>div]:gap-2.5"
+                    class="action-col border-r-0! [&>div]:relative [&>div]:justify-end [&>div]:gap-2.5"
                 >
                     <template v-if="canManage">
                         <DashButton
@@ -656,7 +663,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                                 machine.destinationId &&
                                 machine.lastRun?.state !== 'running'
                             "
-                            class="absolute inset-y-0 right-[46px] flex items-center transition-opacity duration-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
+                            class="quick-run absolute inset-y-0 right-[46px] flex items-center transition-opacity duration-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
                             :class="
                                 running.includes(machine.id)
                                     ? 'opacity-100'
@@ -706,6 +713,37 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                                             : $t('Show services and restore')
                                     }}
                                 </DropdownMenuItem>
+                                <DropdownMenuSub>
+                                    <DropdownMenuSubTrigger>
+                                        {{ $t('Schedule') }}
+                                    </DropdownMenuSubTrigger>
+                                    <DropdownMenuSubContent class="font-ui">
+                                        <DropdownMenuItem
+                                            v-for="option in schedules"
+                                            :key="option.value"
+                                            :disabled="
+                                                !machine.destinationId ||
+                                                saving === machine.id
+                                            "
+                                            @select="
+                                                emit('save', machine, {
+                                                    schedule: option.value,
+                                                })
+                                            "
+                                        >
+                                            <span class="flex-1">{{
+                                                option.label
+                                            }}</span>
+                                            <Check
+                                                v-if="
+                                                    machine.schedule ===
+                                                    option.value
+                                                "
+                                                class="size-4"
+                                            />
+                                        </DropdownMenuItem>
+                                    </DropdownMenuSubContent>
+                                </DropdownMenuSub>
                                 <DropdownMenuSub>
                                     <DropdownMenuSubTrigger>
                                         {{ $t('Destination') }}
@@ -786,10 +824,10 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                             >
                         </span>
                     </DashTd>
-                    <DashTd :height="36" />
-                    <DashTd :height="36" />
-                    <DashTd :height="36" />
-                    <DashTd :height="36">
+                    <DashTd :height="36" class="destination-col" />
+                    <DashTd :height="36" class="schedule-col" />
+                    <DashTd :height="36" class="services-col" />
+                    <DashTd :height="36" class="last-col">
                         <template v-if="service.last">
                             <TintBadge
                                 :tone="badges[service.last.state].tone"
@@ -807,6 +845,20 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                                         : when(service.last.createdAt)
                                 }}</span
                             >
+                            <span
+                                v-if="service.last.verify"
+                                class="shrink-0 text-[11.5px]/4 whitespace-nowrap"
+                                :class="
+                                    service.last.verify.outcome === 'failed'
+                                        ? 'text-status-down'
+                                        : service.last.verify.outcome ===
+                                            'passed'
+                                          ? 'text-fg-tertiary'
+                                          : 'text-fg-muted'
+                                "
+                                :title="verifyTitle(service.last.verify)"
+                                >{{ verifyLabel(service.last.verify) }}</span
+                            >
                         </template>
                         <TintBadge
                             v-else
@@ -815,7 +867,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                             :label="badges.never.label"
                         />
                     </DashTd>
-                    <DashTd :height="36" class="border-r-0!">
+                    <DashTd :height="36" class="size-col border-r-0!">
                         <span
                             v-if="service.last?.bytes"
                             class="font-ui-mono text-[12px]/4 text-fg-secondary"
@@ -825,7 +877,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                     </DashTd>
                     <DashTd
                         :height="36"
-                        class="border-r-0! [&>div]:justify-end"
+                        class="action-col border-r-0! [&>div]:justify-end"
                     >
                         <button
                             v-if="
@@ -864,3 +916,76 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
         </template>
     </DashTable>
 </template>
+
+<style>
+@media (width >= 40rem) {
+    .backup-machines-table {
+        container-type: inline-size;
+    }
+
+    .backup-machines-table > table {
+        min-width: 0;
+    }
+
+    .backup-machines-table th.destination-col {
+        width: 160px;
+        min-width: 0;
+    }
+
+    .backup-machines-table th.action-col {
+        width: 144px;
+        min-width: 0;
+    }
+
+    .backup-machines-table th.fit-head {
+        width: 1px;
+        min-width: 0;
+    }
+
+    /* The machine cell takes the space left over; destination and names truncate inside their columns. */
+    .backup-machines-table td:first-child,
+    .backup-machines-table td.destination-col {
+        max-width: 0;
+    }
+
+    .backup-machines-table td:first-child > div,
+    .backup-machines-table td.destination-col > div {
+        overflow: hidden;
+    }
+
+    /* The quick action needs room beside the row menu; narrower tables keep it in the menu. */
+    @container (width < 1100px) {
+        .backup-machines-table .quick-run {
+            display: none;
+        }
+
+        .backup-machines-table th.action-col {
+            width: 50px;
+        }
+    }
+
+    @container (width < 1000px) {
+        .backup-machines-table .services-col {
+            display: none;
+        }
+    }
+
+    @container (width < 900px) {
+        .backup-machines-table .size-col {
+            display: none;
+        }
+    }
+
+    @container (width < 820px) {
+        .backup-machines-table .destination-col {
+            display: none;
+        }
+    }
+
+    @container (width < 700px) {
+        .backup-machines-table .schedule-col {
+            display: none;
+        }
+    }
+}
+</style>

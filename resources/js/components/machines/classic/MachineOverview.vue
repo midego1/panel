@@ -42,6 +42,7 @@ import {
 import type { MachineCloudServer } from '@/components/integrations/integrations';
 import type { MachineTailnet } from '@/components/integrations/tailscale';
 import OperationSteps from '@/components/integrations/OperationSteps.vue';
+import type { BackupVerify } from '@/components/backups/backups';
 import { operationActive } from '@/components/integrations/useOperation';
 import type { ServerAction } from '@/components/machines/server/MachineServerActions.vue';
 import { onWorkspace } from '@/lib/workspaceRoute';
@@ -67,6 +68,7 @@ export type BackupRun = {
     destination: string | null;
     trigger: string;
     error: string | null;
+    verify: BackupVerify | null;
     createdAt: string | null;
     finishedAt: string | null;
 };

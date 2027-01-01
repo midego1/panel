@@ -48,6 +48,7 @@ final class BackupView
             'location' => $backup->location,
             'removedFromDestinationAt' => $backup->removed_from_destination_at?->toIso8601String(),
             'pruneError' => $backup->prune_error,
+            'verify' => $backup->verifyResult(),
             'error' => $backup->error,
             'startedAt' => $backup->created_at?->toIso8601String(),
             'finishedAt' => $finished?->toIso8601String(),

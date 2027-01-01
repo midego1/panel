@@ -23,6 +23,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string|null $location
  * @property CarbonImmutable|null $removed_from_destination_at when its copy at the destination was removed, to keep the number chosen
  * @property string|null $prune_error why older backups at the destination weren't all removed after this one
+ * @property array{outcome: string, method: string|null, message: string|null}|null $verify how the machine checked it
  * @property string|null $error
  * @property string|null $restore_job_id
  * @property string|null $restore_state
@@ -37,10 +38,48 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 #[Fillable(['backup_destination_id', 'daemon_job_id', 'service', 'service_name', 'trigger', 'keep', 'state'])]
 class Backup extends Model
 {
+    public const array VERIFY_OUTCOMES = ['passed', 'failed', 'not_checked'];
+
     /** @return array<string, string> */
     protected function casts(): array
     {
-        return ['finished_at' => 'datetime', 'removed_from_destination_at' => 'datetime', 'restored_at' => 'datetime', 'keep' => 'integer', 'failed_after_snapshot' => 'boolean'];
+        return ['finished_at' => 'datetime', 'removed_from_destination_at' => 'datetime', 'restored_at' => 'datetime', 'keep' => 'integer', 'failed_after_snapshot' => 'boolean', 'verify' => 'array'];
+    }
+
+    /**
+     * How the machine checked the backup, made safe from whatever the daemon sent.
+     *
+     * @return array{outcome: string, method: string|null, message: string|null}|null
+     */
+    public static function normalizeVerify(mixed $verify): ?array
+    {
+        if (! is_array($verify)) {
+            return null;
+        }
+        $outcome = $verify['outcome'] ?? null;
+        if (! is_string($outcome) || ! in_array($outcome, self::VERIFY_OUTCOMES, true)) {
+            return null;
+        }
+
+        $text = static function (mixed $value, int $most): ?string {
+            if (! is_string($value) || trim($value) === '') {
+                return null;
+            }
+
+            return mb_substr(trim($value), 0, $most);
+        };
+
+        return [
+            'outcome' => $outcome,
+            'method' => $text($verify['method'] ?? null, 100),
+            'message' => $text($verify['message'] ?? null, 2000),
+        ];
+    }
+
+    /** @return array{outcome: string, method: string|null, message: string|null}|null */
+    public function verifyResult(): ?array
+    {
+        return self::normalizeVerify($this->verify);
     }
 
     /** @return BelongsTo<Machine, $this> */
@@ -72,6 +111,7 @@ class Backup extends Model
             'location' => $this->location,
             'removedFromDestination' => $this->removed_from_destination_at !== null,
             'pruneError' => $this->prune_error,
+            'verify' => $this->verifyResult(),
             'error' => $this->error,
             'restore' => $this->restore_state === null ? null : [
                 'state' => $this->restore_state,

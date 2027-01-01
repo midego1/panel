@@ -353,6 +353,7 @@ class BackupRunner
             'error' => $state === 'failed' ? substr(self::withToolLine($error ?: 'The backup failed.', $job), 0, 1000) : null,
             'failed_after_snapshot' => $state === 'failed' && self::failedAfterSnapshot($job),
             'prune_error' => is_string($job->result['destination_prune_failed'] ?? null) ? mb_substr($job->result['destination_prune_failed'], 0, 1000) : null,
+            'verify' => Backup::normalizeVerify($job->result['verify'] ?? null),
             'finished_at' => in_array($state, ['succeeded', 'failed', 'skipped'], true) ? now() : null,
         ])->save();
 

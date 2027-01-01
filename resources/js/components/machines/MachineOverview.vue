@@ -36,6 +36,7 @@ import {
     DropdownMenuItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import type { BackupVerify } from '@/components/backups/backups';
 import type { MachineCloudServer } from '@/components/integrations/integrations';
 import type { MachineTailnet } from '@/components/integrations/tailscale';
 import OperationSteps from '@/components/integrations/OperationSteps.vue';
@@ -61,6 +62,7 @@ export type BackupRun = {
     destination: string | null;
     trigger: string;
     error: string | null;
+    verify: BackupVerify | null;
     createdAt: string | null;
     finishedAt: string | null;
 };

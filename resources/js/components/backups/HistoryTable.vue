@@ -24,7 +24,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { workspacePath } from '@/lib/workspaceRoute';
-import { size, when } from './backups';
+import { size, verifyLabel, verifyTitle, when } from './backups';
 import type { BackupRow, BackupState } from './backups';
 
 const { history, canManage } = defineProps<{
@@ -82,9 +82,9 @@ const serviceHref = (backup: BackupRow) =>
 </script>
 
 <template>
-    <DashTable>
+    <DashTable class="history-table">
         <template #head>
-            <DashTh icon="layers-fill" :width="250" first>{{
+            <DashTh icon="layers-fill" first class="service-head">{{
                 $t('Service')
             }}</DashTh>
             <DashTh :drops="3" icon="machines-fill" :width="140">{{
@@ -106,7 +106,7 @@ const serviceHref = (backup: BackupRow) =>
                 <span class="flex min-w-0 flex-col">
                     <Link
                         :href="serviceHref(backup)"
-                        class="max-w-[180px] truncate text-[13px]/[18px] font-medium tracking-[-0.01em] text-fg-primary hover:underline hover:underline-offset-2"
+                        class="min-w-0 truncate text-[13px]/[18px] font-medium tracking-[-0.01em] text-fg-primary hover:underline hover:underline-offset-2"
                         :title="backup.serviceName"
                         >{{ backup.serviceLabel }}</Link
                     >
@@ -130,18 +130,31 @@ const serviceHref = (backup: BackupRow) =>
                     </span>
                 </span>
             </DashTd>
-            <DashTd>
+            <DashTd class="machine-col">
                 <span class="truncate">{{ backup.machine.name }}</span>
             </DashTd>
-            <DashTd>
+            <DashTd class="status-col">
                 <TintBadge
                     :tone="badges[backup.state].tone"
                     :icon="badges[backup.state].icon"
                     :spin="badges[backup.state].spin"
                     :label="badges[backup.state].label"
                 />
+                <span
+                    v-if="backup.verify"
+                    class="shrink-0 text-[11.5px]/4 whitespace-nowrap"
+                    :class="
+                        backup.verify.outcome === 'failed'
+                            ? 'text-status-down'
+                            : backup.verify.outcome === 'passed'
+                              ? 'text-fg-tertiary'
+                              : 'text-fg-muted'
+                    "
+                    :title="verifyTitle(backup.verify)"
+                    >{{ verifyLabel(backup.verify) }}</span
+                >
             </DashTd>
-            <DashTd>
+            <DashTd class="size-col">
                 <span
                     v-if="backup.bytes !== null"
                     class="font-ui-mono text-[12px]/4 text-fg-secondary"
@@ -149,22 +162,22 @@ const serviceHref = (backup: BackupRow) =>
                 >
                 <span v-else class="font-medium text-fg-faint">–</span>
             </DashTd>
-            <DashTd>
+            <DashTd class="where-col">
                 <span
                     v-if="backup.error"
-                    class="max-w-[250px] truncate text-[12px]/4 text-status-down"
+                    class="min-w-0 truncate text-[12px]/4 text-status-down"
                     :title="backup.error"
                     >{{ backup.error }}</span
                 >
                 <span
                     v-else-if="backup.removedFromDestination"
-                    class="truncate text-[12px]/4 text-fg-tertiary"
+                    class="min-w-0 truncate text-[12px]/4 text-fg-tertiary"
                     :title="backup.location ?? undefined"
                     >{{ $t('Removed from the destination') }}</span
                 >
                 <span
                     v-else-if="backup.pruneError"
-                    class="max-w-[250px] truncate text-[12px]/4 text-status-down"
+                    class="min-w-0 truncate text-[12px]/4 text-status-down"
                     :title="backup.pruneError"
                     >{{
                         $t('Older backups not all removed: :why', {
@@ -174,32 +187,32 @@ const serviceHref = (backup: BackupRow) =>
                 >
                 <span
                     v-else-if="backup.location"
-                    class="max-w-[250px] truncate font-ui-mono text-[11.5px]/4 text-fg-tertiary"
+                    class="min-w-0 truncate font-ui-mono text-[11.5px]/4 text-fg-tertiary"
                     :title="backup.location"
                     >{{ backup.location }}</span
                 >
                 <span
                     v-else-if="backup.trigger === 'pre-restore'"
-                    class="truncate text-[12px]/4 text-fg-tertiary"
+                    class="min-w-0 truncate text-[12px]/4 text-fg-tertiary"
                     >{{
                         $t('Kept on :name', { name: backup.machine.name })
                     }}</span
                 >
                 <span
                     v-else-if="backup.destination"
-                    class="truncate text-[12px]/4 text-fg-tertiary"
+                    class="min-w-0 truncate text-[12px]/4 text-fg-tertiary"
                     >{{ backup.destination }}</span
                 >
                 <span v-else class="font-medium text-fg-faint">–</span>
             </DashTd>
-            <DashTd>
+            <DashTd class="when-col">
                 <span
                     class="text-[12px]/4 text-fg-tertiary"
                     :title="new Date(backup.createdAt).toLocaleString()"
                     >{{ when(backup.createdAt) }}</span
                 >
             </DashTd>
-            <DashTd class="border-r-0! [&>div]:justify-end">
+            <DashTd class="action-col border-r-0! [&>div]:justify-end">
                 <DropdownMenu v-if="canManage && backup.state === 'succeeded'">
                     <DropdownMenuTrigger as-child>
                         <button
@@ -241,3 +254,65 @@ const serviceHref = (backup: BackupRow) =>
         </DashTr>
     </DashTable>
 </template>
+
+<style>
+@media (width >= 40rem) {
+    .history-table {
+        container-type: inline-size;
+    }
+
+    .history-table > table {
+        min-width: 0;
+    }
+
+    .history-table th.service-head {
+        width: 32%;
+        min-width: 0;
+    }
+
+    .history-table th.where-head {
+        width: 24%;
+        min-width: 0;
+    }
+
+    .history-table th.fit-head {
+        width: 1px;
+        min-width: 0;
+    }
+
+    /* Let the two long columns share the width left over by the rest and truncate inside it. */
+    .history-table td:first-child,
+    .history-table td.where-col {
+        max-width: 0;
+    }
+
+    .history-table td:first-child > div,
+    .history-table td.where-col > div {
+        overflow: hidden;
+    }
+
+    @container (width < 1040px) {
+        .history-table .size-col {
+            display: none;
+        }
+    }
+
+    @container (width < 860px) {
+        .history-table .when-col {
+            display: none;
+        }
+    }
+
+    @container (width < 720px) {
+        .history-table .machine-col {
+            display: none;
+        }
+    }
+
+    @container (width < 560px) {
+        .history-table .where-col {
+            display: none;
+        }
+    }
+}
+</style>

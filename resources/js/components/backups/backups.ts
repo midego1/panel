@@ -9,6 +9,12 @@ export type BackupState =
     | 'failed'
     | 'skipped';
 
+export type BackupVerify = {
+    outcome: 'passed' | 'failed' | 'not_checked';
+    method: string | null;
+    message: string | null;
+};
+
 export type ServiceBackup = {
     id: number;
     serviceName: string;
@@ -16,6 +22,7 @@ export type ServiceBackup = {
     trigger: string;
     bytes: number | null;
     error: string | null;
+    verify: BackupVerify | null;
     createdAt: string | null;
     finishedAt: string | null;
     cannotRestore: string | null;
@@ -99,6 +106,7 @@ export type BackupRow = {
     // Why older backups there weren't all removed after this one.
     pruneError: string | null;
     error: string | null;
+    verify: BackupVerify | null;
     restore: {
         state: 'queued' | 'running' | 'succeeded' | 'failed';
         error: string | null;
@@ -155,6 +163,28 @@ export function machineNames(names: string[]): string {
     return names.length === 2
         ? trans(':first and :second', { first: names[0], second: names[1] })
         : (names[0] ?? '');
+}
+
+export function verifyLabel(verify: BackupVerify): string {
+    switch (verify.outcome) {
+        case 'passed':
+            return trans('Check passed');
+        case 'failed':
+            return trans('Check failed');
+        default:
+            return trans('Not checked');
+    }
+}
+
+export function verifyTitle(
+    verify: BackupVerify | null | undefined,
+): string | undefined {
+    if (!verify) return undefined;
+    const parts = [verify.method, verify.message].filter(
+        (part): part is string => !!part,
+    );
+
+    return parts.length ? parts.join(': ') : undefined;
 }
 
 export function size(value: number | null | undefined): string {

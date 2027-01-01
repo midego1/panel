@@ -157,6 +157,7 @@ class BackupController extends Controller
             'trigger' => $backup->trigger,
             'bytes' => $backup->bytes,
             'error' => $backup->error,
+            'verify' => $backup->verifyResult(),
             'createdAt' => $backup->created_at?->toIso8601String(),
             'finishedAt' => $backup->finished_at?->toIso8601String(),
         ];
