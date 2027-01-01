@@ -167,7 +167,7 @@ class BackupController extends Controller
      * The machine's newest run: its services' backups started together.
      *
      * @param  Collection<int, Backup>  $backups  newest first
-     * @return array{state: string, at: string|null, bytes: int|null, failed: list<string>, error: string|null}|null
+     * @return array{state: string, at: string|null, bytes: int|null, failed: list<string>, error: string|null, verify: array{outcome: string, method: string|null, message: string|null}|null}|null
      */
     private static function lastRun(Collection $backups): ?array
     {
@@ -179,6 +179,8 @@ class BackupController extends Controller
             && $b->created_at !== null && $newest->created_at !== null && $b->created_at->diffInMinutes($newest->created_at, true) < 30)->values();
         $states = $run->pluck('state');
         $failed = $run->where('state', 'failed');
+        $failedCheck = $run->first(fn (Backup $b) => $b->state === 'succeeded'
+            && ($b->verifyResult()['outcome'] ?? null) === 'failed');
 
         return [
             'state' => match (true) {
@@ -191,6 +193,7 @@ class BackupController extends Controller
             'bytes' => $run->where('state', 'succeeded')->isEmpty() ? null : (int) $run->where('state', 'succeeded')->sum('bytes'),
             'failed' => array_values($failed->map(fn (Backup $b) => $b->service_name)->all()),
             'error' => $failed->first()?->error,
+            'verify' => $failedCheck?->verifyResult(),
         ];
     }
 

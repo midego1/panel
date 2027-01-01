@@ -43,6 +43,7 @@ export type LastRun = {
     bytes: number | null;
     failed: string[];
     error: string | null;
+    verify: BackupVerify | null;
 };
 
 export type BackupMachine = {
@@ -180,11 +181,41 @@ export function verifyTitle(
     verify: BackupVerify | null | undefined,
 ): string | undefined {
     if (!verify) return undefined;
-    const parts = [verify.method, verify.message].filter(
-        (part): part is string => !!part,
-    );
+    const label = verifyLabel(verify);
+    const detail = [verify.method, verify.message]
+        .filter((part): part is string => !!part)
+        .join(': ');
 
-    return parts.length ? parts.join(': ') : undefined;
+    return detail ? `${label}: ${detail}` : label;
+}
+
+export type BackupVerifyBadge =
+    | { kind: 'failed'; label: string; title: string }
+    | { kind: 'passed' | 'not_checked'; label: string; title: string };
+
+export function backupVerifyBadge(
+    state: string | null | undefined,
+    verify: BackupVerify | null | undefined,
+): BackupVerifyBadge | null {
+    if (state !== 'succeeded' || !verify) return null;
+    const label = verifyLabel(verify);
+    const title = verifyTitle(verify) ?? label;
+    if (verify.outcome === 'failed') return { kind: 'failed', label, title };
+
+    return {
+        kind: verify.outcome === 'passed' ? 'passed' : 'not_checked',
+        label,
+        title,
+    };
+}
+
+export function verifyMessage(
+    state: string | null | undefined,
+    verify: BackupVerify | null | undefined,
+): string | null {
+    return backupVerifyBadge(state, verify)?.kind === 'failed'
+        ? (verify?.message ?? null)
+        : null;
 }
 
 export function size(value: number | null | undefined): string {

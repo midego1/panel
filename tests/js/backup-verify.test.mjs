@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
+    backupVerifyBadge,
     verifyLabel,
+    verifyMessage,
     verifyTitle,
 } from '../../resources/js/components/backups/backups.ts';
 
@@ -24,12 +26,16 @@ await test('a backup check reads as passed, failed or not checked', () => {
     );
 });
 
-await test('a missing check has no label or tooltip, and a result shows method and message', () => {
+await test('a missing check has no title, and a result reads its label, method and message', () => {
     assert.equal(verifyTitle(null), undefined);
     assert.equal(verifyTitle(undefined), undefined);
     assert.equal(
         verifyTitle({ outcome: 'passed', method: null, message: null }),
-        undefined,
+        'Check passed',
+    );
+    assert.equal(
+        verifyTitle({ outcome: 'not_checked', method: null, message: null }),
+        'Not checked',
     );
     assert.equal(
         verifyTitle({
@@ -37,24 +43,89 @@ await test('a missing check has no label or tooltip, and a result shows method a
             method: 'pg_restore --list',
             message: 'Missing table.',
         }),
-        'pg_restore --list: Missing table.',
+        'Check failed: pg_restore --list: Missing table.',
     );
 });
 
-await test('backup lists draw the check only when the daemon sent one', () => {
+await test('a failed check takes over the badge, and passed or unchecked shows a marker', () => {
+    const failed = backupVerifyBadge('succeeded', {
+        outcome: 'failed',
+        method: 'pg_restore --list',
+        message: 'Missing table.',
+    });
+    assert.equal(failed?.kind, 'failed');
+    assert.equal(failed?.label, 'Check failed');
+    assert.equal(
+        failed?.title,
+        'Check failed: pg_restore --list: Missing table.',
+    );
+
+    const passed = backupVerifyBadge('succeeded', {
+        outcome: 'passed',
+        method: null,
+        message: null,
+    });
+    assert.equal(passed?.kind, 'passed');
+    assert.equal(passed?.label, 'Check passed');
+
+    const unchecked = backupVerifyBadge('succeeded', {
+        outcome: 'not_checked',
+        method: null,
+        message: null,
+    });
+    assert.equal(unchecked?.kind, 'not_checked');
+    assert.equal(unchecked?.label, 'Not checked');
+
+    assert.equal(backupVerifyBadge('succeeded', null), null);
+    assert.equal(
+        backupVerifyBadge('failed', {
+            outcome: 'failed',
+            method: null,
+            message: null,
+        }),
+        null,
+    );
+});
+
+await test('only a failed check sends its message to the error spot', () => {
+    assert.equal(
+        verifyMessage('succeeded', {
+            outcome: 'failed',
+            method: null,
+            message: 'Missing table.',
+        }),
+        'Missing table.',
+    );
+    assert.equal(
+        verifyMessage('succeeded', {
+            outcome: 'passed',
+            method: null,
+            message: 'All tables.',
+        }),
+        null,
+    );
+    assert.equal(
+        verifyMessage('failed', {
+            outcome: 'failed',
+            method: null,
+            message: 'Missing table.',
+        }),
+        null,
+    );
+});
+
+await test('backup lists share the check badge logic and label markers accessibly', () => {
     const sources = [
-        ['components/backups/HistoryTable.vue', 'backup.verify'],
-        ['components/machines/MachineBackupsTab.vue', 'backup.verify'],
-        ['components/backups/BackupMachinesTable.vue', 'service.last.verify'],
+        'components/backups/HistoryTable.vue',
+        'components/machines/MachineBackupsTab.vue',
+        'components/backups/BackupMachinesTable.vue',
     ];
-    for (const [file, field] of sources) {
+    for (const file of sources) {
         const source = readFileSync(join(js, file), 'utf8');
-        assert.match(source, new RegExp(`v-if="${field.replace('.', '\\.')}"`));
-        assert.match(source, /verifyLabel\(/);
-        assert.match(source, /verifyTitle\(/);
-        assert.doesNotMatch(
-            source,
-            /verifyLabel\((?:backup|service\.last)\.verify \?\?/,
-        );
+        assert.match(source, /backupVerifyBadge\(/);
+        assert.doesNotMatch(source, /\.verify\??\.outcome/);
+        assert.match(source, /role="img"/);
+        assert.match(source, /:aria-label=/);
+        assert.match(source, /:title=/);
     }
 });

@@ -20,18 +20,13 @@ final class JobAlerts
         }
 
         $verify = $backup->verifyResult();
-        if ($backup->state === 'succeeded' && ($verify['outcome'] ?? null) === 'not_checked') {
-            return;
-        }
-
         $previous = Backup::query()
             ->where('machine_id', $backup->machine_id)
             ->where('service', $backup->service)
             ->whereIn('state', ['succeeded', 'failed'])
             ->where('id', '<', $backup->id)
-            ->orderByDesc('id')
-            ->cursor()
-            ->first(fn (Backup $row) => ! ($row->state === 'succeeded' && ($row->verifyResult()['outcome'] ?? null) === 'not_checked'));
+            ->latest('id')
+            ->first();
 
         $machine = $backup->machine;
         $url = $machine->workspace->url('/backups');
@@ -39,25 +34,28 @@ final class JobAlerts
 
         $previousVerify = $previous?->verifyResult();
         $checkFailed = $backup->state === 'succeeded' && ($verify['outcome'] ?? null) === 'failed';
-        $failed = $backup->state === 'failed' || $checkFailed;
-        $previousFailed = $previous !== null && ($previous->state === 'failed'
+        $bad = $backup->state === 'failed' || $checkFailed;
+        $previousBad = $previous !== null && ($previous->state === 'failed'
             || ($previous->state === 'succeeded' && ($previousVerify['outcome'] ?? null) === 'failed'));
 
-        if ($failed && ! $previousFailed) {
-            $why = $checkFailed
-                ? ($verify['message'] ?? $verify['method'] ?? 'The backup’s check failed.')
-                : ($backup->error ?: 'The backup failed.');
-            $this->alerts->notify($machine->workspace, 'backup.failed', "{$backup->service_name} on {$machine->name} couldn’t be backed up", [
-                $why,
-                $checkFailed
-                    ? 'A backup that can’t be restored isn’t a safe copy. Fix that, then run a backup again from Backups.'
-                    : 'Often the storage’s credentials, space or reachability. Fix that, then run a backup again from Backups.',
-            ], $url, true, 'Open backups', $extra);
-        } elseif ($backup->state === 'succeeded' && ! $checkFailed && $previousFailed) {
-            $previousCheckFailed = ($previousVerify['outcome'] ?? null) === 'failed';
-            $verified = ($verify['outcome'] ?? null) === 'passed';
-
-            if (! $previousCheckFailed || $verified) {
+        if ($bad && ! $previousBad) {
+            if ($checkFailed) {
+                $this->alerts->notify($machine->workspace, 'backup.failed', "{$backup->service_name} on {$machine->name}: the backup's check failed", [
+                    $verify['message'] ?? $verify['method'] ?? 'The backup’s check failed.',
+                    'The copy may be damaged. Run a backup again from Backups.',
+                ], $url, true, 'Open backups', $extra);
+            } else {
+                $this->alerts->notify($machine->workspace, 'backup.failed', "{$backup->service_name} on {$machine->name} couldn’t be backed up", [
+                    $backup->error ?: 'The backup failed.',
+                    'Often the storage’s credentials, space or reachability. Fix that, then run a backup again from Backups.',
+                ], $url, true, 'Open backups', $extra);
+            }
+        } elseif (! $bad && $previous !== null) {
+            $recover = $previous->state === 'failed'
+                || ($previous->state === 'succeeded'
+                    && ($previousVerify['outcome'] ?? null) === 'failed'
+                    && ($verify['outcome'] ?? null) === 'passed');
+            if ($recover) {
                 $this->alerts->notify($machine->workspace, 'backup.recovered', "{$backup->service_name} on {$machine->name} is backing up again", [
                     'The latest backup worked.',
                 ], $url, false, 'Open backups', $extra);

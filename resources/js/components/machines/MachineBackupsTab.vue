@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { CircleCheck, CircleMinus } from '@lucide/vue';
 import { trans } from 'laravel-vue-i18n';
 import { computed, ref } from 'vue';
 import BoxSection from '@/components/dash/BoxSection.vue';
@@ -9,8 +10,9 @@ import DashTh from '@/components/dash/DashTh.vue';
 import DashTr from '@/components/dash/DashTr.vue';
 import StatusBadge from '@/components/dash/StatusBadge.vue';
 import type { DashStatus } from '@/components/dash/StatusBadge.vue';
+import { backupVerifyBadge, verifyMessage } from '@/components/backups/backups';
+import type { BackupVerifyBadge } from '@/components/backups/backups';
 import type { MachineOverviewData } from '@/components/machines/MachineOverview.vue';
-import { verifyLabel, verifyTitle } from '@/components/backups/backups';
 import { bytesLabel } from '@/components/machines/machineFormat';
 import { errorMessage, failIfBad } from '@/lib/errors';
 import { timeAgo } from '@/lib/timeAgo';
@@ -59,6 +61,22 @@ function status(state: string): { status: DashStatus; label: string } {
         return { status: 'stopped', label: trans('Cancelled') };
 
     return { status: 'deploying', label: trans('Running') };
+}
+
+type Run = MachineOverviewData['backups'][number];
+
+function badge(run: Run): { status: DashStatus; label: string } {
+    const check = backupVerifyBadge(run.state, run.verify);
+
+    return check?.kind === 'failed'
+        ? { status: 'down', label: check.label }
+        : status(run.state);
+}
+
+function verifyMark(run: Run): BackupVerifyBadge | null {
+    const check = backupVerifyBadge(run.state, run.verify);
+
+    return check && check.kind !== 'failed' ? check : null;
 }
 
 function csrf(): string {
@@ -125,13 +143,13 @@ async function runNow(): Promise<void> {
             </template>
             <DashTable
                 v-if="backups.length"
-                class="machine-backups-table border-t-[0.5px] border-edge-row"
+                class="border-t-[0.5px] border-edge-row"
             >
                 <template #head>
-                    <DashTh icon="layers-fill" first class="service-head">{{
+                    <DashTh icon="layers-fill" :width="260" first>{{
                         $t('Service')
                     }}</DashTh>
-                    <DashTh icon="activity-fill" class="fit-head when-col">{{
+                    <DashTh icon="activity-fill" :width="160">{{
                         $t('When')
                     }}</DashTh>
                     <DashTh :drops="2" icon="database-fill" :width="120">{{
@@ -147,12 +165,12 @@ async function runNow(): Promise<void> {
                 <DashTr v-for="backup in backups" :key="backup.id">
                     <DashTd first>
                         <span
-                            class="min-w-0 truncate font-medium tracking-[-0.01em] text-fg-primary"
+                            class="max-w-[240px] truncate font-medium tracking-[-0.01em] text-fg-primary"
                             :title="backup.serviceName"
                             >{{ backup.serviceName }}</span
                         >
                     </DashTd>
-                    <DashTd class="when-col">
+                    <DashTd>
                         <span
                             :title="
                                 backup.createdAt
@@ -164,7 +182,7 @@ async function runNow(): Promise<void> {
                             >{{ timeAgo(backup.createdAt) }}</span
                         >
                     </DashTd>
-                    <DashTd class="size-col">
+                    <DashTd>
                         <span
                             class="font-ui-mono text-[12px] text-fg-tertiary"
                             >{{
@@ -172,36 +190,53 @@ async function runNow(): Promise<void> {
                             }}</span
                         >
                     </DashTd>
-                    <DashTd class="destination-col">
-                        <span
-                            class="min-w-0 truncate"
-                            :title="backup.destination ?? undefined"
-                            >{{ backup.destination ?? '–' }}</span
-                        >
-                    </DashTd>
-                    <DashTd class="status-col border-r-0!">
+                    <DashTd>{{ backup.destination ?? '–' }}</DashTd>
+                    <DashTd class="border-r-0!">
                         <StatusBadge
-                            :status="status(backup.state).status"
-                            :label="status(backup.state).label"
+                            :status="badge(backup).status"
+                            :label="badge(backup).label"
                         />
                         <span
-                            v-if="backup.verify"
-                            class="shrink-0 text-[11.5px]/4 whitespace-nowrap"
+                            v-if="verifyMark(backup)"
+                            class="inline-flex shrink-0 items-center"
                             :class="
-                                backup.verify.outcome === 'failed'
-                                    ? 'text-status-down'
-                                    : backup.verify.outcome === 'passed'
-                                      ? 'text-fg-tertiary'
-                                      : 'text-fg-muted'
+                                verifyMark(backup)?.kind === 'passed'
+                                    ? 'text-fg-muted'
+                                    : 'text-fg-tertiary'
                             "
-                            :title="verifyTitle(backup.verify)"
-                            >{{ verifyLabel(backup.verify) }}</span
+                            role="img"
+                            :aria-label="verifyMark(backup)?.title"
+                            :title="verifyMark(backup)?.title"
                         >
+                            <component
+                                :is="
+                                    verifyMark(backup)?.kind === 'passed'
+                                        ? CircleCheck
+                                        : CircleMinus
+                                "
+                                class="size-3.5"
+                                :stroke-width="2"
+                                aria-hidden="true"
+                            />
+                        </span>
                         <span
                             v-if="backup.error"
-                            class="max-w-[320px] min-w-0 truncate text-[12px] text-fg-muted"
+                            class="max-w-[320px] truncate text-[12px] text-fg-muted"
                             :title="backup.error"
                             >{{ backup.error }}</span
+                        >
+                        <span
+                            v-else-if="
+                                verifyMessage(backup.state, backup.verify)
+                            "
+                            class="max-w-[320px] truncate text-[12px] text-fg-muted"
+                            :title="
+                                verifyMessage(backup.state, backup.verify) ??
+                                undefined
+                            "
+                            >{{
+                                verifyMessage(backup.state, backup.verify)
+                            }}</span
                         >
                     </DashTd>
                 </DashTr>
@@ -221,61 +256,3 @@ async function runNow(): Promise<void> {
         </BoxSection>
     </div>
 </template>
-
-<style>
-@media (width >= 40rem) {
-    .machine-backups-table {
-        container-type: inline-size;
-    }
-
-    .machine-backups-table > table {
-        min-width: 0;
-    }
-
-    .machine-backups-table th.destination-col {
-        width: 16%;
-        min-width: 0;
-    }
-
-    .machine-backups-table th.status-col {
-        width: 40%;
-        min-width: 0;
-    }
-
-    .machine-backups-table th.fit-head {
-        width: 1px;
-        min-width: 0;
-    }
-
-    /* Service takes what is left; service, destination and status truncate inside their columns. */
-    .machine-backups-table td:first-child,
-    .machine-backups-table td.destination-col,
-    .machine-backups-table td.status-col {
-        max-width: 0;
-    }
-
-    .machine-backups-table td:first-child > div,
-    .machine-backups-table td.destination-col > div,
-    .machine-backups-table td.status-col > div {
-        overflow: hidden;
-    }
-
-    @container (width < 780px) {
-        .machine-backups-table .size-col {
-            display: none;
-        }
-    }
-
-    @container (width < 680px) {
-        .machine-backups-table .destination-col {
-            display: none;
-        }
-    }
-
-    @container (width < 560px) {
-        .machine-backups-table .when-col {
-            display: none;
-        }
-    }
-}
-</style>

@@ -1694,6 +1694,8 @@ test('the daemon’s backup check is saved and shown in history, service lists a
         ->where('history.3.verify', ['outcome' => 'passed', 'method' => 'pg_restore --list', 'message' => 'All tables are there.'])
         ->where('machines.0.serviceList.0.last.id', $missing->id)
         ->where('machines.0.serviceList.0.last.verify', null)
+        ->where('machines.0.lastRun.state', 'succeeded')
+        ->where('machines.0.lastRun.verify', ['outcome' => 'failed', 'method' => 'pg_restore --list', 'message' => 'No rows found.'])
         ->etc());
 
     $this->actingAs($workspace->owner)->get($base."/machines/{$machine->id}/backups")->assertInertia(fn (Assert $page) => $page
