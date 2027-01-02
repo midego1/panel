@@ -206,6 +206,21 @@ function serviceBadge(service: BackupService): Badge {
     );
 }
 
+function lastBackupTitle(
+    at: string | null | undefined,
+    state: string | null | undefined,
+    verify: BackupVerify | null | undefined,
+    error?: string | null,
+): string | undefined {
+    const time = at ? new Date(at).toLocaleString() : undefined;
+    const reason = error ?? verifyMessage(state, verify);
+
+    return (
+        [time, reason].filter((part): part is string => !!part).join(' · ') ||
+        undefined
+    );
+}
+
 function serviceNames(machine: BackupMachine): string[] {
     return machine.serviceList.map(serviceLogo);
 }
@@ -633,7 +648,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                     >
                 </DashTd>
 
-                <DashTd>
+                <DashTd class="max-2xl:[&>div]:max-w-[200px]">
                     <TintBadge
                         :tone="machineBadge(machine).tone"
                         :icon="machineBadge(machine).icon"
@@ -644,14 +659,12 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                         v-if="machine.lastRun"
                         class="truncate text-[12px]/4 tracking-[-0.005em] text-fg-tertiary"
                         :title="
-                            machine.lastRun.error ??
-                            verifyMessage(
+                            lastBackupTitle(
+                                machine.lastRun.at,
                                 machine.lastRun.state,
                                 machine.lastRun.verify,
-                            ) ??
-                            (machine.lastRun.at
-                                ? new Date(machine.lastRun.at).toLocaleString()
-                                : undefined)
+                                machine.lastRun.error,
+                            )
                         "
                         >{{
                             machine.lastRun.state === 'running'
@@ -819,7 +832,7 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                     <DashTd :height="36" />
                     <DashTd :height="36" />
                     <DashTd :height="36" />
-                    <DashTd :height="36">
+                    <DashTd :height="36" class="max-2xl:[&>div]:max-w-[200px]">
                         <template v-if="service.last">
                             <TintBadge
                                 :tone="serviceBadge(service).tone"
@@ -834,12 +847,12 @@ const machineHref = (id: number) => workspacePath(`/machines/${id}`);
                             <span
                                 class="truncate text-[12px]/4 text-fg-tertiary"
                                 :title="
-                                    service.last.error ??
-                                    verifyMessage(
+                                    lastBackupTitle(
+                                        service.last.createdAt,
                                         service.last.state,
                                         service.last.verify,
-                                    ) ??
-                                    undefined
+                                        service.last.error,
+                                    )
                                 "
                                 >{{
                                     service.last.state === 'running' ||
