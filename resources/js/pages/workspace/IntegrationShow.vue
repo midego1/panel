@@ -47,6 +47,7 @@ import { isAiAccount } from '@/components/integrations/ai';
 import ChatAccount from '@/components/integrations/ChatAccount.vue';
 import type { ChatAccountProps } from '@/components/integrations/chat';
 import ImportServerDialog from '@/components/integrations/ImportServerDialog.vue';
+import IntegrationAbout from '@/components/integrations/IntegrationAbout.vue';
 import IntegrationLogo from '@/components/integrations/IntegrationLogo.vue';
 import type {
     CloudRegion,
@@ -55,6 +56,7 @@ import type {
     ProviderInfo,
 } from '@/components/integrations/integrations';
 import { sizeLine } from '@/components/integrations/integrations';
+import { hasProviderPanels } from '@/components/integrations/panels';
 import OperationSteps from '@/components/integrations/OperationSteps.vue';
 import {
     Dialog,
@@ -135,6 +137,7 @@ const failing = computed(() => props.integration.status === 'failing');
 const plainHttp = computed(
     () => !!props.openBaoPaths && props.integration.attention,
 );
+const hasOwnPanels = computed(() => hasProviderPanels(props));
 const hasHooks = computed(
     () =>
         props.projects?.some((project) => project.hook.state !== 'none') ??
@@ -453,6 +456,21 @@ const fieldClass =
                         }}</span>
                     </div>
                 </div>
+
+                <IntegrationAbout
+                    v-if="!hasOwnPanels"
+                    :usage="usage"
+                    :capabilities="provider.capabilities"
+                />
+
+                <OpenBaoPaths
+                    v-if="openBaoPaths"
+                    :paths="openBaoPaths.paths"
+                    :stale="openBaoPaths.stale"
+                    :mount="openBaoPaths.mount"
+                    :kv="openBaoPaths.kv"
+                    :integration-id="integration.id"
+                />
 
                 <DashTray
                     v-if="managesServers"
@@ -844,55 +862,11 @@ const fieldClass =
                     </div>
                 </BoxSection>
 
-                <OpenBaoPaths
-                    v-if="openBaoPaths"
-                    :paths="openBaoPaths.paths"
-                    :stale="openBaoPaths.stale"
-                    :mount="openBaoPaths.mount"
-                    :kv="openBaoPaths.kv"
-                    :integration-id="integration.id"
+                <IntegrationAbout
+                    v-if="hasOwnPanels"
+                    :usage="usage"
+                    :capabilities="provider.capabilities"
                 />
-
-                <BoxSection
-                    v-if="usage.length"
-                    v-bind="box"
-                    icon="layers-fill"
-                    :title="$t('Used for')"
-                >
-                    <p
-                        v-for="line in usage"
-                        :key="line"
-                        class="text-[13px]/5 text-fg-tertiary"
-                    >
-                        {{ line }}
-                    </p>
-                </BoxSection>
-
-                <BoxSection
-                    v-bind="box"
-                    icon="setup-fill"
-                    :title="$t('What it can do')"
-                >
-                    <div
-                        v-for="capability in provider.capabilities"
-                        :key="capability.key"
-                        class="flex items-start gap-2"
-                    >
-                        <FilledIcon
-                            name="check"
-                            :size="14"
-                            class="mt-[3px] text-status-live"
-                        />
-                        <span class="flex min-w-0 flex-col">
-                            <span class="text-[13px]/5 text-fg-secondary">{{
-                                capability.label
-                            }}</span>
-                            <span class="text-[12px]/4 text-fg-muted">{{
-                                capability.description
-                            }}</span>
-                        </span>
-                    </div>
-                </BoxSection>
 
                 <BoxSection
                     v-bind="box"
