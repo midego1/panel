@@ -33,10 +33,13 @@ final class JobAlerts
         $extra = ['machine' => ['id' => $machine->id, 'name' => $machine->name], 'service' => $backup->service_name];
 
         $previousVerify = $previous?->verifyResult();
-        $checkFailed = $backup->state === 'succeeded' && ($verify['outcome'] ?? null) === 'failed';
+        $verifyOutcome = $verify['outcome'] ?? null;
+        $previousOutcome = $previousVerify['outcome'] ?? null;
+        $checkFailed = $backup->state === 'succeeded' && $verifyOutcome === 'failed';
+        $checkPassed = $backup->state === 'succeeded' && $verifyOutcome === 'passed';
         $bad = $backup->state === 'failed' || $checkFailed;
         $previousBad = $previous?->state === 'failed'
-            || ($previous?->state === 'succeeded' && ($previousVerify['outcome'] ?? null) === 'failed');
+            || ($previous?->state === 'succeeded' && $previousOutcome === 'failed');
 
         if ($bad && ! $previousBad) {
             if ($checkFailed) {
@@ -50,11 +53,34 @@ final class JobAlerts
                     'Often the storage’s credentials, space or reachability. Fix that, then run a backup again from Backups.',
                 ], $url, true, 'Open backups', $extra);
             }
-        } elseif (! $bad && $previousBad && ($previous->state === 'failed' || ($verify['outcome'] ?? null) === 'passed')) {
+        } elseif (! $bad && (
+            ($previousBad && ($previous->state === 'failed' || $verifyOutcome === 'passed'))
+            || ($checkPassed
+                && $previous?->state === 'succeeded'
+                && ! in_array($previousOutcome, ['passed', 'failed'], true)
+                && $this->failedCheckBefore($backup))
+        )) {
             $this->alerts->notify($machine->workspace, 'backup.recovered', "{$backup->service_name} on {$machine->name} is backing up again", [
                 'The latest backup worked.',
             ], $url, false, 'Open backups', $extra);
         }
+    }
+
+    private function failedCheckBefore(Backup $backup): bool
+    {
+        $settled = Backup::query()
+            ->where('machine_id', $backup->machine_id)
+            ->where('service', $backup->service)
+            ->where('id', '<', $backup->id)
+            ->where(function ($query) {
+                $query->where('state', 'failed')
+                    ->orWhereIn('verify->outcome', ['passed', 'failed']);
+            })
+            ->latest('id')
+            ->first();
+
+        return $settled?->state === 'succeeded'
+            && ($settled->verifyResult()['outcome'] ?? null) === 'failed';
     }
 
     public function deployFinished(DaemonJob $job): void
